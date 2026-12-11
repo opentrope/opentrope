@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opentrope/tavern-compat",
   "version": "0.1.0-alpha.0",
-  "description": "SillyTavern-compatible CCv2/CCv3 card codec, World Info recursion engine, Preset PromptManager, Regex engine, and QuickJS WASM sandbox (Zone 2: AGPL-3.0)",
+  "description": "SillyTavern-compatible CCv2/CCv3 card codec, World Info recursion engine, Preset PromptManager, Regex engine, and QuickJS WASM sandbox (AGPL-3.0-only)",
   "type": "module",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -20,6 +20,7 @@
     "typecheck:tsc": "tsc --noEmit"
   },
   "dependencies": {
+    "quickjs-emscripten": "0.31.0",
     "zod": "catalog:"
   },
   "devDependencies": {
