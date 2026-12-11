@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "opentrope",
   "description": "OpenTrope — Open-source AI writing & interactive roleplay agent",
-  "version": "2.5.1",
+  "version": "0.1.0-alpha.0",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.4",
@@ -26,6 +26,11 @@
     "typecheck:profile": "bun script/profile-typecheck.ts",
     "typecheck:profile:packages": "bun script/profile-typecheck-packages.ts",
     "pack": "bun run script/pack.ts",
+    "pack:opentrope": "bun run script/opentrope-pack.ts",
+    "release:opentrope": "bun run script/opentrope-release.ts",
+    "sync:oh-story": "bun run script/sync-oh-story.ts",
+    "smoke:live": "bun run script/opentrope-live-smoke.ts",
+    "test:e2e": "bun --cwd packages/story-core test test/e2e",
     "upgrade-opentui": "bun run script/upgrade-opentui.ts",
     "postinstall": "bun run --cwd packages/core fix-node-pty",
     "prepare": "husky",
@@ -130,9 +135,13 @@
     "@opencode/script": "workspace:*",
     "typescript": "catalog:"
   },
+  "homepage": "https://opentrope.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/opentrope/opentrope"
+    "url": "git+https://github.com/opentrope/opentrope.git"
+  },
+  "bugs": {
+    "url": "https://github.com/opentrope/opentrope/issues"
   },
   "license": "AGPL-3.0-only",
   "prettier": {

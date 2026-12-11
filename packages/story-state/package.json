@@ -5,11 +5,21 @@
   "description": "Clean-room dynamic variable tree, CoW snapshot DAG, dual-track settlement, and hierarchical plot summary engine",
   "type": "module",
   "license": "AGPL-3.0-only",
+  "homepage": "https://opentrope.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/opentrope/opentrope.git",
     "directory": "packages/story-state"
   },
+  "bugs": {
+    "url": "https://github.com/opentrope/opentrope/issues"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
@@ -20,6 +30,9 @@
     "./settlement": "./src/settlement/index.ts",
     "./bridge": "./src/bridge/index.ts",
     "./*": "./src/*.ts"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "bun test",

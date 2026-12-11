@@ -5,14 +5,35 @@
   "description": "3-mode writing & RP orchestrator, scoped preset router, Stream-to-Disk pipeline, and analyze/import workflows",
   "type": "module",
   "license": "AGPL-3.0-only",
+  "homepage": "https://opentrope.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/opentrope/opentrope.git",
     "directory": "packages/story-core"
   },
+  "bugs": {
+    "url": "https://github.com/opentrope/opentrope/issues"
+  },
+  "files": [
+    "src",
+    "templates",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
   "exports": {
     ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./adapters": "./src/adapters/index.ts",
+    "./assembly": "./src/assembly/index.ts",
+    "./modes": "./src/modes/index.ts",
+    "./pipeline": "./src/pipeline/index.ts",
+    "./registry": "./src/registry/index.ts",
+    "./workflows": "./src/workflows/index.ts",
     "./*": "./src/*.ts"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "bun test",

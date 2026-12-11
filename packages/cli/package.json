@@ -1,9 +1,10 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opencode/cli",
-  "version": "2.5.1",
+  "version": "0.1.0-alpha.0",
   "type": "module",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://opentrope.com",
   "bin": {
     "opentrope": "./bin/opentrope.cjs",
     "otr": "./bin/otr.cjs",
@@ -86,7 +87,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/anomalyco/opencode.git",
+    "url": "git+https://github.com/opentrope/opentrope.git",
     "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/opentrope/opentrope/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

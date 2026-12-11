@@ -5,15 +5,29 @@
   "description": "Terminal-native OpenTUI panels for OpenTrope variables, outline tree, floor logs, and branch switching",
   "type": "module",
   "license": "AGPL-3.0-only",
+  "homepage": "https://opentrope.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/opentrope/opentrope.git",
     "directory": "packages/tui-story"
   },
+  "bugs": {
+    "url": "https://github.com/opentrope/opentrope/issues"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
   "exports": {
     ".": "./src/index.ts",
+    "./types": "./src/types.ts",
     "./components": "./src/components/index.ts",
     "./*": "./src/*.ts"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "bun test",

@@ -34,40 +34,50 @@ function spawnAndForward(target, args) {
 }
 
 const scriptDir = path.dirname(fs.realpathSync(__filename))
-const envBin = process.env.OPENTROPE_BIN_PATH || process.env.OPENCODE_BIN_PATH
+const envBin = process.env.OPENTROPE_BIN_PATH
 
-if (envBin && fs.existsSync(envBin)) {
-  spawnAndForward(envBin, process.argv.slice(2))
-} else {
+function resolvePlatformPackages() {
   const platform = { darwin: "darwin", linux: "linux", win32: "windows" }[os.platform()] || os.platform()
   const arch = { x64: "x64", arm64: "arm64", arm: "arm" }[os.arch()] || os.arch()
-  const binaryNames = [
-    platform === "windows" ? "opentrope.exe" : "opentrope",
-    platform === "windows" ? "opencode.exe" : "opencode",
-  ]
-  const pkgBases = [`@opentrope/cli-${platform}-${arch}`, `@opencode/cli-${platform}-${arch}`]
+  const binaryName = platform === "windows" ? "opentrope.exe" : "opentrope"
+  const pkgBases = [`@opentrope/cli-${platform}-${arch}`]
+  if (platform === "windows" && arch === "arm64") {
+    pkgBases.push("@opentrope/cli-windows-x64")
+  }
+  return { platform, arch, binaryName, pkgBases }
+}
 
-  let found
+function findInstalledBinary(pkgBases, binaryName) {
+  for (const pkg of pkgBases) {
+    try {
+      const pkgJsonPath = require.resolve(`${pkg}/package.json`)
+      const candidate = path.join(path.dirname(pkgJsonPath), "bin", binaryName)
+      if (fs.existsSync(candidate)) return candidate
+    } catch {}
+  }
+
   let current = scriptDir
   for (;;) {
     const modules = path.join(current, "node_modules")
     if (fs.existsSync(modules)) {
       for (const pkg of pkgBases) {
-        for (const bin of binaryNames) {
-          const candidate = path.join(modules, pkg, "bin", bin)
-          if (fs.existsSync(candidate)) {
-            found = candidate
-            break
-          }
-        }
-        if (found) break
+        const candidate = path.join(modules, pkg, "bin", binaryName)
+        if (fs.existsSync(candidate)) return candidate
       }
     }
-    if (found) break
     const parent = path.dirname(current)
     if (parent === current) break
     current = parent
   }
+
+  return undefined
+}
+
+if (envBin && fs.existsSync(envBin)) {
+  spawnAndForward(envBin, process.argv.slice(2))
+} else {
+  const { platform, arch, binaryName, pkgBases } = resolvePlatformPackages()
+  const found = findInstalledBinary(pkgBases, binaryName)
 
   if (found) {
     spawnAndForward(found, process.argv.slice(2))
@@ -84,7 +94,8 @@ if (envBin && fs.existsSync(envBin)) {
       spawnAndForward(bunBin, bunArgs)
     } else {
       console.error(
-        `Could not locate the ${cliName} binary or Bun source entrypoint. Install Bun or set OPENTROPE_BIN_PATH.`,
+        `Could not locate the ${cliName} native binary (${pkgBases.join(" or ")} for ${platform}-${arch}). ` +
+          `Reinstall opentrope with optionalDependencies enabled or set OPENTROPE_BIN_PATH.`,
       )
       process.exit(1)
     }
