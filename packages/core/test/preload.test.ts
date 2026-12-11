@@ -9,20 +9,20 @@ describe("Core test environment", () => {
   })
 
   test("isolates global home and XDG roots", () => {
-    const home = process.env.OPENCODE_TEST_HOME
+    const home = process.env.OPENTROPE_TEST_HOME
     expect(home).toBeDefined()
     if (!home) return
 
     expect(os.homedir()).toBe(home)
     expect(Global.Path.home).toBe(home)
-    expect(Global.Path.config).toBe(path.join(home, ".config", "opencode"))
-    expect(Global.Path.data).toBe(path.join(home, ".local", "share", "opencode"))
-    expect(Global.Path.cache).toBe(path.join(home, ".cache", "opencode"))
-    expect(Global.Path.state).toBe(path.join(home, ".local", "state", "opencode"))
+    expect(Global.Path.config).toBe(path.join(home, ".config", "opentrope"))
+    expect(Global.Path.data).toBe(path.join(home, ".local", "share", "opentrope"))
+    expect(Global.Path.cache).toBe(path.join(home, ".cache", "opentrope"))
+    expect(Global.Path.state).toBe(path.join(home, ".local", "state", "opentrope"))
     expect(os.tmpdir()).toBe(path.join(home, "tmp"))
-    expect(process.env.OPENCODE_CONFIG_DIR).toBe(Global.Path.config)
-    expect(process.env.OPENCODE_CONFIG).toBeUndefined()
-    expect(process.env.OPENCODE_CONFIG_CONTENT).toBeUndefined()
+    expect(process.env.OPENTROPE_CONFIG_DIR).toBe(Global.Path.config)
+    expect(process.env.OPENTROPE_CONFIG).toBeUndefined()
+    expect(process.env.OPENTROPE_CONFIG_CONTENT).toBeUndefined()
     expect(process.env.AWS_REGION).toBeUndefined()
     expect(process.env.GOOGLE_VERTEX_PROJECT).toBeUndefined()
     expect(process.env.NPM_CONFIG_REGISTRY).toBeUndefined()
@@ -37,7 +37,7 @@ describe("Core test environment", () => {
         "--preload",
         "./test/preload.ts",
         "-e",
-        'import { Global } from "@opencode/util/global"; console.log(JSON.stringify({ home: Global.Path.home, config: Global.Path.config, data: Global.Path.data, envHome: process.env.OPENCODE_TEST_HOME }))',
+        'import { Global } from "@opencode/util/global"; console.log(JSON.stringify({ home: Global.Path.home, config: Global.Path.config, data: Global.Path.data, envHome: process.env.OPENTROPE_TEST_HOME }))',
       ],
       cwd: path.resolve(import.meta.dir, ".."),
       env: {
@@ -55,7 +55,7 @@ describe("Core test environment", () => {
     const result = JSON.parse(stdout.trim())
     expect(result.envHome).toBeDefined()
     expect(result.home).toBe(result.envHome)
-    expect(result.config).toBe(path.join(result.envHome, ".config", "opencode"))
-    expect(result.data).toBe(path.join(result.envHome, ".local", "share", "opencode"))
+    expect(result.config).toBe(path.join(result.envHome, ".config", "opentrope"))
+    expect(result.data).toBe(path.join(result.envHome, ".local", "share", "opentrope"))
   })
 })

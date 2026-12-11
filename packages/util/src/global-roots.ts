@@ -1,13 +1,13 @@
 import os from "os"
 import path from "path"
 
-const home = os.homedir()
+const home = process.env.OPENTROPE_TEST_HOME || os.homedir()
 const data = process.env.XDG_DATA_HOME || (home ? path.join(home, ".local", "share") : undefined)
 const cache = process.env.XDG_CACHE_HOME || (home ? path.join(home, ".cache") : undefined)
 const config = process.env.XDG_CONFIG_HOME || (home ? path.join(home, ".config") : undefined)
 const state = process.env.XDG_STATE_HOME || (home ? path.join(home, ".local", "state") : undefined)
 
-/** The XDG base directories that root opencode's global paths. */
+/** The XDG base directories that root OpenTrope's global paths. */
 export function roots(app: string) {
   return {
     data: path.join(data!, app),

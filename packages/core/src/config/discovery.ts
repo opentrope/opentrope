@@ -12,16 +12,29 @@ import { ConfigHost } from "#config-host"
 
 export const legacyNames = ["opencode.json", "opencode.jsonc"] as const
 export const opentropeNames = ["opentrope.json", "opentrope.jsonc"] as const
-/** Config filenames in ascending priority order: `opentrope.jsonc` > `opentrope.json` > `opencode.jsonc` > `opencode.json`. */
-export const names = [...legacyNames, ...opentropeNames] as const
-const PROJECT_CONFIG_DIRS = new Set([".opencode", ".opentrope"])
+/** Active config filenames in ascending priority order: `opentrope.jsonc` > `opentrope.json`. */
+export const names = opentropeNames
+const PROJECT_CONFIG_DIRS = new Set([".opentrope"])
+
+export interface LegacyMigrationNotice {
+  readonly directory: AbsolutePath
+  readonly files: readonly AbsolutePath[]
+  readonly message: string
+}
+
+const notifiedLegacyDirectories = new Set<string>()
+
+/** Clears the in-process one-time legacy config migration notice cache (primarily for tests). */
+export function resetLegacyNoticeCache() {
+  notifiedLegacyDirectories.clear()
+}
 
 /** Eligible sources in priority order, including paths that may appear later. */
 export interface Sources {
   readonly system?: { readonly path: AbsolutePath; readonly present: boolean }
-  /** macOS MDM managed preferences plist (`ai.opencode.managed`), when one is deployed. */
+  /** macOS MDM managed preferences plist (`ai.opentrope.managed`), when one is deployed. */
   readonly preferences?: AbsolutePath
-  /** Read the Windows Group Policy registry key (`HKLM\SOFTWARE\Policies\opencode`). */
+  /** Read the Windows Group Policy registry key (`HKLM\SOFTWARE\Policies\opentrope`). */
   readonly registry?: boolean
   readonly global?: AbsolutePath
   readonly explicit?: AbsolutePath
@@ -29,30 +42,34 @@ export interface Sources {
   readonly project: readonly { readonly path: AbsolutePath; readonly present: boolean }[]
   readonly claude: readonly AbsolutePath[]
   readonly agents: readonly AbsolutePath[]
+  readonly legacyNotice?: LegacyMigrationNotice
 }
 
-/** Platform system configuration directory (`/Library/Application Support/opencode`, `/etc/opencode`, `C:\ProgramData\opencode`). */
+/** Platform system configuration directory (`/Library/Application Support/opentrope`, `/etc/opentrope`, `C:\ProgramData\opentrope`). */
 export function systemDirectory(
   platform: NodeJS.Platform = process.platform,
   windowsDirectory = ConfigHost.windowsDirectory,
 ) {
-  if (platform === "darwin") return AbsolutePath.make("/Library/Application Support/opencode")
-  // ProgramData on the drive Windows runs from, never `%ProgramData%`: whoever launches OpenCode sets its environment,
+  if (platform === "darwin") return AbsolutePath.make("/Library/Application Support/opentrope")
+  // ProgramData on the drive Windows runs from, never `%ProgramData%`: whoever launches OpenTrope sets its environment,
   // and managed policy must not follow it.
   if (platform === "win32")
-    return AbsolutePath.make(path.win32.join(path.win32.parse(windowsDirectory()).root, "ProgramData", "opencode"))
-  return AbsolutePath.make("/etc/opencode")
+    return AbsolutePath.make(path.win32.join(path.win32.parse(windowsDirectory()).root, "ProgramData", "opentrope"))
+  return AbsolutePath.make("/etc/opentrope")
 }
 
 /** macOS MDM managed preferences plists, most specific first; the first one present wins. */
 export function preferencePaths(user: string) {
-  const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+  const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opentrope.managed.plist")
   // Anything but one path segment could point the per-user plist outside Managed Preferences.
   if (!user || user === "." || user === ".." || /[/\0]/.test(user)) return [machine]
-  return [AbsolutePath.make(path.posix.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")), machine]
+  return [
+    AbsolutePath.make(path.posix.join("/Library/Managed Preferences", user, "ai.opentrope.managed.plist")),
+    machine,
+  ]
 }
 
-// Keys macOS and MDM profiles inject into managed preferences that are not OpenCode config.
+// Keys macOS and MDM profiles inject into managed preferences that are not OpenTrope config.
 const preferenceMetadata = new Set([
   "PayloadDisplayName",
   "PayloadIdentifier",
@@ -70,9 +87,9 @@ export function stripPreferenceMetadata(json: string) {
 }
 
 /** Windows Group Policy key whose `Config` string value holds managed config; only administrators can write HKLM. */
-export const registryKey = "HKLM\\SOFTWARE\\Policies\\opencode"
+export const registryKey = "HKLM\\SOFTWARE\\Policies\\opentrope"
 
-/** The project's personal config dir under the global config dir, layered above the repo's own `.opencode` dirs. */
+/** The project's personal config dir under the global config dir, layered above the repo's own `.opentrope` dirs. */
 export const overlay = Effect.fn("ConfigDiscovery.overlay")(function* (options?: Options) {
   const fs = yield* FSUtil.Service
   const global = yield* Global.Service
@@ -109,7 +126,8 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       : globalRoots.slice(0, configDirectories.length).includes(current)
         ? [location.directory]
         : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
-  const candidates = [".claude", ".agents", ".opentrope", ".opencode", ...names.toReversed()]
+  const candidates = [".claude", ".agents", ".opentrope", ...names.toReversed()]
+  let currentEntries: Set<string> | undefined
   const discovered = yield* Effect.forEach(
     directories,
     (directory) =>
@@ -122,6 +140,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
           Effect.map((list) => new Set(list.map((entry) => entry.toLowerCase()))),
           Effect.orElseSucceed(() => undefined),
         )
+        if (directory === location.directory) currentEntries = entries
         return yield* Effect.forEach(
           candidates,
           (name) => {
@@ -141,6 +160,36 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     Effect.map((items) => items.flat()),
     Effect.orDie,
   )
+
+  // Non-mutating one-time migration notice when legacy opencode.json(c) exists in cwd without opentrope.json(c).
+  let legacyNotice: LegacyMigrationNotice | undefined
+  if (options?.project !== false && !notifiedLegacyDirectories.has(current)) {
+    const presentInCwd = (fileNames: readonly string[]) =>
+      Effect.filter(
+        fileNames.map((name) => ({ name, item: AbsolutePath.make(path.join(location.directory, name)) })),
+        ({ name, item }) => {
+          if (currentEntries && !currentEntries.has(name.toLowerCase())) return Effect.succeed(false)
+          return fs.isFile(item)
+        },
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map((items) => items.map((entry) => entry.item)))
+
+    const activeCwdConfigs = yield* presentInCwd(opentropeNames)
+    if (activeCwdConfigs.length === 0) {
+      const legacyFiles = yield* presentInCwd(legacyNames)
+      if (legacyFiles.length > 0) {
+        notifiedLegacyDirectories.add(current)
+        const listed = legacyFiles.map((file) => path.basename(file)).join(", ")
+        const message = `Found legacy OpenCode config (${listed}) in ${location.directory}. OpenTrope is isolated from OpenCode and does not load opencode.json(c); create opentrope.json or opentrope.jsonc to migrate manually.`
+        yield* Effect.logWarning(message, { directory: location.directory, files: legacyFiles })
+        legacyNotice = {
+          directory: location.directory,
+          files: legacyFiles,
+          message,
+        }
+      }
+    }
+  }
 
   const globalEnabled = options?.global !== false
   const globalFiles = yield* Effect.forEach(
@@ -169,7 +218,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     registry: platformManaged && process.platform === "win32",
     global: globalEnabled ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
-    direct: visible.filter((item) => ![".agents", ".claude", ".opencode", ".opentrope"].includes(path.basename(item))).toReversed(),
+    direct: visible.filter((item) => ![".agents", ".claude", ".opentrope"].includes(path.basename(item))).toReversed(),
     project: yield* Effect.forEach(
       visibleEntries.filter((entry) => PROJECT_CONFIG_DIRS.has(path.basename(entry.item))).toReversed(),
       (entry) =>
@@ -193,5 +242,6 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
         ...visible.filter((item) => path.basename(item) === ".agents").toReversed(),
       ]),
     ],
+    ...(legacyNotice ? { legacyNotice } : {}),
   } satisfies Sources
 })

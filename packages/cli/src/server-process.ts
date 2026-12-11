@@ -36,7 +36,7 @@ export const run = Effect.fnUntraced(function* (options: Options) {
       LayerNode.compile(LayerNode.group([Global.node, AppProcess.node]), {
         replacements: [
           Global.node.replace(
-            Global.layerWith(process.env.OPENCODE_CONFIG_DIR ? { config: process.env.OPENCODE_CONFIG_DIR } : {}),
+            Global.layerWith(process.env.OPENTROPE_CONFIG_DIR ? { config: process.env.OPENTROPE_CONFIG_DIR } : {}),
           ),
         ],
       }),
@@ -101,7 +101,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const launch = start(
         {
           app: {
-            name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
+            name: process.env.OPENTROPE_CLIENT ?? OPENCODE_ARTIFACT,
             version: OPENCODE_VERSION,
             channel: OPENCODE_CHANNEL,
           },
@@ -110,43 +110,45 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           cors: options.cors ?? config.cors,
           password,
           pty: { handoff },
-          simulation: truthy(process.env.OPENCODE_SIMULATE),
+          simulation: truthy(process.env.OPENTROPE_SIMULATE),
           database: {
             path: databasePath(global.data),
           },
           models: {
-            url: process.env.OPENCODE_MODELS_URL,
-            file: process.env.OPENCODE_MODELS_PATH,
-            fetch: !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH),
+            url: process.env.OPENTROPE_MODELS_URL,
+            file: process.env.OPENTROPE_MODELS_PATH,
+            fetch: !truthy(process.env.OPENTROPE_DISABLE_MODELS_FETCH),
           },
           config: {
-            directory: process.env.OPENCODE_CONFIG_DIR,
+            directory: process.env.OPENTROPE_CONFIG_DIR,
             project: !truthy(
-              process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
+              process.env.OPENTROPE_CONFIG_PROJECT_DISABLE ?? process.env.OPENTROPE_DISABLE_PROJECT_CONFIG,
             ),
             // Config reads .claude only for skills; CLAUDE.md is gated under instructions.
             claude: !(
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
+              truthy(process.env.OPENTROPE_DISABLE_CLAUDE_CODE) ||
+              truthy(process.env.OPENTROPE_DISABLE_CLAUDE_CODE_SKILLS)
             ),
-            file: process.env.OPENCODE_CONFIG,
-            content: process.env.OPENCODE_CONFIG_CONTENT,
+            file: process.env.OPENTROPE_CONFIG,
+            content: process.env.OPENTROPE_CONFIG_CONTENT,
           },
           instructions: {
             claude: !(
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT)
+              truthy(process.env.OPENTROPE_DISABLE_CLAUDE_CODE) ||
+              truthy(process.env.OPENTROPE_DISABLE_CLAUDE_CODE_PROMPT)
             ),
           },
           windows: {
-            gitbash: process.env.OPENCODE_GIT_BASH_PATH,
+            gitbash: process.env.OPENTROPE_GIT_BASH_PATH,
           },
           fs: {
-            filewatcher: !truthy(process.env.OPENCODE_FILEWATCHER_DISABLE ?? process.env.OPENCODE_DISABLE_FILEWATCHER),
+            filewatcher: !truthy(
+              process.env.OPENTROPE_FILEWATCHER_DISABLE ?? process.env.OPENTROPE_DISABLE_FILEWATCHER,
+            ),
             fff:
-              process.env.OPENCODE_DISABLE_FFF === undefined
+              process.env.OPENTROPE_DISABLE_FFF === undefined
                 ? process.platform !== "win32"
-                : !truthy(process.env.OPENCODE_DISABLE_FFF),
+                : !truthy(process.env.OPENTROPE_DISABLE_FFF),
           },
         },
         registrationFile === undefined
@@ -155,8 +157,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               onListen: (address, shutdown) =>
                 Effect.gen(function* () {
                   if (!config.password) yield* ServiceConfig.password(password)
-                  const registrationInterval = process.env.OPENCODE_TEST_HOME
-                    ? Number(process.env.OPENCODE_SERVICE_REGISTRATION_INTERVAL_MS)
+                  const registrationInterval = process.env.OPENTROPE_TEST_HOME
+                    ? Number(process.env.OPENTROPE_SERVICE_REGISTRATION_INTERVAL_MS)
                     : Number.NaN
                   return yield* ServiceRegistration.register({
                     address,
@@ -178,8 +180,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
         Effect.catch((error) => {
           if (findIncumbent === undefined || !addressInUse(error)) return Effect.fail(error)
           return Effect.gen(function* () {
-            const bindTimeout = process.env.OPENCODE_TEST_HOME
-              ? Number(process.env.OPENCODE_SERVICE_BIND_TIMEOUT_MS)
+            const bindTimeout = process.env.OPENTROPE_TEST_HOME
+              ? Number(process.env.OPENTROPE_SERVICE_BIND_TIMEOUT_MS)
               : Number.NaN
             const deadline = Date.now() + (Number.isFinite(bindTimeout) && bindTimeout > 0 ? bindTimeout : 15_000)
             while (Date.now() < deadline) {
@@ -195,7 +197,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             return yield* Effect.fail(
               new Error(
                 `Managed service port ${port} on ${hostname} is already in use by ${owner ?? "another process"}. ` +
-                  "Configure another port with `opencode service set port <port>` and start the service again.",
+                  "Configure another port with `opentrope service set port <port>` and start the service again.",
                 { cause: error },
               ),
             )

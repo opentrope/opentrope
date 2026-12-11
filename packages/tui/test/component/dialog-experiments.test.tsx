@@ -29,7 +29,7 @@ test.each([
   ["latest", { rich_media: true }, "rich_media,-rich_media", false, true],
   ["latest", {}, "all,-rich_media", false, true],
 ] as const)(
-  "rich media in a %s build, config %j, OPENCODE_FLAGS=%p: %p",
+  "rich media in a %s build, config %j, OPENTROPE_FLAGS=%p: %p",
   async (channel, experimental, flags, on, env) => {
     const info: Info = { experimental: { ...experimental } }
     const service = {
@@ -39,8 +39,8 @@ test.each([
         return info
       },
     }
-    const previous = process.env.OPENCODE_FLAGS
-    process.env.OPENCODE_FLAGS = flags
+    const previous = process.env.OPENTROPE_FLAGS
+    process.env.OPENTROPE_FLAGS = flags
     const app = await testRender(
       () => (
         <TestTuiContexts>
@@ -74,14 +74,14 @@ test.each([
       app.mockInput.pressArrow("right")
       await app.waitForFrame((frame) =>
         env
-          ? frame.includes("OPENCODE_FLAGS sets Rich media")
+          ? frame.includes("OPENTROPE_FLAGS sets Rich media")
           : (on ? /Rich media +off *$/m : /Rich media +on *$/m).test(frame),
       )
       expect(info.experimental?.rich_media).toBe(env ? (experimental as Info["experimental"])?.rich_media : !on)
     } finally {
       app.renderer.destroy()
-      if (previous === undefined) delete process.env.OPENCODE_FLAGS
-      else process.env.OPENCODE_FLAGS = previous
+      if (previous === undefined) delete process.env.OPENTROPE_FLAGS
+      else process.env.OPENTROPE_FLAGS = previous
     }
   },
 )

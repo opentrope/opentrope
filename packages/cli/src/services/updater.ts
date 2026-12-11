@@ -196,7 +196,7 @@ const make = Effect.gen(function* () {
   const npm = prefixNpm ?? "npm"
 
   const readPolicy = Effect.fnUntraced(function* () {
-    const values = yield* Effect.forEach(["config.json", "opencode.json", "opencode.jsonc"], (name) =>
+    const values = yield* Effect.forEach(["config.json", "opentrope.json", "opentrope.jsonc"], (name) =>
       fs.readFileString(path.join(global.config, name)).pipe(
         Effect.map(decodePolicy),
         Effect.orElseSucceed(() => undefined),
@@ -604,8 +604,19 @@ const make = Effect.gen(function* () {
       )
   })
 
+  const upstreamUpdatesEnabled = () =>
+    ["1", "true"].includes(process.env.OPENTROPE_ENABLE_UPSTREAM_UPDATES?.toLowerCase() ?? "")
+
   const inspect = Effect.fnUntraced(function* () {
-    if (OPENCODE_LOCAL || ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
+    if (!upstreamUpdatesEnabled()) {
+      yield* Effect.logInfo("update check skipped", {
+        reason: "upstream-autoupdate-disabled",
+        version: OPENCODE_VERSION,
+        channel: OPENCODE_CHANNEL,
+      })
+      return undefined
+    }
+    if (OPENCODE_LOCAL || ["1", "true"].includes(process.env.OPENTROPE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
       yield* Effect.logInfo("update check skipped", {
         reason: OPENCODE_LOCAL ? "local-install" : "disabled",
         version: OPENCODE_VERSION,
@@ -660,10 +671,16 @@ const make = Effect.gen(function* () {
   })
 
   const check = Effect.fn("cli.updater.check")(function* () {
+    if (!upstreamUpdatesEnabled())
+      return {
+        type: "unavailable" as const,
+        message:
+          "Automatic upstream OpenCode updates are disabled in OpenTrope. Update OpenTrope with your package manager.",
+      }
     if (OPENCODE_LOCAL)
       return {
         type: "unavailable" as const,
-        message: "This build runs from a source checkout. Use an installed OpenCode release to check for updates.",
+        message: "This build runs from a source checkout. Use an installed OpenTrope release to check for updates.",
       }
     const detected = yield* method()
     if (!detected && installedOwner) {

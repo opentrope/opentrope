@@ -9,12 +9,33 @@ import { roots } from "#global-roots"
 import { Flock } from "./flock.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 
-const app = "opencode"
-const { data, cache, config, state, tmp } = roots(app)
+export const APP_NAME = "opentrope"
+const app = APP_NAME
+const baseRoots = roots(app)
+
+function envDir(name: string): string | undefined {
+  const value = process.env[name]?.trim()
+  return value ? value : undefined
+}
+
+export const Env = {
+  home: () => envDir("OPENTROPE_TEST_HOME"),
+  data: () => envDir("OPENTROPE_DATA_DIR"),
+  cache: () => envDir("OPENTROPE_CACHE_DIR"),
+  config: () => envDir("OPENTROPE_CONFIG_DIR"),
+  state: () => envDir("OPENTROPE_STATE_DIR"),
+  tmp: () => envDir("OPENTROPE_TMP_DIR"),
+} as const
+
+const data = Env.data() ?? baseRoots.data
+const cache = Env.cache() ?? baseRoots.cache
+const config = Env.config() ?? baseRoots.config
+const state = Env.state() ?? baseRoots.state
+const tmp = Env.tmp() ?? baseRoots.tmp
 
 const paths = {
   get home() {
-    return process.env.OPENCODE_TEST_HOME ?? os.homedir()
+    return Env.home() ?? os.homedir()
   },
   data,
   bin: path.join(cache, "bin"),
@@ -45,17 +66,19 @@ export interface Interface {
 }
 
 export function make(input: Partial<Interface> = {}): Interface {
+  const resolvedData = input.data ?? Path.data
+  const resolvedCache = input.cache ?? Path.cache
   // The acquired service canonicalizes default tmp; use it instead of Path.tmp for path comparisons.
   return {
     home: Path.home,
-    data: Path.data,
-    cache: Path.cache,
+    data: resolvedData,
+    cache: resolvedCache,
     config: Path.config,
     state: Path.state,
     tmp: input.tmp ?? Path.tmp,
-    bin: Path.bin,
-    log: Path.log,
-    repos: Path.repos,
+    bin: input.bin ?? path.join(resolvedCache, "bin"),
+    log: input.log ?? path.join(resolvedData, "log"),
+    repos: input.repos ?? path.join(resolvedData, "repos"),
     ...input,
   }
 }
@@ -76,9 +99,33 @@ const acquire = (input: Partial<Interface>) =>
 
 const layer = Layer.effect(
   Service,
-  Effect.suspend(() =>
-    acquire({ config: process.env.OPENTROPE_CONFIG_DIR ?? process.env.OPENCODE_CONFIG_DIR ?? Path.config }),
-  ),
+  Effect.suspend(() => {
+    const home = Env.home()
+    const dataDir = Env.data()
+    const cacheDir = Env.cache()
+    const configDir = Env.config()
+    const stateDir = Env.state()
+    const tmpDir = Env.tmp()
+    return acquire({
+      ...(home ? { home } : {}),
+      ...(dataDir
+        ? {
+            data: dataDir,
+            log: path.join(dataDir, "log"),
+            repos: path.join(dataDir, "repos"),
+          }
+        : {}),
+      ...(cacheDir
+        ? {
+            cache: cacheDir,
+            bin: path.join(cacheDir, "bin"),
+          }
+        : {}),
+      ...(configDir ? { config: configDir } : {}),
+      ...(stateDir ? { state: stateDir } : {}),
+      ...(tmpDir ? { tmp: tmpDir } : {}),
+    })
+  }),
 )
 
 export const node = makeGlobalNode({ service: Service, layer: layer, deps: [] })

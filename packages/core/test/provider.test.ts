@@ -17,7 +17,10 @@ describe("Provider", () => {
         }),
     )
     const packages = entrypoints
-      .filter((specifier) => specifier !== undefined && !specifier.startsWith("@opencode/ai/providers/opencode/"))
+      .filter(
+        (specifier): specifier is string =>
+          specifier !== undefined && !specifier.startsWith("@opencode/ai/providers/opencode/"),
+      )
       .toSorted()
 
     expect(packages.filter((specifier) => !Provider.builtinPackages.has(specifier))).toEqual([])

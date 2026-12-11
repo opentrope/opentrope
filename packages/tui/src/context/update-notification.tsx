@@ -26,9 +26,16 @@ export type UpdateSource = {
   readonly apply: (version: string) => Promise<void>
 }
 
+export function upstreamAutoUpdateEnabled(allowUpstreamUpdates?: boolean) {
+  if (allowUpstreamUpdates !== undefined) return allowUpstreamUpdates
+  const env = process.env.OPENTROPE_ENABLE_UPSTREAM_UPDATES?.toLowerCase()
+  return env === "1" || env === "true"
+}
+
 export const { use: useUpdateNotification, provider: UpdateNotificationProvider } = createSimpleContext({
   name: "UpdateNotification",
-  init: (props: { updater?: UpdateSource }) => {
+  init: (props: { updater?: UpdateSource; allowUpstreamUpdates?: boolean }) => {
+    const enabled = upstreamAutoUpdateEnabled(props.allowUpstreamUpdates)
     const event = useEvent()
     const exit = useExit()
     const epilogue = useEpilogue()
@@ -41,7 +48,7 @@ export const { use: useUpdateNotification, provider: UpdateNotificationProvider 
     })
 
     const notify = (notice: Notice) => {
-      if (!props.updater) return
+      if (!enabled || !props.updater) return
       // Every way out of the TUI after a local install tells the user to start the new version.
       if (notice.type === "installed" && !(notice.source === "server" && notice.remote))
         epilogue.updatedVersion(notice.version)
@@ -69,7 +76,7 @@ export const { use: useUpdateNotification, provider: UpdateNotificationProvider 
     const install = async () => {
       const updater = props.updater
       const current = state()
-      if (!updater || !current || current.type !== "available") return
+      if (!enabled || !updater || !current || current.type !== "available") return
       setState({ type: "installing", version: current.version })
       await updater.apply(current.version).then(
         () => {
@@ -82,7 +89,7 @@ export const { use: useUpdateNotification, provider: UpdateNotificationProvider 
 
     const check = async (signal: AbortSignal) => {
       const updater = props.updater
-      if (!updater || state()?.type === "installing") return
+      if (!enabled || !updater || state()?.type === "installing") return
       const result = await updater
         .check(signal, (version) => {
           if (!signal.aborted) setState({ type: "installing", version })
@@ -103,7 +110,7 @@ export const { use: useUpdateNotification, provider: UpdateNotificationProvider 
     }
 
     const open = (origin: "manual" | "notification") => {
-      if (!props.updater) return
+      if (!enabled || !props.updater) return
       const current = notification()
       const known = current && (current.source === "client" || !current.remote) ? current : undefined
       if (origin === "notification" && !known) return
@@ -124,35 +131,37 @@ export const { use: useUpdateNotification, provider: UpdateNotificationProvider 
     }
 
     onMount(() => {
-      if (!props.updater) return
+      if (!enabled || !props.updater) return
       onCleanup(props.updater.subscribe((notice) => notify({ ...notice, source: "client" })))
     })
 
-    onCleanup(
-      event.on("installation.update-available", (event) =>
-        notify({
-          source: "server",
-          remote: props.updater?.remote ?? false,
-          type: "available",
-          version: event.data.version,
-        }),
-      ),
-    )
-    onCleanup(
-      event.on("installation.updated", (event) =>
-        notify({
-          source: "server",
-          remote: props.updater?.remote ?? false,
-          type: "installed",
-          version: event.data.version,
-        }),
-      ),
-    )
+    if (enabled) {
+      onCleanup(
+        event.on("installation.update-available", (event) =>
+          notify({
+            source: "server",
+            remote: props.updater?.remote ?? false,
+            type: "available",
+            version: event.data.version,
+          }),
+        ),
+      )
+      onCleanup(
+        event.on("installation.updated", (event) =>
+          notify({
+            source: "server",
+            remote: props.updater?.remote ?? false,
+            type: "installed",
+            version: event.data.version,
+          }),
+        ),
+      )
+    }
 
     return {
       notification,
       dismiss,
-      open: props.updater ? open : undefined,
+      open: enabled && props.updater ? open : undefined,
     }
   },
 })

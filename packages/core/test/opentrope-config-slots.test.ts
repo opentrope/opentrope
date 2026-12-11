@@ -22,13 +22,9 @@ import {
 } from "../src/opentrope/hooks.js"
 
 describe("OpenTrope Config Loading & Discovery", () => {
-  test("prioritizes opentrope.json(c) above opencode.json(c) with graceful fallback", () => {
-    expect(ConfigDiscovery.names).toEqual([
-      "opencode.json",
-      "opencode.jsonc",
-      "opentrope.json",
-      "opentrope.jsonc",
-    ])
+  test("uses isolated opentrope.json(c) active config names and separates legacy opencode names", () => {
+    expect(ConfigDiscovery.names).toEqual(["opentrope.json", "opentrope.jsonc"])
+    expect(ConfigDiscovery.legacyNames).toEqual(["opencode.json", "opencode.jsonc"])
   })
 
   test("parses opentrope.jsonc with 3-tier model slots, preset bindings, and custom gateway providers", () => {
@@ -115,7 +111,7 @@ describe("OpenTrope Config Loading & Discovery", () => {
     expect(merged.stream_to_disk.enabled).toBe(true)
   })
 
-  test("discovers .opentrope/ and opentrope.jsonc from disk ahead of .opencode/ and opencode.json", async () => {
+  test("discovers ONLY .opentrope/ and opentrope.json(c) from disk and ignores .opencode/ and opencode.json", async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "opentrope-disc-"))
     try {
       await fs.mkdir(path.join(tmpRoot, ".opencode"), { recursive: true })
@@ -161,12 +157,13 @@ describe("OpenTrope Config Loading & Discovery", () => {
       )
 
       const directBasenames = sources.direct.filter((p) => p.startsWith(tmpRoot)).map((p) => path.basename(p))
-      expect(directBasenames.indexOf("opencode.json")).toBeLessThan(directBasenames.indexOf("opentrope.jsonc"))
+      expect(directBasenames).toEqual(["opentrope.json", "opentrope.jsonc"])
+      expect(directBasenames).not.toContain("opencode.json")
 
       const projectDirs = sources.project
         .filter((item) => item.present && item.path.startsWith(tmpRoot))
         .map((item) => path.basename(item.path))
-      expect(projectDirs).toEqual([".opencode", ".opentrope"])
+      expect(projectDirs).toEqual([".opentrope"])
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true })
     }
