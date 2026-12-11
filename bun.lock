@@ -840,6 +840,44 @@
         "@typescript/native": "catalog:",
       },
     },
+    "packages/story-core": {
+      "name": "@opentrope/story-core",
+      "version": "0.1.0-alpha.0",
+      "dependencies": {
+        "@opentrope/story-state": "workspace:*",
+        "@opentrope/tavern-compat": "workspace:*",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
+    "packages/story-state": {
+      "name": "@opentrope/story-state",
+      "version": "0.1.0-alpha.0",
+      "dependencies": {
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
+    "packages/tavern-compat": {
+      "name": "@opentrope/tavern-compat",
+      "version": "0.1.0-alpha.0",
+      "dependencies": {
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
     "packages/theme": {
       "name": "@opencode/theme",
       "version": "2.5.1",
@@ -885,6 +923,23 @@
         "@types/bun": "catalog:",
         "@typescript/native": "catalog:",
         "fast-check": "catalog:",
+      },
+    },
+    "packages/tui-story": {
+      "name": "@opentrope/tui-story",
+      "version": "0.1.0-alpha.0",
+      "dependencies": {
+        "@opentrope/story-core": "workspace:*",
+        "@opentrope/story-state": "workspace:*",
+        "@opentrope/tavern-compat": "workspace:*",
+        "@opentui/core": "catalog:",
+        "@opentui/solid": "catalog:",
+        "solid-js": "catalog:",
+      },
+      "devDependencies": {
+        "@tsconfig/bun": "catalog:",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
       },
     },
     "packages/ui": {
@@ -2029,6 +2084,14 @@
     "@opentelemetry/sdk-trace-base": ["@opentelemetry/sdk-trace-base@2.11.0", "", { "dependencies": { "@opentelemetry/core": "2.11.0", "@opentelemetry/resources": "2.11.0", "@opentelemetry/sdk-trace": "2.11.0", "@opentelemetry/semantic-conventions": "^1.29.0" }, "peerDependencies": { "@opentelemetry/api": ">=1.3.0 <1.10.0" } }, "sha512-H19x/TX/LZdqiYOjM7fqtSxwlplC5pgelavqbQdHbhdq0q/AI/TGkM2dfGuuynTXmJPeF2HoZVoPDu+TGoW78A=="],
 
     "@opentelemetry/semantic-conventions": ["@opentelemetry/semantic-conventions@1.43.0", "", {}, "sha512-eSYWTm620tTk45EKSedaUL8MFYI8hW164hIXsgIHyxu3VobUB3fFCu5t0hQby6OoWRPsG1KkKUG2M5UadiLiVg=="],
+
+    "@opentrope/story-core": ["@opentrope/story-core@workspace:packages/story-core"],
+
+    "@opentrope/story-state": ["@opentrope/story-state@workspace:packages/story-state"],
+
+    "@opentrope/tavern-compat": ["@opentrope/tavern-compat@workspace:packages/tavern-compat"],
+
+    "@opentrope/tui-story": ["@opentrope/tui-story@workspace:packages/tui-story"],
 
     "@opentui/core": ["@opentui/core@0.9.13", "", { "dependencies": { "bun-ffi-structs": "0.3.1", "diff": "9.0.0", "string-width": "7.2.0" }, "optionalDependencies": { "@opentui/core-darwin-arm64": "0.9.13", "@opentui/core-darwin-x64": "0.9.13", "@opentui/core-linux-arm64": "0.9.13", "@opentui/core-linux-arm64-musl": "0.9.13", "@opentui/core-linux-x64": "0.9.13", "@opentui/core-linux-x64-musl": "0.9.13", "@opentui/core-win32-arm64": "0.9.13", "@opentui/core-win32-x64": "0.9.13" }, "peerDependencies": { "web-tree-sitter": "0.25.10" } }, "sha512-jEq8bxDnaGJSAXrgx2qmrbP+3Q2tKlsXp/C2lcH59017QlcC7CAYETnaCZ27CVtJ/gGmznJUAOiZt1YppRifaw=="],
 

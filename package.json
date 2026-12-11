@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "opencode",
-  "description": "AI-powered development tool",
+  "name": "opentrope",
+  "description": "OpenTrope — Open-source AI writing & interactive roleplay agent",
   "version": "2.5.1",
   "private": true,
   "type": "module",
@@ -132,9 +132,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/anomalyco/opencode"
+    "url": "https://github.com/opentrope/opentrope"
   },
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "prettier": {
     "semi": false,
     "printWidth": 120

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@opentrope/tui-story",
+  "version": "0.1.0-alpha.0",
+  "description": "Terminal-native OpenTUI panels for OpenTrope variables, outline tree, floor logs, and branch switching (Zone 1: Original)",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opentrope/opentrope.git",
+    "directory": "packages/tui-story"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "typecheck:tsc": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opentrope/story-core": "workspace:*",
+    "@opentrope/story-state": "workspace:*",
+    "@opentrope/tavern-compat": "workspace:*",
+    "@opentui/core": "catalog:",
+    "@opentui/solid": "catalog:",
+    "solid-js": "catalog:"
+  },
+  "devDependencies": {
+    "@tsconfig/bun": "catalog:",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}

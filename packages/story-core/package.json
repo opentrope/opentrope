@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@opentrope/story-core",
+  "version": "0.1.0-alpha.0",
+  "description": "3-mode writing & RP orchestrator, scoped preset router, Stream-to-Disk pipeline, and analyze/import workflows (Zone 1: Original)",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opentrope/opentrope.git",
+    "directory": "packages/story-core"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "typecheck:tsc": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opentrope/story-state": "workspace:*",
+    "@opentrope/tavern-compat": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@tsconfig/bun": "catalog:",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}

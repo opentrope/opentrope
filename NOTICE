@@ -1,0 +1,89 @@
+OpenTrope
+Copyright (c) 2026 OpenTrope Contributors
+
+This software is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0-only). See the LICENSE file in the repository root for the full text.
+
+================================================================================
+REPOSITORY ARCHITECTURE & PACKAGE OWNERSHIP
+================================================================================
+
+OpenTrope is organized as a unified GNU AGPL-3.0-only monorepo combining:
+
+- OpenTrope Core Packages:
+  - packages/story-state   (@opentrope/story-state) — dynamic variable tree,
+    Copy-on-Write snapshot DAG, dual-track settlement, hierarchical summaries,
+    and semantic variable bridge.
+  - packages/story-core    (@opentrope/story-core) — 3-mode orchestrator
+    (plan / write / tavern), concurrent preset router, Stream-to-Disk execution
+    pipeline, and analyze/import workflows.
+  - packages/tui-story     (@opentrope/tui-story) — terminal-native OpenTUI
+    panels for narrative variables, outline/chapter trees, floor logs, and
+    preset/worldbook switches.
+  - packages/tavern-compat (@opentrope/tavern-compat) — SillyTavern-compatible
+    CCv2/CCv3 PNG/JSON card codec, World Info recursion engine, Chat Completion
+    Preset PromptManager, Regex engine, and offline QuickJS WASM sandbox.
+
+- Upstream OpenCode Runtime Foundation:
+  - packages/core, packages/cli, packages/tui, packages/server, packages/schema,
+    packages/ai, packages/plugin, packages/app, packages/util, and sibling
+    upstream packages retained in their original paths for low-conflict
+    upstream tracking (`upstream-opencode`). Upstream vendor-locked auth/Zen
+    endpoints have been removed in favor of an open universal Base URL gateway.
+    The upstream documentation site (`services/site`) is frozen/unused.
+
+================================================================================
+THIRD-PARTY ATTRIBUTIONS & LICENSES
+================================================================================
+
+1. OpenCode (https://github.com/anomalyco/opencode)
+   License: MIT License
+   Copyright (c) 2025 opencode
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+2. oh-story-claudecode (https://github.com/zenstory-ai/oh-story-claudecode)
+   License: MIT License
+   Copyright (c) zenstory-ai / oh-story-claudecode Contributors
+
+   Writing engineering methodology, multi-skill workflows, genre templates, and
+   subagent role patterns adapted under packages/story-core/templates/oh-story/
+   are attributed under the MIT License.
+
+--------------------------------------------------------------------------------
+
+3. SillyTavern (https://github.com/SillyTavern/SillyTavern)
+   License: GNU Affero General Public License v3.0 (AGPL-3.0)
+   Copyright (c) SillyTavern Contributors
+
+   World Info activation/recursion rules, Character Card v2/v3 metadata
+   formats, Chat Completion PromptManager preset assembly semantics, and Regex
+   placement behaviors in packages/tavern-compat are adapted from or designed
+   for compatibility with SillyTavern under the GNU AGPL-3.0.
+
+--------------------------------------------------------------------------------
+
+4. Clean-Room Notice Regarding Unlicensed Ecosystem Plugins
+   OpenTrope implements protocol and macro compatibility (including
+   {{xbgetvar::...}} semantic soft-linking and MVU-style RFC 6902 state
+   patching) via 100% independently authored clean-room TypeScript in
+   packages/story-state. No source code from unlicensed third-party plugins
+   (such as RT15548/LittleWhiteBox) has been copied into this repository.
