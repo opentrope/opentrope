@@ -55,6 +55,7 @@ export function resolvePrimaryMode(mode: string | undefined): PrimaryModeSpec | 
 export interface CreativeTurnContext {
   readonly sessionID: string
   readonly agentID: string
+  readonly directory?: string
   readonly mode?: PrimaryMode
   readonly providerID: string
   readonly modelID: string
@@ -91,6 +92,7 @@ export interface CreativeTurnDirective {
 export interface PromptScopeContext {
   readonly sessionID: string
   readonly agentID: string
+  readonly directory?: string
   readonly mode?: PrimaryMode
   readonly providerID: string
   readonly modelID: string

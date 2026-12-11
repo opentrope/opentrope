@@ -383,6 +383,154 @@ describe("OpenTrope Core Runtime Bridge — Builtin Skills, 7 Subagents & Live H
       unregister()
     }
   })
+
+  test("isolates hooks per workspace directory when multiple workspaces share OpenTropeHookRegistry", async () => {
+    const dirA = makeTempDir("ot-multi-ws-a-")
+    const dirB = makeTempDir("ot-multi-ws-b-")
+    const dirC = makeTempDir("ot-multi-ws-c-")
+
+    await initStoryWorkspace({ dir: dirA, title: "星海远征", genre: "科幻", protagonistName: "陈启" })
+    await initStoryWorkspace({ dir: dirB, title: "九幽剑途", genre: "仙侠", protagonistName: "顾寒" })
+
+    const presetA = await importStoryPreset({
+      dir: dirA,
+      fileName: "scifi.preset.json",
+      presetJson: {
+        name: "SciFiPresetA",
+        temperature: 1.11,
+        prompts: [
+          { identifier: "main", name: "MainA", role: "system", content: "【工作区A专属预设：硬核星际航行】", enabled: true },
+          { identifier: "chatHistory", name: "Chat", marker: true, enabled: true },
+        ],
+        prompt_order: [
+          {
+            character_id: 100001,
+            order: [
+              { identifier: "main", enabled: true },
+              { identifier: "chatHistory", enabled: true },
+            ],
+          },
+        ],
+      },
+    })
+
+    const presetB = await importStoryPreset({
+      dir: dirB,
+      fileName: "xianxia.preset.json",
+      presetJson: {
+        name: "XianxiaPresetB",
+        temperature: 1.77,
+        prompts: [
+          { identifier: "main", name: "MainB", role: "system", content: "【工作区B专属预设：古典御剑斩妖】", enabled: true },
+          { identifier: "chatHistory", name: "Chat", marker: true, enabled: true },
+        ],
+        prompt_order: [
+          {
+            character_id: 100001,
+            order: [
+              { identifier: "main", enabled: true },
+              { identifier: "chatHistory", enabled: true },
+            ],
+          },
+        ],
+      },
+    })
+
+    const unregisterA = OpenTropeHooks.register(
+      `${STORY_HOOK_ID}:${dirA}`,
+      createOpenTropeStoryHookHandlers({ getDirectory: () => dirA }),
+    )
+    const unregisterB = OpenTropeHooks.register(
+      `${STORY_HOOK_ID}:${dirB}`,
+      createOpenTropeStoryHookHandlers({ getDirectory: () => dirB }),
+    )
+
+    try {
+      const transformA = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "sa",
+        agentID: "narrative-writer",
+        directory: dirA,
+        mode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        activeSkills: ["story-long-write"],
+        presetBinding: presetA.binding,
+        system: ["Host A"],
+        messages: [Message.make({ role: "user", content: "写跃迁引擎点火" })],
+      })
+      const systemA = (transformA?.system ?? []).join("\n")
+      expect(systemA).toContain("【工作区A专属预设：硬核星际航行】")
+      expect(systemA).not.toContain("【工作区B专属预设：古典御剑斩妖】")
+
+      const directiveA = await OpenTropeHooks.runBeforeCreativeGeneration({
+        sessionID: "sa",
+        agentID: "narrative-writer",
+        directory: dirA,
+        mode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        presetBinding: presetA.binding,
+        hasHostTools: true,
+      })
+      expect(directiveA?.samplingOverrides?.temperature).toBe(1.11)
+
+      const transformB = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "sb",
+        agentID: "narrative-writer",
+        directory: dirB,
+        mode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        activeSkills: ["story-long-write"],
+        presetBinding: presetB.binding,
+        system: ["Host B"],
+        messages: [Message.make({ role: "user", content: "写剑冢试炼" })],
+      })
+      const systemB = (transformB?.system ?? []).join("\n")
+      expect(systemB).toContain("【工作区B专属预设：古典御剑斩妖】")
+      expect(systemB).not.toContain("【工作区A专属预设：硬核星际航行】")
+
+      const directiveB = await OpenTropeHooks.runBeforeCreativeGeneration({
+        sessionID: "sb",
+        agentID: "narrative-writer",
+        directory: dirB,
+        mode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        presetBinding: presetB.binding,
+        hasHostTools: true,
+      })
+      expect(directiveB?.samplingOverrides?.temperature).toBe(1.77)
+
+      // Unregistered third workspace C receives neither A nor B
+      const transformC = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "sc",
+        agentID: "narrative-writer",
+        directory: dirC,
+        mode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        activeSkills: ["story-long-write"],
+        system: ["Host C"],
+        messages: [Message.make({ role: "user", content: "Plain turn" })],
+      })
+      expect(transformC).toBeUndefined()
+
+      const directiveC = await OpenTropeHooks.runBeforeCreativeGeneration({
+        sessionID: "sc",
+        agentID: "narrative-writer",
+        directory: dirC,
+        mode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        hasHostTools: true,
+      })
+      expect(directiveC).toBeUndefined()
+    } finally {
+      unregisterA()
+      unregisterB()
+    }
+  })
 })
 
 describe("OpenCodeLlmAdapter — providerID/modelID, 3 Protocols, Slots & Retry", () => {

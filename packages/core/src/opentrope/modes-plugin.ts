@@ -6,6 +6,7 @@ import { routeSkillIntent } from "@opentrope/story-core"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
 import { Config } from "../config.js"
+import { Location } from "../location.js"
 import {
   applyCreativeTurnToSessionContext,
   PRIMARY_MODE_SPECS,
@@ -26,6 +27,7 @@ export const Plugin = define({
   id: "opentrope.modes",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const location = yield* Location.Service
 
     yield* ctx.agent.transform((editor) => {
       // Enhance `plan` mode with OpenTrope's physical read-only guard on 正文/
@@ -83,6 +85,7 @@ export const Plugin = define({
           OpenTropeHookRegistry.runTransformScopedPrompt({
             sessionID: String(event.sessionID),
             agentID: String(event.agent),
+            directory: String(location.directory),
             mode: modeSpec?.id,
             providerID: String(event.model.providerID),
             modelID: String(event.model.id),
@@ -97,6 +100,7 @@ export const Plugin = define({
           OpenTropeHookRegistry.runBeforeCreativeGeneration({
             sessionID: String(event.sessionID),
             agentID: String(event.agent),
+            directory: String(location.directory),
             mode: modeSpec?.id,
             providerID: String(event.model.providerID),
             modelID: String(event.model.id),

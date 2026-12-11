@@ -198,6 +198,7 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
     async transformScopedPrompt(ctx: PromptScopeContext): Promise<ScopedPromptTransform | undefined> {
       const directory = options.getDirectory()
       if (!directory || !fs.existsSync(directory)) return undefined
+      if (ctx.directory && path.resolve(ctx.directory) !== path.resolve(directory)) return undefined
 
       const isSubagent = isCreativeSubagent(ctx.agentID) || isObjectiveSubagent(ctx.agentID)
       const runtimeAssets = loadWorkspaceRuntimeAssets(directory)
@@ -298,6 +299,7 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
     async beforeCreativeGeneration(ctx: CreativeTurnContext): Promise<CreativeTurnDirective | undefined> {
       const directory = options.getDirectory()
       if (!directory || !fs.existsSync(directory)) return undefined
+      if (ctx.directory && path.resolve(ctx.directory) !== path.resolve(directory)) return undefined
 
       // Objective subagents always stay clean & tool-friendly
       if (isObjectiveSubagent(ctx.agentID)) {
