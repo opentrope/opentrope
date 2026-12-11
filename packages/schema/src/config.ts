@@ -14,6 +14,7 @@ import { ConfigIdentity } from "./config/identity.js"
 import { ConfigLSP } from "./config/lsp.js"
 import { ConfigMCP } from "./config/mcp.js"
 import { ConfigModel } from "./config/model.js"
+import { ConfigOpenTrope } from "./config/opentrope.js"
 import { ConfigPlugin } from "./config/plugin.js"
 import { ConfigPolicy } from "./config/policy.js"
 import { ConfigProvider } from "./config/provider.js"
@@ -118,6 +119,9 @@ export class Info extends Schema.Class<Info>("Config.Info")({
     description: "Keep recently active sessions warm with transient model requests (default: false)",
   }),
   providers: Schema.Record(Schema.String, ConfigProvider.Info).pipe(optional),
+  opentrope: ConfigOpenTrope.Info.pipe(optional).annotate({
+    description: "OpenTrope writing & tavern orchestration configuration (model slots, preset bindings, Stream-to-Disk, modes)",
+  }),
   identities: Schema.Record(Schema.String, ConfigIdentity.Info).pipe(optional).annotate({
     description:
       "Named ways to get a token from a company identity provider, which providers and remote MCP servers name in `identity`. Requires the identities flag.",

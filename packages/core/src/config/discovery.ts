@@ -10,7 +10,11 @@ import { AbsolutePath } from "../schema.js"
 import type { Options } from "../config.js"
 import { ConfigHost } from "#config-host"
 
-export const names = ["opencode.json", "opencode.jsonc"]
+export const legacyNames = ["opencode.json", "opencode.jsonc"] as const
+export const opentropeNames = ["opentrope.json", "opentrope.jsonc"] as const
+/** Config filenames in ascending priority order: `opentrope.jsonc` > `opentrope.json` > `opencode.jsonc` > `opencode.json`. */
+export const names = [...legacyNames, ...opentropeNames] as const
+const PROJECT_CONFIG_DIRS = new Set([".opencode", ".opentrope"])
 
 /** Eligible sources in priority order, including paths that may appear later. */
 export interface Sources {
@@ -105,7 +109,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       : globalRoots.slice(0, configDirectories.length).includes(current)
         ? [location.directory]
         : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
-  const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
+  const candidates = [".claude", ".agents", ".opentrope", ".opencode", ...names.toReversed()]
   const discovered = yield* Effect.forEach(
     directories,
     (directory) =>
@@ -165,9 +169,9 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     registry: platformManaged && process.platform === "win32",
     global: globalEnabled ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
-    direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
+    direct: visible.filter((item) => ![".agents", ".claude", ".opencode", ".opentrope"].includes(path.basename(item))).toReversed(),
     project: yield* Effect.forEach(
-      visibleEntries.filter((entry) => path.basename(entry.item) === ".opencode").toReversed(),
+      visibleEntries.filter((entry) => PROJECT_CONFIG_DIRS.has(path.basename(entry.item))).toReversed(),
       (entry) =>
         entry.missing
           ? Effect.succeed({ path: entry.item, present: false })

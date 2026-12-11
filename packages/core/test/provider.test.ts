@@ -16,7 +16,9 @@ describe("Provider", () => {
           return typeof module.model === "function" ? specifier : undefined
         }),
     )
-    const packages = entrypoints.filter((specifier) => specifier !== undefined).toSorted()
+    const packages = entrypoints
+      .filter((specifier) => specifier !== undefined && !specifier.startsWith("@opencode/ai/providers/opencode/"))
+      .toSorted()
 
     expect(packages.filter((specifier) => !Provider.builtinPackages.has(specifier))).toEqual([])
     expect(Array.from(Provider.builtinPackages).toSorted()).toEqual(packages)
@@ -42,8 +44,11 @@ describe("Provider", () => {
         .map((api) => api.sdk?.opencodeai)
         .filter((specifier): specifier is string => specifier?.startsWith("@opencode/ai/") === true),
     )
-    // `@opencode/ai` exports no protocol entrypoints, so Core skips the APIs that name them.
-    const protocolOnly = new Set(["@opencode/ai/protocols/openai-decisions"])
+    // `@opencode/ai` exports no protocol entrypoints, and OpenTrope intentionally strips vendor-locked opencode inference endpoints.
+    const protocolOnly = new Set([
+      "@opencode/ai/protocols/openai-decisions",
+      "@opencode/ai/providers/opencode/decisions",
+    ])
 
     expect(
       [...specifiers].filter(

@@ -6,6 +6,7 @@ import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 import { Model } from "../model.js"
 import { ModelsDev } from "../models-dev.js"
+import { STRIPPED_VENDOR_PROVIDERS } from "../opentrope/gateway.js"
 
 // These catalog entries require inference profiles on Bedrock Runtime.
 // Opus/Sonnet 4.6 and Opus 5.5 support in-region calls in eu-west-2 and must remain available.
@@ -99,8 +100,11 @@ function snapshots(data: readonly ModelsDev.Snapshot[]) {
   if (cached) return cached
   const result = data
     .filter(
-      // These deprecated aliases are replaced by the canonical Azure and Google Vertex providers.
-      (provider) => provider.info.id !== "azure-cognitive-services" && provider.info.id !== "google-vertex-anthropic",
+      // Strip deprecated aliases and OpenCode vendor-locked Zen/Console providers.
+      (provider) =>
+        provider.info.id !== "azure-cognitive-services" &&
+        provider.info.id !== "google-vertex-anthropic" &&
+        !STRIPPED_VENDOR_PROVIDERS.has(String(provider.info.id).toLowerCase()),
     )
     .map((provider) => ({
       ...provider,

@@ -19,14 +19,16 @@ import {
 } from "./shared"
 
 const integrationPriority = new Map([
-  ["opencode-go", 0],
-  ["opencode", 1],
-  ["google-ai-plan", 2],
-  ["openai", 3],
-  ["anthropic", 4],
-  ["claude-agent", 5],
-  ["github-copilot", 6],
-  ["google", 7],
+  ["openai", 0],
+  ["anthropic", 1],
+  ["google", 2],
+  ["deepseek", 3],
+  ["newapi", 4],
+  ["siliconflow", 5],
+  ["volcengine-ark", 6],
+  ["zhipu-coding-plan", 7],
+  ["bailian-coding-plan", 8],
+  ["openrouter", 9],
 ])
 
 export default Runtime.handler(
@@ -78,15 +80,12 @@ const findIntegration = Effect.fn("cli.auth.login.integration")(function* (clien
   return yield* resolveIntegration(integrations, id)
 })
 
-// OpenCode Go connects through OpenCode, so it's only offered to people who already saved a Go key.
+const STRIPPED_AUTH_INTEGRATIONS = new Set(["opencode", "opencode-go", "opencode-zen"])
+
 export function loginChoices(integrations: IntegrationInfo[]): IntegrationChoice[] {
   return integrations
     .filter((integration) => connectMethods(integration).length > 0)
-    .filter(
-      (integration) =>
-        integration.id !== "opencode-go" ||
-        integration.connections.some((connection) => connection.type === "credential"),
-    )
+    .filter((integration) => !STRIPPED_AUTH_INTEGRATIONS.has(integration.id.toLowerCase()))
     .toSorted(
       (a, b) =>
         Number(b.metadata?.source === "mcp") - Number(a.metadata?.source === "mcp") ||

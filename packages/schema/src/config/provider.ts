@@ -6,6 +6,7 @@ import { Capabilities, Compatibility, Family, ID, Model, Type, VariantID } from 
 import { ProviderCompatibility } from "../model-compatibility.js"
 import { Provider } from "../provider.js"
 import { optional } from "../schema.js"
+import { GatewayProtocol } from "./opentrope.js"
 
 export const Settings = Schema.StructWithRest(Schema.Struct(Provider.Settings.schema.fields), [
   Schema.Record(Schema.String, Schema.UndefinedOr(Schema.Json)),
@@ -115,6 +116,21 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   name: Schema.String.pipe(optional),
   env: Schema.String.pipe(Schema.Array, optional),
   package: Schema.String.pipe(optional),
+  protocol: GatewayProtocol.pipe(optional).annotate({
+    description: "Protocol adapter for custom Base URL gateways (openai-compatible, openai-responses, anthropic, google)",
+  }),
+  template: Schema.String.pipe(optional).annotate({
+    description: "Built-in OpenTrope gateway quick template ID (e.g. newapi, oneapi, deepseek, siliconflow, volcengine-ark, zhipu-coding-plan, bailian-coding-plan)",
+  }),
+  baseURL: Schema.String.pipe(optional).annotate({
+    description: "First-class custom Base URL endpoint override (merged into settings.baseURL)",
+  }),
+  apiKey: Schema.String.pipe(optional).annotate({
+    description: "First-class API key override (merged into settings.apiKey; prefer {env:...} substitution)",
+  }),
+  modelMap: Schema.Record(Schema.String, Schema.String).pipe(optional).annotate({
+    description: "Map local model aliases to upstream gateway model IDs (e.g. { 'claude-sonnet': 'claude-sonnet-4-5-20250929' })",
+  }),
   // Defaults for every model of this provider; model compatibility overrides individual fields.
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,

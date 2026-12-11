@@ -5,6 +5,8 @@
   "type": "module",
   "license": "MIT",
   "bin": {
+    "opentrope": "./bin/opentrope.cjs",
+    "otr": "./bin/otr.cjs",
     "opencode": "./bin/opencode.cjs",
     "opencode2": "./bin/opencode2.cjs"
   },

@@ -1,0 +1,101 @@
+export * as ConfigOpenTrope from "./opentrope.js"
+
+import { Schema } from "effect"
+import { optional } from "../schema.js"
+import { ConfigModel } from "./model.js"
+
+export const PrimaryMode = Schema.Literals(["plan", "write", "tavern"]).annotate({
+  identifier: "Config.OpenTrope.PrimaryMode",
+  description: "OpenTrope primary working mode: plan (read-only 正文/), write (chapter drafting), or tavern (RP rehearsal)",
+})
+export type PrimaryMode = typeof PrimaryMode.Type
+
+export const ModelSlotName = Schema.Literals(["main", "planner", "logistics"]).annotate({
+  identifier: "Config.OpenTrope.ModelSlotName",
+  description: "3-tier OpenTrope model routing slot",
+})
+export type ModelSlotName = typeof ModelSlotName.Type
+
+export const GatewayProtocol = Schema.Literals([
+  "openai-compatible",
+  "openai-responses",
+  "anthropic",
+  "google",
+]).annotate({
+  identifier: "Config.OpenTrope.GatewayProtocol",
+  description: "Underlying LLM HTTP protocol adapter",
+})
+export type GatewayProtocol = typeof GatewayProtocol.Type
+
+export class ModelSlots extends Schema.Class<ModelSlots>("Config.OpenTrope.ModelSlots")({
+  main: ConfigModel.Selection.pipe(optional).annotate({
+    description: "Primary writer / RP model slot (narrative-writer, write, tavern)",
+  }),
+  planner: ConfigModel.Selection.pipe(optional).annotate({
+    description: "Architect / character & plot planning model slot (story-architect, character-designer, plan)",
+  }),
+  logistics: ConfigModel.Selection.pipe(optional).annotate({
+    description: "Low-cost background logistics model slot (variable patch extraction, summaries, consistency checks)",
+  }),
+}) {}
+
+export class PresetOverlay extends Schema.Class<PresetOverlay>("Config.OpenTrope.PresetOverlay")({
+  plan: Schema.Record(Schema.String, Schema.Boolean).pipe(optional).annotate({
+    description: "Non-destructive prompt toggle overrides when running in plan mode",
+  }),
+  write: Schema.Record(Schema.String, Schema.Boolean).pipe(optional).annotate({
+    description: "Non-destructive prompt toggle overrides when running in write mode",
+  }),
+  tavern: Schema.Record(Schema.String, Schema.Boolean).pipe(optional).annotate({
+    description: "Non-destructive prompt toggle overrides when running in tavern mode",
+  }),
+}) {}
+
+export class PresetBinding extends Schema.Class<PresetBinding>("Config.OpenTrope.PresetBinding")({
+  provider_id: Schema.String.annotate({
+    description: "Provider ID or glob pattern (e.g. 'newapi', 'deepseek', '*')",
+  }),
+  model_glob: Schema.String.annotate({
+    description: "Model ID glob pattern (e.g. '*gemini*', '*claude*', '*glm*', '*deepseek*')",
+  }),
+  preset: Schema.String.annotate({
+    description: "Path or identifier of the Tavern/OpenTrope preset JSON file",
+  }),
+  overlay: PresetOverlay.pipe(optional),
+  priority: Schema.Int.pipe(optional).annotate({
+    description: "Optional tie-breaker priority (higher wins when specificity matches)",
+  }),
+  enabled: Schema.Boolean.pipe(optional).annotate({
+    description: "Whether this binding is active (defaults to true)",
+  }),
+}) {}
+
+export class StreamToDisk extends Schema.Class<StreamToDisk>("Config.OpenTrope.StreamToDisk")({
+  enabled: Schema.Boolean.pipe(optional).annotate({
+    description: "Decouple creative prose streaming from host file write/edit tool calls (defaults to true)",
+  }),
+  strip_host_tools: Schema.Boolean.pipe(optional).annotate({
+    description: "Unmount host write/edit/patch tools during pure creative generation turns (defaults to true)",
+  }),
+  clamp_tool_turn_temperature: Schema.Finite.pipe(optional).annotate({
+    description: "Upper temperature ceiling when running tool-calling orchestration turns (defaults to 0.7)",
+  }),
+  strip_prefill_on_tool_turns: Schema.Boolean.pipe(optional).annotate({
+    description: "Strip trailing assistant prefill messages during tool-calling turns (defaults to true)",
+  }),
+}) {}
+
+export class Info extends Schema.Class<Info>("Config.OpenTrope")({
+  mode: PrimaryMode.pipe(optional).annotate({
+    description: "Default OpenTrope primary mode (plan | write | tavern)",
+  }),
+  models: ModelSlots.pipe(optional).annotate({
+    description: "3-tier model routing slots: main, planner, logistics",
+  }),
+  preset_bindings: PresetBinding.pipe(Schema.Array, optional).annotate({
+    description: "Per-(provider_id, model_glob) concurrent preset bindings",
+  }),
+  stream_to_disk: StreamToDisk.pipe(optional).annotate({
+    description: "Stream-to-Disk creative execution & tool-turn convergence settings",
+  }),
+}) {}

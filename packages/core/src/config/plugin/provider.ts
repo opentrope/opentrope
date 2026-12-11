@@ -14,6 +14,12 @@ import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
+import {
+  isVendorLockedEndpoint,
+  resolveGatewayProvider,
+  resolveMappedModelID,
+  STRIPPED_VENDOR_PROVIDERS,
+} from "../../opentrope/gateway.js"
 
 export const Plugin = define({
   id: "opencode.config.provider",
@@ -90,12 +96,25 @@ export const Plugin = define({
         }
         // A configured provider baseURL replaces every catalog per-model endpoint, not only those of configured
         // models. Configured per-model settings are applied later and still win.
-        if (item.settings?.baseURL !== undefined)
+        const effectiveBaseURL = item.baseURL ?? item.settings?.baseURL
+        if (effectiveBaseURL !== undefined)
           for (const [id, model] of providers.get(providerID)?.models ?? [])
             if (model.settings?.baseURL !== undefined)
               providers.models.update(providerID, id, (model) => {
                 delete model.settings?.baseURL
               })
+        // Register aliases declared in `modelMap` so custom gateway model ID mappings work out of the box.
+        if (item.modelMap) {
+          for (const [aliasID, remoteID] of Object.entries(item.modelMap)) {
+            if (!remoteID) continue
+            providers.models.update(providerID, aliasID, (model) => {
+              model.modelID = Model.ID.make(remoteID)
+              if (item.package !== undefined || item.protocol !== undefined || item.template !== undefined) {
+                model.package = undefined
+              }
+            })
+          }
+        }
         next.set(item, { providerID, models: definitions })
       }
       for (const [item, definition] of next) {
@@ -163,6 +182,11 @@ function configuredProviders(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document" && !(entry instanceof ConfigIntegration.Document))
     .flatMap((file) => Object.entries(file.info.providers ?? {}))
+    .filter(([id, item]) => {
+      if (STRIPPED_VENDOR_PROVIDERS.has(id.toLowerCase())) return false
+      const baseURL = item.baseURL ?? (typeof item.settings?.baseURL === "string" ? item.settings.baseURL : undefined)
+      return !isVendorLockedEndpoint(baseURL)
+    })
 }
 
 /**
@@ -201,6 +225,27 @@ function overlayProvider(
   const current = providers.get(providerID)
   const source = providers.get(item.canonical ?? current?.provider.canonical ?? providerID)
   const changed = item.canonical !== undefined && item.canonical !== current?.provider.canonical
+  const usesGateway =
+    item.template !== undefined ||
+    item.protocol !== undefined ||
+    item.baseURL !== undefined ||
+    item.apiKey !== undefined ||
+    item.modelMap !== undefined
+  const gateway = usesGateway
+    ? resolveGatewayProvider(providerID, {
+        name: item.name,
+        template: item.template,
+        protocol: item.protocol,
+        package: item.package,
+        baseURL: item.baseURL,
+        apiKey: item.apiKey,
+        env: item.env,
+        headers: item.headers,
+        settings: item.settings,
+        body: item.body,
+        modelMap: item.modelMap,
+      })
+    : undefined
   providers.update(providerID, (provider) => {
     if (changed && source && source.provider !== provider)
       Object.assign(provider, structuredClone(source.provider), {
@@ -211,10 +256,25 @@ function overlayProvider(
     provider.activation = "enabled"
     if (item.canonical !== undefined) provider.canonical = item.canonical
     if (item.name) provider.name = item.name
+    else if (gateway?.name && provider.name === provider.id) provider.name = gateway.name
     if (item.package !== undefined) provider.package = item.package
+    else if (gateway && (item.protocol !== undefined || item.template !== undefined || !provider.package)) {
+      provider.package = gateway.package
+    }
     if (item.compatibility !== undefined) provider.compatibility = { ...provider.compatibility, ...item.compatibility }
-    if (item.settings !== undefined) provider.settings = Provider.mergeOverlay(provider.settings, item.settings)
-    if (item.headers !== undefined) provider.headers = Provider.mergeHeaders(provider.headers, item.headers)
+    const mergedSettings =
+      gateway !== undefined
+        ? {
+            ...(item.settings ?? {}),
+            ...(gateway.baseURL !== undefined ? { baseURL: gateway.baseURL } : {}),
+            ...(gateway.apiKey !== undefined ? { apiKey: gateway.apiKey } : {}),
+          }
+        : item.settings
+    if (mergedSettings !== undefined && Object.keys(mergedSettings).length > 0) {
+      provider.settings = Provider.mergeOverlay(provider.settings, mergedSettings)
+    }
+    const mergedHeaders = gateway?.headers ?? item.headers
+    if (mergedHeaders !== undefined) provider.headers = Provider.mergeHeaders(provider.headers, mergedHeaders)
     if (item.body !== undefined) provider.body = Provider.mergeOverlay(provider.body, item.body)
   })
   return { current, source, changed }
@@ -233,13 +293,18 @@ function overlay(
   models.update(providerID, id, (model) => {
     if (inherit) {
       if (inherit.base) Object.assign(model, structuredClone(inherit.base))
-      if (item.package !== undefined) model.package = undefined
-      if (item.settings?.baseURL !== undefined && model.settings) delete model.settings.baseURL
+      if (item.package !== undefined || item.protocol !== undefined || item.template !== undefined) model.package = undefined
+      if ((item.baseURL !== undefined || item.settings?.baseURL !== undefined) && model.settings) {
+        delete model.settings.baseURL
+      }
     }
     if (config.type !== undefined) model.type = config.type
     if (config.family !== undefined) model.family = config.family
     if (config.name) model.name = config.name
-    if (config.modelID !== undefined) model.modelID = config.modelID
+    const mappedID = resolveMappedModelID(id, item.modelMap, config.modelID)
+    if (config.modelID !== undefined || (item.modelMap && Object.hasOwn(item.modelMap, id))) {
+      model.modelID = Model.ID.make(mappedID)
+    }
     if (config.releaseDate !== undefined) model.time = { released: Date.parse(config.releaseDate) }
     if (config.compatibility !== undefined) model.compatibility = { ...model.compatibility, ...config.compatibility }
     if (config.package !== undefined) model.package = config.package

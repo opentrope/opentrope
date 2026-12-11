@@ -70,13 +70,16 @@ const LoginParams = {
   ),
 }
 
-const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opencode", {
-  description: "OpenCode command line interface",
+const cliName =
+  process.env.OPENTROPE_CLI_NAME || (typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opentrope")
+
+const Root = Spec.make(cliName, {
+  description: "OpenTrope — Open-source AI writing & interactive roleplay agent CLI (opentrope / otr)",
   params: {
     ...ServerParams,
     ...PermissionParams,
     directory: Argument.String("directory").pipe(
-      Argument.withDescription("Directory to start OpenCode in"),
+      Argument.withDescription("Directory to start OpenTrope in"),
       Argument.optional,
     ),
     continue: Flag.Boolean("continue").pipe(
@@ -646,6 +649,32 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         ),
         service: Flag.Boolean("service").pipe(Flag.withDefault(false)),
         stdio: Flag.Boolean("stdio").pipe(Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("alias-ot", {
+      description: "Check whether `ot` is unused and optionally configure `alias ot=\"opentrope\"`",
+      params: {
+        check: Flag.Boolean("check").pipe(
+          Flag.withDescription("Only check availability and print recommendation without editing shell config"),
+          Flag.withDefault(false),
+        ),
+        apply: Flag.Boolean("apply").pipe(
+          Flag.withDescription("Write the `ot` alias into your shell rc file when unused"),
+          Flag.withDefault(false),
+        ),
+        yes: Flag.Boolean("yes").pipe(
+          Flag.withAlias("y"),
+          Flag.withDescription("Skip interactive confirmation when writing the `ot` alias"),
+          Flag.withDefault(false),
+        ),
+        shell: Flag.Literals("shell", ["zsh", "bash", "fish"]).pipe(
+          Flag.withDescription("Target shell syntax (auto-detected from $SHELL by default)"),
+          Flag.optional,
+        ),
+        rc: Flag.String("rc").pipe(
+          Flag.withDescription("Explicit shell rc file path to inspect or update"),
+          Flag.optional,
+        ),
       },
     }),
   ],

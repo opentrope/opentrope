@@ -113,6 +113,7 @@ const Handlers = Runtime.handlers(Commands, {
     unset: () => import("./commands/handlers/service/unset"),
   },
   serve: () => import("./commands/handlers/serve"),
+  "alias-ot": () => import("./commands/handlers/alias-ot"),
 })
 
 Effect.gen(function* () {
@@ -159,7 +160,11 @@ Effect.gen(function* () {
     LayerNode.compile(LayerNode.group([Global.node, AppProcess.node, Npm.node, EffectFlock.node]), {
       replacements: [
         Global.node.replace(
-          Global.layerWith(process.env.OPENCODE_CONFIG_DIR ? { config: process.env.OPENCODE_CONFIG_DIR } : {}),
+          Global.layerWith(
+            (process.env.OPENTROPE_CONFIG_DIR ?? process.env.OPENCODE_CONFIG_DIR)
+              ? { config: (process.env.OPENTROPE_CONFIG_DIR ?? process.env.OPENCODE_CONFIG_DIR)! }
+              : {},
+          ),
         ),
       ],
     }),

@@ -8,15 +8,15 @@ const integration = (value: Partial<IntegrationInfo> & Pick<IntegrationInfo, "id
   ...value,
 })
 
-test("groups the CLI choices like /connect while keeping stable login IDs", () => {
+test("groups the CLI choices with open providers prioritized and vendor-locked OpenCode auth stripped", () => {
   expect(
     loginChoices([
       integration({ id: "mistral", name: "Mistral" }),
-      integration({ id: "github-copilot", name: "GitHub Copilot" }),
-      integration({ id: "claude-agent", name: "Claude Agent" }),
+      integration({ id: "deepseek", name: "DeepSeek" }),
+      integration({ id: "newapi", name: "NewAPI Relay Gateway" }),
       integration({ id: "anthropic", name: "Anthropic" }),
       integration({ id: "openai", name: "OpenAI" }),
-      integration({ id: "google-ai-plan", name: "Google AI Ultra plan" }),
+      integration({ id: "google", name: "Google" }),
       integration({ id: "linear", name: "Linear", metadata: { source: "mcp" } }),
       integration({ id: "github", name: "GitHub", metadata: { source: "mcp" } }),
       integration({ id: "opencode", name: "OpenCode Console" }),
@@ -30,22 +30,21 @@ test("groups the CLI choices like /connect while keeping stable login IDs", () =
   ).toEqual([
     { value: "github", label: "GitHub", category: "MCP", connected: false },
     { value: "linear", label: "Linear", category: "MCP", connected: false },
-    { value: "opencode-go", label: "OpenCode Go", category: "Popular", connected: true },
-    { value: "opencode", label: "OpenCode Console", category: "Popular", connected: false },
-    { value: "google-ai-plan", label: "Google AI Ultra plan", category: "Popular", connected: false },
     { value: "openai", label: "OpenAI", category: "Popular", connected: false },
     { value: "anthropic", label: "Anthropic", category: "Popular", connected: false },
-    { value: "claude-agent", label: "Claude Agent", category: "Popular", connected: false },
-    { value: "github-copilot", label: "GitHub Copilot", category: "Popular", connected: false },
+    { value: "google", label: "Google", category: "Popular", connected: false },
+    { value: "deepseek", label: "DeepSeek", category: "Popular", connected: false },
+    { value: "newapi", label: "NewAPI Relay Gateway", category: "Popular", connected: false },
     { value: "mistral", label: "Mistral", category: "Services", connected: false },
   ])
 })
 
-test("hides OpenCode Go until a Go key is saved", () => {
+test("completely strips vendor-locked opencode and opencode-go integrations", () => {
   expect(
     loginChoices([
       integration({ id: "opencode", name: "OpenCode Console" }),
       integration({ id: "opencode-go", name: "OpenCode Go", connections: [{ type: "env", name: "OPENCODE_API_KEY" }] }),
+      integration({ id: "zhipu-coding-plan", name: "Zhipu GLM Coding Plan" }),
     ]).map((choice) => choice.value),
-  ).toEqual(["opencode"])
+  ).toEqual(["zhipu-coding-plan"])
 })
