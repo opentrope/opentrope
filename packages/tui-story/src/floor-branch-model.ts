@@ -2,7 +2,7 @@
 // Floor/Message Log & Branch Controller: CoW branches, chapter snapshots,
 // swipe navigation (< 1/3 >), rollback actions, and 1-click conversion actions.
 
-import { createMemo, createSignal } from "solid-js"
+import { batch, createMemo, createSignal } from "solid-js"
 import { degradeRichTextForTerminal } from "./degrader"
 import type {
   ChapterSnapshotSummary,
@@ -124,6 +124,13 @@ export interface FloorBranchControllerOptions {
   readonly onConversionAction?: (request: FloorConversionRequest) => void
 }
 
+export interface FloorBranchHydrationInput {
+  readonly branches?: readonly StoryBranchSummary[]
+  readonly snapshots?: readonly ChapterSnapshotSummary[]
+  readonly floorsByBranch?: Readonly<Record<string, readonly FloorMessageItem[]>>
+  readonly activeBranchId?: string
+}
+
 export interface FloorBranchController {
   readonly branches: () => readonly StoryBranchSummary[]
   readonly snapshots: () => readonly ChapterSnapshotSummary[]
@@ -136,9 +143,14 @@ export interface FloorBranchController {
   readonly pendingRollbackFloor: () => number | null
   readonly mergeStrategy: () => VariableMergeStrategy
   readonly lastConversionRequest: () => FloorConversionRequest | null
+  readonly busyAction: () => string | null
+  readonly actionError: () => string | null
   readonly setBranches: (next: readonly StoryBranchSummary[]) => void
   readonly setSnapshots: (next: readonly ChapterSnapshotSummary[]) => void
   readonly setBranchFloors: (branchId: string, nextFloors: readonly FloorMessageItem[]) => void
+  readonly setActiveBranchId: (branchId: string) => void
+  readonly hydrate: (input: FloorBranchHydrationInput) => void
+  readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
   readonly selectBranch: (branchId: string) => boolean
   readonly forkFromSnapshot: (snapshotId: string, branchName?: string) => StoryBranchSummary | undefined
   readonly moveFloorSelection: (delta: number) => void
@@ -170,6 +182,8 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
   const [pendingRollbackFloor, setPendingRollbackFloor] = createSignal<number | null>(null)
   const [mergeStrategy, setMergeStrategy] = createSignal<VariableMergeStrategy>(options?.initialMergeStrategy ?? "deep_merge")
   const [lastConversionRequest, setLastConversionRequest] = createSignal<FloorConversionRequest | null>(null)
+  const [busyAction, setBusyAction] = createSignal<string | null>(null)
+  const [actionError, setActionError] = createSignal<string | null>(null)
 
   const activeBranch = createMemo(() => branches().find((b) => b.id === activeBranchId()) ?? branches()[0])
 
@@ -192,6 +206,51 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     setBranches((curr) =>
       curr.map((b) => (b.id === branchId ? { ...b, floorCount: nextFloors.length } : b)),
     )
+  }
+
+  const setActiveBranchIdSilent = (branchId: string) => {
+    if (!branchId || branchId === activeBranchId()) return
+    batch(() => {
+      setActiveBranchId(branchId)
+      setSelectedFloorIndex(0)
+      setSelectedRange(null)
+      setPendingRollbackFloor(null)
+    })
+  }
+
+  const hydrate = (input: FloorBranchHydrationInput) => {
+    batch(() => {
+      if (input.branches !== undefined) {
+        setBranches(input.branches)
+      }
+      if (input.snapshots !== undefined) {
+        setSnapshots(input.snapshots)
+      }
+      if (input.floorsByBranch !== undefined) {
+        setFloorsByBranch(input.floorsByBranch)
+      }
+      if (input.activeBranchId !== undefined && input.activeBranchId !== activeBranchId()) {
+        setActiveBranchId(input.activeBranchId)
+        setSelectedFloorIndex(0)
+        setSelectedRange(null)
+        setPendingRollbackFloor(null)
+      } else if (input.branches !== undefined && input.branches.length > 0) {
+        const currId = activeBranchId()
+        if (!input.branches.some((b) => b.id === currId)) {
+          setActiveBranchId(input.branches[0].id)
+          setSelectedFloorIndex(0)
+          setSelectedRange(null)
+          setPendingRollbackFloor(null)
+        }
+      }
+    })
+  }
+
+  const setActionState = (state: { readonly busy?: string | null; readonly error?: string | null }) => {
+    batch(() => {
+      if ("busy" in state) setBusyAction(state.busy ?? null)
+      if ("error" in state) setActionError(state.error ?? null)
+    })
   }
 
   const selectBranch = (branchId: string): boolean => {
@@ -366,9 +425,14 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     pendingRollbackFloor,
     mergeStrategy,
     lastConversionRequest,
+    busyAction,
+    actionError,
     setBranches,
     setSnapshots,
     setBranchFloors,
+    setActiveBranchId: setActiveBranchIdSilent,
+    hydrate,
+    setActionState,
     selectBranch,
     forkFromSnapshot,
     moveFloorSelection,

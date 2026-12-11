@@ -237,4 +237,65 @@ describe("switch-panel-model: 100+ preset blocks, non-destructive overlays, worl
       }
     })
   })
+
+  test("syncState updates preset/overlay/worldbook silently while preserving filter state and exposes action status", () => {
+    const preset = createLargeImmutablePreset()
+    createRoot((dispose) => {
+      try {
+        let overlayEvents = 0
+        let worldbookEvents = 0
+        const ctrl = createSwitchPanelController({
+          preset,
+          initialMode: "tavern",
+          onOverlayChange: () => {
+            overlayEvents += 1
+          },
+          onWorldbookChange: () => {
+            worldbookEvents += 1
+          },
+        })
+
+        ctrl.setSubTab("worldbook")
+        ctrl.setSearchQuery("文风")
+
+        ctrl.syncState({
+          overlay: {
+            tavern: {
+              mode: "tavern",
+              promptOverrides: { style_literary_core: false },
+              regexOverrides: {},
+            },
+          },
+          worldbookGroups: [
+            {
+              id: "g1",
+              name: "路线",
+              kind: "exclusive",
+              category: "route",
+              options: [
+                { uid: "a", label: "线A", enabled: false },
+                { uid: "b", label: "线B", enabled: true },
+              ],
+            },
+          ],
+          greetings: [{ index: 0, label: "开场", rawText: "测试", isPrimary: true }],
+        })
+
+        expect(overlayEvents).toBe(0)
+        expect(worldbookEvents).toBe(0)
+        expect(ctrl.subTab()).toBe("worldbook")
+        expect(ctrl.searchQuery()).toBe("文风")
+        expect(ctrl.overlayBundle().tavern.promptOverrides["style_literary_core"]).toBe(false)
+        expect(ctrl.worldbookGroups()).toHaveLength(1)
+        expect(ctrl.greetings()).toHaveLength(1)
+
+        ctrl.setActionState({ busy: "保存开关中…", error: null })
+        expect(ctrl.busyAction()).toBe("保存开关中…")
+        ctrl.setActionState({ busy: null, error: "写入失败" })
+        expect(ctrl.actionError()).toBe("写入失败")
+      } finally {
+        dispose()
+      }
+    })
+  })
 })

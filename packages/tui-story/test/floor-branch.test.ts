@@ -192,4 +192,57 @@ describe("floor-branch-model: CoW branches, snapshots, swipe < 1/3 >, rollback &
       }
     })
   })
+
+  test("hydrates server branch snapshots silently without firing callbacks and tracks async action state", () => {
+    createRoot((dispose) => {
+      try {
+        let callbacksFired = 0
+        const ctrl = createFloorBranchController({
+          initialBranches: [branches[0]],
+          onSwitchBranch: () => {
+            callbacksFired += 1
+          },
+          onForkBranch: () => {
+            callbacksFired += 1
+          },
+          onSwitchSwipe: () => {
+            callbacksFired += 1
+          },
+          onRollback: () => {
+            callbacksFired += 1
+          },
+          onConversionAction: () => {
+            callbacksFired += 1
+          },
+        })
+
+        ctrl.hydrate({
+          branches,
+          snapshots,
+          floorsByBranch: { "trial-1": trialFloors },
+          activeBranchId: "trial-1",
+        })
+
+        expect(callbacksFired).toBe(0)
+        expect(ctrl.activeBranchId()).toBe("trial-1")
+        expect(ctrl.branches()).toHaveLength(2)
+        expect(ctrl.snapshots()).toHaveLength(2)
+        expect(ctrl.floors()).toHaveLength(3)
+
+        ctrl.setActiveBranchId("main")
+        expect(ctrl.activeBranchId()).toBe("main")
+        expect(callbacksFired).toBe(0)
+
+        ctrl.setActionState({ busy: "正在提炼为细纲…", error: null })
+        expect(ctrl.busyAction()).toBe("正在提炼为细纲…")
+        expect(ctrl.actionError()).toBeNull()
+
+        ctrl.setActionState({ busy: null, error: "服务不可达" })
+        expect(ctrl.busyAction()).toBeNull()
+        expect(ctrl.actionError()).toBe("服务不可达")
+      } finally {
+        dispose()
+      }
+    })
+  })
 })

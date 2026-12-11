@@ -250,4 +250,24 @@ describe("OpenTUI Solid components rendering", () => {
       wbApp.renderer.destroy()
     }
   })
+
+  test("renders live sync status badge and async action indicators", async () => {
+    const bundle = {
+      ...createDemoBundle(),
+      syncStatus: () => "connected" as const,
+    }
+    bundle.branches.setActionState({ busy: "正在提炼为细纲…", error: null })
+    const wbApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab="branches" />, {
+      width: 110,
+      height: 28,
+    })
+    try {
+      await wbApp.renderOnce()
+      const frame = wbApp.captureCharFrame()
+      expect(frame).toContain("● 实时同步")
+      expect(frame).toContain("⏳ 正在提炼为细纲…")
+    } finally {
+      wbApp.renderer.destroy()
+    }
+  })
 })

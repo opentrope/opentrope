@@ -56,6 +56,31 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
         </Show>
       </box>
 
+      {/* Async Action Status Banner */}
+      <Show when={props.controller.busyAction() || props.controller.actionError()}>
+        <box
+          id="opentrope-branch-action-status"
+          backgroundColor={palette().bgSurface}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <Show
+            when={props.controller.busyAction()}
+            fallback={
+              <text fg={palette().diffRemoved} wrapMode="none">
+                {`✕ ${props.controller.actionError()}`}
+              </text>
+            }
+          >
+            {(busy) => (
+              <text fg={palette().accentInfo} wrapMode="none">
+                {`⏳ ${busy()}`}
+              </text>
+            )}
+          </Show>
+        </box>
+      </Show>
+
       {/* CoW Branches Selector */}
       <box flexDirection="column" gap={0}>
         <text fg={palette().textMuted} wrapMode="none">

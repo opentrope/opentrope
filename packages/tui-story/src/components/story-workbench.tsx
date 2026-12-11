@@ -9,7 +9,7 @@ import type { ModeController } from "../mode-controller"
 import type { OutlineTreeController } from "../outline-tree"
 import type { SwitchPanelController } from "../switch-panel-model"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { StoryPanelTab } from "../types"
+import type { StoryPanelTab, StorySyncStatus } from "../types"
 import type { VariablePanelController } from "../variable-panel-model"
 import { FloorBranchPanel } from "./floor-branch-panel"
 import { ModeTabBar } from "./mode-tab-bar"
@@ -30,6 +30,23 @@ export interface StoryPanelsBundle {
   readonly outline: OutlineTreeController
   readonly branches: FloorBranchController
   readonly switches?: SwitchPanelController
+  readonly syncStatus?: () => StorySyncStatus
+  readonly syncError?: () => string | null
+}
+
+function formatSyncBadge(status: StorySyncStatus): { readonly label: string; readonly tone: "ok" | "warn" | "muted" } {
+  switch (status) {
+    case "connected":
+      return { label: "● 实时同步", tone: "ok" }
+    case "connecting":
+      return { label: "◌ 连接中", tone: "warn" }
+    case "reconnecting":
+      return { label: "◌ 重连中", tone: "warn" }
+    case "offline":
+      return { label: "○ 离线快照", tone: "muted" }
+    default:
+      return { label: "", tone: "muted" }
+  }
 }
 
 export interface StorySidebarProps {
@@ -47,6 +64,12 @@ export function StorySidebar(props: StorySidebarProps) {
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const [localTab, setLocalTab] = createSignal<StoryPanelTab>(props.activeTab ?? "variables")
   const activeTab = () => props.activeTab ?? localTab()
+  const syncBadge = createMemo(() => {
+    const status = props.bundle.syncStatus?.()
+    if (!status) return undefined
+    const badge = formatSyncBadge(status)
+    return badge.label ? badge : undefined
+  })
 
   const selectTab = (tab: StoryPanelTab) => {
     setLocalTab(tab)
@@ -56,9 +79,28 @@ export function StorySidebar(props: StorySidebarProps) {
   return (
     <box id="opentrope-story-sidebar" flexDirection="column" gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={1}>
-        <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-          OpenTrope 创作面板
-        </text>
+        <box flexDirection="row" gap={1}>
+          <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
+            OpenTrope 创作面板
+          </text>
+          <Show when={syncBadge()}>
+            {(badge) => (
+              <text
+                id="opentrope-sidebar-sync-badge"
+                fg={
+                  badge().tone === "ok"
+                    ? palette().diffAdded
+                    : badge().tone === "warn"
+                      ? palette().badgeWarn
+                      : palette().textMuted
+                }
+                wrapMode="none"
+              >
+                {badge().label}
+              </text>
+            )}
+          </Show>
+        </box>
         <Show when={props.onExpandWorkbench}>
           {(expand) => (
             <box onMouseUp={() => expand()(activeTab())}>
@@ -134,6 +176,12 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const [localTab, setLocalTab] = createSignal<StoryPanelTab>(props.activeTab ?? "variables")
   const activeTab = () => props.activeTab ?? localTab()
+  const syncBadge = createMemo(() => {
+    const status = props.bundle.syncStatus?.()
+    if (!status) return undefined
+    const badge = formatSyncBadge(status)
+    return badge.label ? badge : undefined
+  })
 
   const selectTab = (tab: StoryPanelTab) => {
     setLocalTab(tab)
@@ -154,9 +202,28 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
       gap={1}
     >
       <box flexDirection="row" justifyContent="space-between" gap={1}>
-        <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-          OpenTrope 写作工作台
-        </text>
+        <box flexDirection="row" gap={1}>
+          <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
+            OpenTrope 写作工作台
+          </text>
+          <Show when={syncBadge()}>
+            {(badge) => (
+              <text
+                id="opentrope-workbench-sync-badge"
+                fg={
+                  badge().tone === "ok"
+                    ? palette().diffAdded
+                    : badge().tone === "warn"
+                      ? palette().badgeWarn
+                      : palette().textMuted
+                }
+                wrapMode="none"
+              >
+                {badge().label}
+              </text>
+            )}
+          </Show>
+        </box>
         <box flexDirection="row" gap={1}>
           <Show when={props.onToggleFullscreen}>
             {(toggleFs) => (

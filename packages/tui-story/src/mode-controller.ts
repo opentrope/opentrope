@@ -174,6 +174,7 @@ export interface ModeController {
   readonly presetIndicator: () => string
   readonly bodyReadOnlyLocked: () => boolean
   readonly setMode: (next: PrimaryMode) => void
+  readonly syncMode: (next: PrimaryMode) => void
   readonly cycleMode: (direction?: 1 | -1) => PrimaryMode
   readonly setActiveBranchName: (name: string) => void
   readonly setModelSelection: (providerId: string, modelId: string) => void
@@ -199,6 +200,11 @@ export function createModeController(options?: ModeControllerOptions): ModeContr
     if (prev === next) return
     setModeSignal(next)
     options?.onModeChange?.(next, prev)
+  }
+
+  const syncMode = (next: PrimaryMode) => {
+    if (mode() === next) return
+    setModeSignal(next)
   }
 
   const cycleMode = (direction: 1 | -1 = 1): PrimaryMode => {
@@ -240,6 +246,7 @@ export function createModeController(options?: ModeControllerOptions): ModeContr
     presetIndicator,
     bodyReadOnlyLocked,
     setMode,
+    syncMode,
     cycleMode,
     setActiveBranchName,
     setModelSelection,

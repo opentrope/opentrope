@@ -8,6 +8,13 @@ export type StoryPanelTab = "variables" | "outline" | "branches" | "switches"
 
 export type OverlayProfile = "write" | "tavern"
 
+export type StorySyncStatus = "idle" | "connecting" | "connected" | "reconnecting" | "offline"
+
+export interface AsyncActionState {
+  readonly busy: string | null
+  readonly error: string | null
+}
+
 export interface PresetBindingSpec {
   readonly provider_id: string
   readonly model_glob: string

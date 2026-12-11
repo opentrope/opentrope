@@ -5,7 +5,7 @@
 // - Worldbook route/style exclusive & multi-select switch groups
 // - alternate_greetings selector with Chapter 1 outline seed conversion
 
-import { createMemo, createSignal } from "solid-js"
+import { batch, createMemo, createSignal } from "solid-js"
 import { degradeRichTextForTerminal, degradeValuePreview } from "./degrader"
 import type {
   FoldedBlock,
@@ -272,6 +272,27 @@ export function toggleWorldbookGroupOption(
   })
 }
 
+export type SwitchOverlayChangeDetail =
+  | { readonly kind: "prompt"; readonly mode: OverlayProfile; readonly identifier: string; readonly enabled: boolean }
+  | { readonly kind: "regex"; readonly mode: OverlayProfile; readonly scriptId: string; readonly enabled: boolean }
+  | { readonly kind: "reset"; readonly mode: OverlayProfile }
+
+export interface WorldbookChangeDetail {
+  readonly groupId: string
+  readonly optionUid: string | number
+  readonly enabled: boolean
+  readonly kind: "exclusive" | "multi"
+}
+
+export interface SwitchPanelSyncInput {
+  readonly preset?: PresetDefinition
+  readonly overlay?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>
+  readonly activeOverlayMode?: OverlayProfile
+  readonly worldbookGroups?: readonly WorldbookSwitchGroup[]
+  readonly greetings?: readonly GreetingOption[]
+  readonly selectedGreetingIndex?: number
+}
+
 export interface SwitchPanelControllerOptions {
   readonly preset: PresetDefinition
   readonly initialOverlay?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>
@@ -280,8 +301,8 @@ export interface SwitchPanelControllerOptions {
   readonly initialGreetings?: readonly GreetingOption[]
   readonly initialGreetingIndex?: number
   readonly pageSize?: number
-  readonly onOverlayChange?: (bundle: PresetOverlayBundle) => void
-  readonly onWorldbookChange?: (groups: readonly WorldbookSwitchGroup[]) => void
+  readonly onOverlayChange?: (bundle: PresetOverlayBundle, detail?: SwitchOverlayChangeDetail) => void
+  readonly onWorldbookChange?: (groups: readonly WorldbookSwitchGroup[], detail?: WorldbookChangeDetail) => void
   readonly onSelectGreeting?: (greeting: GreetingOption) => void
   readonly onConvertGreetingToSeed?: (payload: Chapter1SeedPayload) => void
 }
@@ -304,6 +325,8 @@ export interface SwitchPanelController {
   readonly worldbookGroups: () => readonly WorldbookSwitchGroup[]
   readonly greetings: () => readonly RenderedGreetingItem[]
   readonly selectedGreetingIndex: () => number
+  readonly busyAction: () => string | null
+  readonly actionError: () => string | null
   readonly stats: () => {
     readonly totalPrompts: number
     readonly enabledPrompts: number
@@ -313,6 +336,8 @@ export interface SwitchPanelController {
     readonly enabledRegex: number
     readonly overriddenRegex: number
   }
+  readonly syncState: (input: SwitchPanelSyncInput) => void
+  readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
   readonly setActiveOverlayMode: (mode: OverlayProfile) => void
   readonly setSubTab: (tab: SwitchSubTab) => void
   readonly setSearchQuery: (query: string) => void
@@ -335,7 +360,7 @@ export interface SwitchPanelController {
 export function createSwitchPanelController(options: SwitchPanelControllerOptions): SwitchPanelController {
   const pageSize = Math.max(5, options.pageSize ?? 16)
 
-  const [preset] = createSignal<PresetDefinition>(options.preset)
+  const [preset, setPreset] = createSignal<PresetDefinition>(options.preset)
   const [activeOverlayMode, setActiveOverlayModeSignal] = createSignal<OverlayProfile>(options.initialMode ?? "tavern")
   const [subTab, setSubTab] = createSignal<SwitchSubTab>("prompts")
   const [overlayBundle, setOverlayBundle] = createSignal<PresetOverlayBundle>(
@@ -348,10 +373,12 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const [worldbookGroups, setWorldbookGroups] = createSignal<readonly WorldbookSwitchGroup[]>(
     options.initialWorldbookGroups ?? [],
   )
-  const [greetingOptions] = createSignal<readonly GreetingOption[]>(options.initialGreetings ?? [])
+  const [greetingOptions, setGreetingOptions] = createSignal<readonly GreetingOption[]>(options.initialGreetings ?? [])
   const [selectedGreetingIndex, setSelectedGreetingIndex] = createSignal<number>(
     Math.max(0, Math.min(options.initialGreetingIndex ?? 0, Math.max(0, (options.initialGreetings?.length ?? 1) - 1))),
   )
+  const [busyAction, setBusyAction] = createSignal<string | null>(null)
+  const [actionError, setActionError] = createSignal<string | null>(null)
 
   const activeOverlay = createMemo(() => overlayBundle()[activeOverlayMode()])
 
@@ -457,16 +484,78 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const nextPage = () => setPageIndex(pageIndex() + 1)
   const prevPage = () => setPageIndex(pageIndex() - 1)
 
+  const syncState = (input: SwitchPanelSyncInput) => {
+    batch(() => {
+      const nextPreset = input.preset ?? preset()
+      if (input.preset !== undefined) {
+        setPreset(input.preset)
+      }
+      if (input.overlay !== undefined) {
+        const current = overlayBundle()
+        setOverlayBundle(
+          createInitialOverlayBundle(nextPreset, {
+            tavern: input.overlay.tavern ?? current.tavern,
+            write: input.overlay.write ?? current.write,
+          }),
+        )
+      } else if (input.preset !== undefined) {
+        const current = overlayBundle()
+        setOverlayBundle({
+          ...current,
+          presetId: input.preset.id,
+          presetName: input.preset.name,
+        })
+      }
+      if (input.activeOverlayMode !== undefined) {
+        setActiveOverlayModeSignal(input.activeOverlayMode)
+      }
+      if (input.worldbookGroups !== undefined) {
+        setWorldbookGroups(input.worldbookGroups)
+      }
+      if (input.greetings !== undefined) {
+        setGreetingOptions(input.greetings)
+        const maxIdx = Math.max(0, input.greetings.length - 1)
+        if (selectedGreetingIndex() > maxIdx) {
+          setSelectedGreetingIndex(maxIdx)
+        }
+      }
+      if (input.selectedGreetingIndex !== undefined) {
+        const listLen = input.greetings?.length ?? greetingOptions().length
+        const clamped = Math.max(0, Math.min(input.selectedGreetingIndex, Math.max(0, listLen - 1)))
+        setSelectedGreetingIndex(clamped)
+      }
+    })
+  }
+
+  const setActionState = (state: { readonly busy?: string | null; readonly error?: string | null }) => {
+    batch(() => {
+      if ("busy" in state) setBusyAction(state.busy ?? null)
+      if ("error" in state) setActionError(state.error ?? null)
+    })
+  }
+
   const togglePrompt = (identifier: string) => {
-    const next = togglePromptInOverlay(preset(), overlayBundle(), activeOverlayMode(), identifier)
+    const mode = activeOverlayMode()
+    const next = togglePromptInOverlay(preset(), overlayBundle(), mode, identifier)
     setOverlayBundle(next)
-    options.onOverlayChange?.(next)
+    const block = preset().prompts.find((p) => p.identifier === identifier)
+    const resolved = block ? resolveEffectivePromptRow(block, mode, next[mode]) : undefined
+    options.onOverlayChange?.(
+      next,
+      resolved ? { kind: "prompt", mode, identifier, enabled: resolved.effectiveEnabled } : undefined,
+    )
   }
 
   const toggleRegex = (scriptId: string) => {
-    const next = toggleRegexInOverlay(preset(), overlayBundle(), activeOverlayMode(), scriptId)
+    const mode = activeOverlayMode()
+    const next = toggleRegexInOverlay(preset(), overlayBundle(), mode, scriptId)
     setOverlayBundle(next)
-    options.onOverlayChange?.(next)
+    const script = preset().regexScripts.find((s) => s.id === scriptId)
+    const resolved = script ? resolveEffectiveRegexRow(script, next[mode]) : undefined
+    options.onOverlayChange?.(
+      next,
+      resolved ? { kind: "regex", mode, scriptId, enabled: resolved.effectiveEnabled } : undefined,
+    )
   }
 
   const resetModeOverlay = (mode?: OverlayProfile) => {
@@ -476,7 +565,7 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
       [targetMode]: createEmptyOverlay(targetMode),
     }
     setOverlayBundle(next)
-    options.onOverlayChange?.(next)
+    options.onOverlayChange?.(next, { kind: "reset", mode: targetMode })
   }
 
   const exportOverlayJson = () => JSON.stringify(overlayBundle(), null, 2)
@@ -484,7 +573,14 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const toggleWorldbookOption = (groupId: string, optionUid: string | number) => {
     const next = toggleWorldbookGroupOption(worldbookGroups(), groupId, optionUid)
     setWorldbookGroups(next)
-    options.onWorldbookChange?.(next)
+    const group = next.find((g) => g.id === groupId)
+    const option = group?.options.find((o) => o.uid === optionUid)
+    options.onWorldbookChange?.(
+      next,
+      group && option
+        ? { groupId, optionUid, enabled: option.enabled, kind: group.kind }
+        : undefined,
+    )
   }
 
   const selectGreeting = (index: number) => {
@@ -531,7 +627,11 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     worldbookGroups,
     greetings,
     selectedGreetingIndex,
+    busyAction,
+    actionError,
     stats,
+    syncState,
+    setActionState,
     setActiveOverlayMode,
     setSubTab,
     setSearchQuery,

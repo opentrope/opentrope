@@ -1,9 +1,11 @@
 /** @jsxImportSource @opentui/solid */
 // Thin builtin OpenTrope Story plugin integrating @opentrope/tui-story into @opencode/tui.
-// Wires 3-mode tab bar (plan / write / tavern), toggleable story sidebar panels, and full Story Workbench panel.
+// Wires 3-mode tab bar (plan / write / tavern), toggleable story sidebar panels, full Story Workbench panel,
+// live HTTP + SSE State Store synchronization, and real server API actions.
 
 import { Plugin } from "@opencode/plugin/tui"
-import { createEffect, createMemo, createSignal, onCleanup, Show, useContext } from "solid-js"
+import type { SwitchesStateResponse } from "@opencode/core/opentrope/contract"
+import { createEffect, createMemo, createRoot, createSignal, onCleanup, Show, untrack, useContext } from "solid-js"
 import {
   createFloorBranchController,
   createModeController,
@@ -14,25 +16,45 @@ import {
   ModeTabBar,
   StorySidebar,
   StoryWorkbench,
+  type GreetingOption,
+  type PresetDefinition,
   type PrimaryMode,
   type StoryPanelTab,
   type StoryPanelsBundle,
+  type StorySyncStatus,
+  type WorldbookSwitchGroup,
 } from "@opentrope/tui-story"
+import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
 import { useLocal } from "../../context/local"
+import {
+  createStoryLiveBridge,
+  type StoryLiveBridge,
+  type StoryServerConnection,
+} from "./live-sync"
 import {
   adaptHostThemeToStoryPalette,
   extractOpenTropeConfig,
   getGlobalStoryModeOverride,
   isStorySessionActive,
-  loadStoryWorkspaceSnapshot,
   setGlobalStoryModeOverrideValue,
 } from "./state"
 
 const STORY_PANEL_NAME = "story-workbench"
 
-interface StorySessionRuntime {
+export interface StoryRuntimeOptions {
+  readonly getConnection?: () => StoryServerConnection | undefined
+  readonly reconnect?: {
+    readonly initialDelayMs?: number
+    readonly maxDelayMs?: number
+  }
+}
+
+export interface StorySessionRuntime {
   readonly bundle: StoryPanelsBundle
+  readonly live: StoryLiveBridge
+  readonly syncStatus: () => StorySyncStatus
+  readonly syncError: () => string | null
   readonly sidebarOpen: () => boolean
   readonly toggleSidebar: () => void
   readonly activeTab: () => StoryPanelTab
@@ -40,28 +62,101 @@ interface StorySessionRuntime {
   readonly storyActive: () => boolean
   readonly setModeSynced: (mode: PrimaryMode) => void
   readonly cycleModeSynced: () => PrimaryMode
-  readonly refreshWorkspace: (dir: string) => void
+  readonly refreshWorkspace: (dir?: string) => Promise<boolean>
+  readonly attachServerConnection: (connection: StoryServerConnection | undefined) => void
+  readonly attachConfigDocuments: (docs: readonly { readonly type: string; readonly info?: unknown }[] | undefined) => void
+  readonly setActiveSessionDirectory: (dir: string | undefined) => void
+  readonly dispose: () => void
 }
 
-function createStoryRuntime(context: Plugin.Context): StorySessionRuntime {
+function readConnectionFromOptions(
+  opts: Readonly<Record<string, unknown>> | undefined,
+): StoryServerConnection | undefined {
+  if (!opts) return undefined
+  const baseUrl =
+    typeof opts.baseUrl === "string"
+      ? opts.baseUrl
+      : typeof opts.serverUrl === "string"
+        ? opts.serverUrl
+        : undefined
+  if (!baseUrl) return undefined
+  const headers =
+    opts.headers && typeof opts.headers === "object"
+      ? (opts.headers as Readonly<Record<string, string>>)
+      : undefined
+  const auth =
+    opts.auth && typeof opts.auth === "object" && typeof (opts.auth as Record<string, unknown>).password === "string"
+      ? (opts.auth as { readonly username?: string; readonly password: string })
+      : undefined
+  const fetchFn = typeof opts.fetch === "function" ? (opts.fetch as typeof globalThis.fetch) : undefined
+  return { baseUrl, headers, auth, fetch: fetchFn }
+}
+
+export function createStoryRuntime(
+  context: Plugin.Context,
+  options?: StoryRuntimeOptions,
+): StorySessionRuntime {
   const [sidebarOpen, setSidebarOpen] = createSignal(true)
   const [activeTab, setActiveTab] = createSignal<StoryPanelTab>("variables")
-  const [hydratedDir, setHydratedDir] = createSignal<string>("")
+  const [attachedConnection, setAttachedConnection] = createSignal<StoryServerConnection | undefined>(undefined)
+  const [attachedConfigDocs, setAttachedConfigDocs] = createSignal<
+    readonly { readonly type: string; readonly info?: unknown }[] | undefined
+  >(undefined)
+  const [sessionDir, setSessionDir] = createSignal<string | undefined>(undefined)
+  const [switchController, setSwitchController] = createSignal<
+    ReturnType<typeof createSwitchPanelController> | undefined
+  >(undefined)
+
+  const hostDataDirect = useContext(DataContext)
+  const hostClientDirect = useContext(ClientContext)
+
+  const resolveConnection = (): StoryServerConnection | undefined => {
+    const injected = options?.getConnection?.()
+    if (injected?.baseUrl) return injected
+
+    const attached = attachedConnection()
+    if (attached?.baseUrl) return attached
+
+    if (hostClientDirect?.url) {
+      return {
+        baseUrl: hostClientDirect.url,
+        headers: hostClientDirect.headers,
+      }
+    }
+
+    return readConnectionFromOptions(context.options)
+  }
+
+  const activeDirectory = createMemo(
+    () => sessionDir() || context.location?.directory || context.data.location.default().directory || "",
+  )
+
+  const configInfo = createMemo(() => {
+    const attached = attachedConfigDocs()
+    if (attached !== undefined) {
+      return extractOpenTropeConfig(attached)
+    }
+    const loc = context.location ?? context.data.location.default()
+    const docs = hostDataDirect?.location.config.list(loc)
+    return extractOpenTropeConfig(docs)
+  })
+
+  const storyActive = createMemo(() => {
+    const dir = activeDirectory()
+    return isStorySessionActive({
+      directory: dir,
+      hasOpenTropeConfig: configInfo().configured,
+      manualOverride: getGlobalStoryModeOverride(),
+    })
+  })
+
+  let live!: StoryLiveBridge
 
   const mode = createModeController({
     initialMode: "write",
     onModeChange(next) {
       setGlobalStoryModeOverrideValue(true)
-      context.ui.toast.show({
-        variant: "info",
-        message:
-          next === "plan"
-            ? "已切换至 plan 策划模式（正文/ 物理只读保护）"
-            : next === "write"
-              ? "已切换至 write 正文落盘模式"
-              : "已切换至 tavern 剧场推演模式",
-        duration: 2400,
-      })
+      void live.setModeOnServer(next)
     },
   })
 
@@ -83,74 +178,154 @@ function createStoryRuntime(context: Plugin.Context): StorySessionRuntime {
     ],
     onSwitchBranch(branch) {
       mode.setActiveBranchName(branch.name)
+      void live.switchBranchOnServer(branch)
     },
-    onForkBranch({ newBranch }) {
-      mode.setActiveBranchName(newBranch.name)
-      context.ui.toast.show({
-        variant: "success",
-        message: `已从章节快照 Fork 试戏分支: ${newBranch.name}`,
-        duration: 2500,
-      })
+    onForkBranch(input) {
+      mode.setActiveBranchName(input.newBranch.name)
+      void live.forkBranchOnServer(input)
+    },
+    onSwitchSwipe(input) {
+      void live.swipeFloorOnServer(input)
+    },
+    onRollback(input) {
+      void live.rollbackBranchOnServer(input)
     },
     onConversionAction(request) {
-      const actionLabel =
-        request.kind === "extract_outline"
-          ? "提炼为细纲"
-          : request.kind === "polish_chapter"
-            ? "润色收编为正文"
-            : "合并变量回主线"
-      context.ui.toast.show({
-        variant: "info",
-        message: `已触发「${actionLabel}」(${request.branchName}, #${request.fromFloor}-#${request.toFloor})`,
-        duration: 3000,
-      })
+      void live.convertFloorsOnServer(request)
     },
   })
 
-  const [switchController, setSwitchController] = createSignal<ReturnType<typeof createSwitchPanelController> | undefined>(
-    undefined,
-  )
+  const createWiredSwitchController = (input: {
+    readonly preset: PresetDefinition
+    readonly initialOverlay?: {
+      readonly tavern: NonNullable<SwitchesStateResponse["overlay"]>["tavern"]
+      readonly write: NonNullable<SwitchesStateResponse["overlay"]>["write"]
+    }
+    readonly initialMode: "tavern" | "write"
+    readonly initialWorldbookGroups: readonly WorldbookSwitchGroup[]
+    readonly initialGreetings: readonly GreetingOption[]
+    readonly initialGreetingIndex?: number
+  }) =>
+    createSwitchPanelController({
+      preset: input.preset,
+      initialOverlay: input.initialOverlay,
+      initialMode: input.initialMode,
+      initialWorldbookGroups: input.initialWorldbookGroups,
+      initialGreetings: input.initialGreetings,
+      initialGreetingIndex: input.initialGreetingIndex,
+      onOverlayChange(bundle, detail) {
+        void live.persistPresetOverlayOnServer(bundle, detail)
+      },
+      onWorldbookChange(groups, detail) {
+        void live.persistWorldbookOnServer(groups, detail)
+      },
+      onSelectGreeting(greeting) {
+        void live.persistGreetingOnServer(greeting)
+      },
+      onConvertGreetingToSeed(payload) {
+        void live.persistGreetingOnServer({
+          index: payload.greetingIndex,
+          label: payload.label,
+          rawText: payload.cleanSeedText,
+          isPrimary: payload.greetingIndex === 0,
+        })
+        context.ui.toast.show({
+          variant: "success",
+          message: `已提取「${payload.label}」为第1章细纲种子（${payload.cleanSeedText.length}字）`,
+          duration: 2800,
+        })
+      },
+    })
 
-  const refreshWorkspace = (directory: string) => {
-    if (!directory || directory === hydratedDir()) return
-    setHydratedDir(directory)
-    const snapshot = loadStoryWorkspaceSnapshot(directory)
-    outline.setTree(snapshot.roots, snapshot.summary)
-    if (Object.keys(snapshot.variables).length > 0) {
-      variables.setSnapshot(snapshot.variables, { previousTree: undefined })
+  const syncSwitches = (res: SwitchesStateResponse) => {
+    const hasSwitchAssets =
+      Boolean(res.preset) || res.worldbookGroups.length > 0 || res.greetings.length > 0
+    if (!hasSwitchAssets) return
+
+    const preset: PresetDefinition = res.preset ?? {
+      id: "workspace-default",
+      name: "默认预设",
+      prompts: [],
+      regexScripts: [],
     }
-    if (snapshot.branches.length > 0) {
-      branches.setBranches(snapshot.branches)
-    }
-    if (snapshot.preset || snapshot.greetings.length > 0) {
+    const overlay = res.overlay
+      ? { tavern: res.overlay.tavern, write: res.overlay.write }
+      : undefined
+
+    const existing = switchController()
+    if (!existing) {
       setSwitchController(
-        createSwitchPanelController({
-          preset: snapshot.preset ?? {
-            id: "workspace-default",
-            name: "默认预设",
-            prompts: [],
-            regexScripts: [],
-          },
-          initialMode: mode.policy().overlayProfile,
-          initialWorldbookGroups: snapshot.worldbookGroups,
-          initialGreetings: snapshot.greetings,
+        createWiredSwitchController({
+          preset,
+          initialOverlay: overlay,
+          initialMode: res.activeOverlayMode,
+          initialWorldbookGroups: res.worldbookGroups,
+          initialGreetings: res.greetings,
+          initialGreetingIndex: res.selectedGreetingIndex,
         }),
       )
+      return
     }
+
+    existing.syncState({
+      preset: res.preset,
+      overlay,
+      activeOverlayMode: res.activeOverlayMode,
+      worldbookGroups: res.worldbookGroups,
+      greetings: res.greetings,
+      selectedGreetingIndex: res.selectedGreetingIndex,
+    })
   }
 
-  const hostData = useContext(DataContext)
-  const configInfo = createMemo(() => {
-    const loc = context.location ?? context.data.location.default()
-    const docs = hostData?.location.config.list(loc)
-    return extractOpenTropeConfig(docs)
+  const hydrateSwitchesFromDisk = (input: {
+    readonly preset?: PresetDefinition
+    readonly worldbookGroups: readonly WorldbookSwitchGroup[]
+    readonly greetings: readonly GreetingOption[]
+  }) => {
+    const preset: PresetDefinition = input.preset ?? {
+      id: "workspace-default",
+      name: "默认预设",
+      prompts: [],
+      regexScripts: [],
+    }
+    const existing = switchController()
+    if (!existing) {
+      setSwitchController(
+        createWiredSwitchController({
+          preset,
+          initialMode: mode.policy().overlayProfile,
+          initialWorldbookGroups: input.worldbookGroups,
+          initialGreetings: input.greetings,
+        }),
+      )
+      return
+    }
+    existing.syncState({
+      preset: input.preset,
+      worldbookGroups: input.worldbookGroups,
+      greetings: input.greetings,
+    })
+  }
+
+  live = createStoryLiveBridge({
+    getConnection: resolveConnection,
+    getDirectory: () => activeDirectory() || undefined,
+    mode,
+    variables,
+    outline,
+    branches,
+    getSwitches: switchController,
+    syncSwitches,
+    hydrateSwitchesFromDisk,
+    showToast: (toast) => context.ui.toast.show(toast),
+    reconnect: options?.reconnect,
   })
 
   createEffect(() => {
     const cfg = configInfo()
     mode.setPresetBindings(cfg.presetBindings)
     if (cfg.defaultMode && !getGlobalStoryModeOverride()) {
-      mode.setMode(cfg.defaultMode)
+      mode.syncMode(cfg.defaultMode)
     }
   })
 
@@ -161,20 +336,30 @@ function createStoryRuntime(context: Plugin.Context): StorySessionRuntime {
     }
   })
 
+  // Live SSE State Store subscription & initial HTTP hydration with automatic reconnect + clean disposal
   createEffect(() => {
-    const dir = context.location?.directory ?? context.data.location.default().directory
-    if (dir && isStorySessionActive({ directory: dir, hasOpenTropeConfig: configInfo().configured, manualOverride: getGlobalStoryModeOverride() })) {
-      refreshWorkspace(dir)
+    const dir = activeDirectory()
+    const active = storyActive()
+    const conn = resolveConnection()
+    const baseUrl = conn?.baseUrl
+    const authSig = conn?.headers?.Authorization ?? conn?.headers?.authorization ?? conn?.auth?.password
+
+    if (!dir || !active) {
+      untrack(() => live.disconnect())
+      return
     }
+
+    // Track server URL & credentials reactively so connecting/reconnecting ClientProvider re-establishes live SSE
+    void baseUrl
+    void authSig
+    const stop = untrack(() => live.connect(dir))
+    onCleanup(() => {
+      stop()
+    })
   })
 
-  const storyActive = createMemo(() => {
-    const dir = context.location?.directory ?? context.data.location.default().directory
-    return isStorySessionActive({
-      directory: dir,
-      hasOpenTropeConfig: configInfo().configured,
-      manualOverride: getGlobalStoryModeOverride(),
-    })
+  onCleanup(() => {
+    live.disconnect()
   })
 
   const bundle: StoryPanelsBundle = {
@@ -185,6 +370,8 @@ function createStoryRuntime(context: Plugin.Context): StorySessionRuntime {
     get switches() {
       return switchController()
     },
+    syncStatus: live.syncStatus,
+    syncError: live.syncError,
   }
 
   const setModeSynced = (next: PrimaryMode) => {
@@ -200,8 +387,17 @@ function createStoryRuntime(context: Plugin.Context): StorySessionRuntime {
     return next
   }
 
+  const refreshWorkspace = async (directory?: string): Promise<boolean> => {
+    const targetDir = directory ?? activeDirectory()
+    if (!targetDir) return false
+    return live.hydrateAll(targetDir)
+  }
+
   return {
     bundle,
+    live,
+    syncStatus: live.syncStatus,
+    syncError: live.syncError,
     sidebarOpen,
     toggleSidebar: () => setSidebarOpen((v) => !v),
     activeTab,
@@ -210,7 +406,50 @@ function createStoryRuntime(context: Plugin.Context): StorySessionRuntime {
     setModeSynced,
     cycleModeSynced,
     refreshWorkspace,
+    attachServerConnection: setAttachedConnection,
+    attachConfigDocuments: setAttachedConfigDocs,
+    setActiveSessionDirectory: setSessionDir,
+    dispose: () => live.disconnect(),
   }
+}
+
+/**
+ * Headless connector mounted in the `app` slot (inside `ClientProvider` & `DataProvider`)
+ * so the story runtime receives reactive server URL, auth credentials, and host config documents.
+ */
+export function StoryRuntimeConnector(props: {
+  readonly context: Plugin.Context
+  readonly runtime: StorySessionRuntime
+}) {
+  const clientCtx = useContext(ClientContext)
+  const hostData = useContext(DataContext)
+
+  createEffect(() => {
+    if (!clientCtx) {
+      props.runtime.attachServerConnection(undefined)
+      return
+    }
+    // Re-read url & headers whenever ClientProvider's connection transitions (e.g. after server restart)
+    const status = clientCtx.connection.status()
+    void status
+    props.runtime.attachServerConnection({
+      baseUrl: clientCtx.url,
+      headers: clientCtx.headers,
+    })
+  })
+
+  createEffect(() => {
+    const loc = props.context.location ?? props.context.data.location.default()
+    const docs = hostData?.location.config.list(loc)
+    props.runtime.attachConfigDocuments(docs)
+  })
+
+  onCleanup(() => {
+    props.runtime.attachServerConnection(undefined)
+    props.runtime.attachConfigDocuments(undefined)
+  })
+
+  return null
 }
 
 export function StoryComposerModeBar(props: {
@@ -224,9 +463,14 @@ export function StoryComposerModeBar(props: {
   const activeAgentId = createMemo(() => local.agent.current()?.id)
 
   createEffect(() => {
+    const dir = directory()
+    if (dir) props.runtime.setActiveSessionDirectory(dir)
+  })
+
+  createEffect(() => {
     const id = activeAgentId()
     if (isPrimaryMode(id) && props.runtime.storyActive()) {
-      props.runtime.bundle.mode.setMode(id)
+      props.runtime.bundle.mode.syncMode(id)
     }
   })
 
@@ -272,6 +516,11 @@ export function StorySidebarSlot(props: {
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
   const directory = createMemo(() => session()?.location.directory ?? props.context.location?.directory)
 
+  createEffect(() => {
+    const dir = directory()
+    if (dir) props.runtime.setActiveSessionDirectory(dir)
+  })
+
   const visible = createMemo(
     () =>
       props.runtime.sidebarOpen() &&
@@ -303,16 +552,24 @@ export function StorySidebarSlot(props: {
 export default Plugin.define({
   id: "opentrope.story",
   setup(context) {
-    const runtime = createStoryRuntime(context)
-    onCleanup(() => setGlobalStoryModeOverrideValue(false))
+    let disposeRoot: (() => void) | undefined
+    const runtime = createRoot((dispose) => {
+      disposeRoot = dispose
+      return createStoryRuntime(context)
+    })
 
     const openWorkbench = (tab?: StoryPanelTab) => {
       setGlobalStoryModeOverrideValue(true)
       const dir = context.location?.directory ?? context.data.location.default().directory
-      if (dir) runtime.refreshWorkspace(dir)
+      if (dir) void runtime.refreshWorkspace(dir)
       if (tab) runtime.setActiveTab(tab)
       context.ui.panel.open(STORY_PANEL_NAME)
     }
+
+    context.ui.slot({
+      append: "app",
+      render: () => <StoryRuntimeConnector context={context} runtime={runtime} />,
+    })
 
     context.ui.slot({
       prepend: "session.composer.top",
@@ -389,6 +646,17 @@ export default Plugin.define({
           },
         },
         {
+          id: "opentrope.sync.refresh",
+          title: "OpenTrope: Refresh live story state from server",
+          group: "OpenTrope",
+          palette: true,
+          bind: false,
+          run: async () => {
+            setGlobalStoryModeOverrideValue(true)
+            await runtime.refreshWorkspace()
+          },
+        },
+        {
           id: "opentrope.workbench.open",
           title: "OpenTrope: Open Story Workbench",
           group: "OpenTrope",
@@ -430,5 +698,11 @@ export default Plugin.define({
         },
       ],
     }))
+
+    return () => {
+      runtime.dispose()
+      disposeRoot?.()
+      setGlobalStoryModeOverrideValue(false)
+    }
   },
 })
