@@ -11,6 +11,7 @@ import Notifications from "../feature-plugins/system/notifications"
 import Plugins from "../feature-plugins/system/plugins"
 import Storybook from "../feature-plugins/system/storybook"
 import Stats from "../feature-plugins/system/stats"
+import OpenTropeStory from "../feature-plugins/story"
 import Latex from "@opencode/latex/plugin"
 import Merman from "@opencode/merman/plugin"
 
@@ -23,6 +24,7 @@ export const builtins = [
   SidebarMcp,
   SidebarTodo,
   SidebarFooter,
+  OpenTropeStory,
   Notifications,
   Plugins,
   Stats,

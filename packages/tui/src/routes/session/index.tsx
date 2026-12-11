@@ -106,6 +106,7 @@ import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
+import { shouldSuppressCodingDiagnostics } from "../../feature-plugins/story/state"
 import {
   cacheReuseDrop,
   completeGroupBoundary,
@@ -3949,8 +3950,18 @@ function Skill(props: ToolProps) {
 
 function Diagnostics(props: { diagnostics: unknown; filePath: string }) {
   const theme = useTheme()
+  const local = useLocal()
+  const location = useLocation()
   const terminalEnvironment = useTuiTerminalEnvironment()
+  const suppressed = createMemo(() =>
+    shouldSuppressCodingDiagnostics({
+      agentId: local.agent.current()?.id,
+      filePath: props.filePath,
+      directory: location.ref?.directory ?? location.current?.directory,
+    }),
+  )
   const errors = createMemo(() => {
+    if (suppressed()) return []
     const normalized = normalizePath(
       typeof props.filePath === "string" ? props.filePath : "",
       terminalEnvironment.platform,

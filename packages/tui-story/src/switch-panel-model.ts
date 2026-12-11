@@ -1,0 +1,553 @@
+// OpenTrope — @opentrope/tui-story (AGPL-3.0-only, clean-room implementation)
+// Preset & Worldbook Switch Controller:
+// - Interactive toggle list for 100+ preset prompt blocks & regex scripts
+// - Non-destructive tavern / write mode Overlays (NEVER mutates original Preset JSON)
+// - Worldbook route/style exclusive & multi-select switch groups
+// - alternate_greetings selector with Chapter 1 outline seed conversion
+
+import { createMemo, createSignal } from "solid-js"
+import { degradeRichTextForTerminal, degradeValuePreview } from "./degrader"
+import type {
+  FoldedBlock,
+  GreetingOption,
+  ModeSwitchOverlay,
+  OverlayProfile,
+  PresetDefinition,
+  PresetOverlayBundle,
+  PresetPromptBlock,
+  PresetRegexScript,
+  WorldbookSwitchGroup,
+} from "./types"
+
+export type SwitchSubTab = "prompts" | "regex" | "worldbook"
+export type PromptFilterMode = "all" | "enabled" | "overridden" | "rp_conflict"
+
+export interface EffectivePromptRow {
+  readonly block: PresetPromptBlock
+  readonly baseEnabled: boolean
+  readonly rpConflictReason: string | null
+  readonly autoDisabledInWrite: boolean
+  readonly hasOverride: boolean
+  readonly overrideValue: boolean | undefined
+  readonly effectiveEnabled: boolean
+  readonly category: string
+}
+
+export interface EffectiveRegexRow {
+  readonly script: PresetRegexScript
+  readonly baseEnabled: boolean
+  readonly hasOverride: boolean
+  readonly overrideValue: boolean | undefined
+  readonly effectiveEnabled: boolean
+}
+
+export interface RenderedGreetingItem {
+  readonly option: GreetingOption
+  readonly preview: string
+  readonly cleanProse: string
+  readonly foldedBlocks: readonly FoldedBlock[]
+  readonly isSelected: boolean
+}
+
+export interface Chapter1SeedPayload {
+  readonly greetingIndex: number
+  readonly label: string
+  readonly cleanSeedText: string
+  readonly statusFields: ReadonlyArray<{ readonly key: string; readonly value: string }>
+}
+
+const RP_CONFLICT_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly reason: string }> = [
+  {
+    pattern: /(?:第二人称|second[\s-]?person|refer to\s+\{\{user\}\}\s+as\s+"?you"?|称呼\s*\{\{user\}\}\s*为[“"]?你)/i,
+    reason: "强制第二人称 {{user}} 视角（仅限 RP）",
+  },
+  {
+    pattern: /(?:防抢话|不要替(?:用户|玩家|\{\{user\}\})(?:行动|说话|决定)|never\s+(?:act|speak|decide)\s+for\s+\{\{user\}\}|no\s+godmod)/i,
+    reason: "防抢话/禁止代演 {{user}} 规则（仅限 RP）",
+  },
+  {
+    pattern: /(?:多选互动|互动选项|行动选项|提供\s*[2-6]\s*(?:个|条).{0,8}选项|choice\s+buttons?|action\s+options?)/i,
+    reason: "交互式多选按钮输出（写书模式自动屏蔽）",
+  },
+  {
+    pattern: /(?:<script\b|<iframe\b|html\s*状态栏|前端卡片|前端状态面板|generate\s+html\s+status)/i,
+    reason: "前端 HTML/Script 卡片渲染指令（写书模式自动屏蔽）",
+  },
+]
+
+/**
+ * Inspects a Preset prompt block to determine whether it contains RP-only instructions
+ * that should be auto-suppressed when entering `write` (novel writing) mode.
+ */
+export function detectRpConflictReason(block: PresetPromptBlock): string | null {
+  if (block.marker) return null
+  const combined = `${block.name}\n${block.content}`
+  for (const rule of RP_CONFLICT_PATTERNS) {
+    if (rule.pattern.test(combined)) return rule.reason
+  }
+  return null
+}
+
+export function inferPromptCategory(block: PresetPromptBlock): string {
+  if (block.category) return block.category
+  if (block.marker) return "marker"
+  const text = `${block.identifier} ${block.name}`.toLowerCase()
+  if (/cot|think|思维链|推理|规划/.test(text)) return "cot"
+  if (/style|文风|文笔|描写|叙事|润色|节奏/.test(text)) return "style"
+  if (/nsfw|jailbreak|越狱|破限|规则|system/.test(text)) return "system"
+  if (/status|状态栏|变量|mvu|html|前端|面板/.test(text)) return "status"
+  if (/rp|角色扮演|防抢话|互动|选项|第二人称/.test(text)) return "rp"
+  return "general"
+}
+
+export function createEmptyOverlay(mode: OverlayProfile): ModeSwitchOverlay {
+  return {
+    mode,
+    promptOverrides: {},
+    regexOverrides: {},
+  }
+}
+
+export function createInitialOverlayBundle(
+  preset: PresetDefinition,
+  initial?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>,
+): PresetOverlayBundle {
+  return {
+    presetId: preset.id,
+    presetName: preset.name,
+    tavern: initial?.tavern
+      ? {
+          mode: "tavern",
+          promptOverrides: { ...initial.tavern.promptOverrides },
+          regexOverrides: { ...initial.tavern.regexOverrides },
+          updatedAt: initial.tavern.updatedAt,
+        }
+      : createEmptyOverlay("tavern"),
+    write: initial?.write
+      ? {
+          mode: "write",
+          promptOverrides: { ...initial.write.promptOverrides },
+          regexOverrides: { ...initial.write.regexOverrides },
+          updatedAt: initial.write.updatedAt,
+        }
+      : createEmptyOverlay("write"),
+  }
+}
+
+export function resolveEffectivePromptRow(
+  block: PresetPromptBlock,
+  mode: OverlayProfile,
+  overlay: ModeSwitchOverlay,
+): EffectivePromptRow {
+  const rpConflictReason = detectRpConflictReason(block)
+  const autoDisabledInWrite = mode === "write" && rpConflictReason !== null
+  const hasOverride = Object.prototype.hasOwnProperty.call(overlay.promptOverrides, block.identifier)
+  const overrideValue = hasOverride ? overlay.promptOverrides[block.identifier] : undefined
+  const defaultEffective = autoDisabledInWrite ? false : block.enabled
+  const effectiveEnabled = hasOverride ? Boolean(overrideValue) : defaultEffective
+
+  return {
+    block,
+    baseEnabled: block.enabled,
+    rpConflictReason,
+    autoDisabledInWrite,
+    hasOverride,
+    overrideValue,
+    effectiveEnabled,
+    category: inferPromptCategory(block),
+  }
+}
+
+export function resolveEffectiveRegexRow(
+  script: PresetRegexScript,
+  overlay: ModeSwitchOverlay,
+): EffectiveRegexRow {
+  const baseEnabled = !script.disabled
+  const hasOverride = Object.prototype.hasOwnProperty.call(overlay.regexOverrides, script.id)
+  const overrideValue = hasOverride ? overlay.regexOverrides[script.id] : undefined
+  const effectiveEnabled = hasOverride ? Boolean(overrideValue) : baseEnabled
+
+  return {
+    script,
+    baseEnabled,
+    hasOverride,
+    overrideValue,
+    effectiveEnabled,
+  }
+}
+
+/**
+ * Pure non-destructive overlay toggle: returns a NEW `PresetOverlayBundle`
+ * without ever mutating the original `PresetDefinition`.
+ */
+export function togglePromptInOverlay(
+  preset: PresetDefinition,
+  bundle: PresetOverlayBundle,
+  mode: OverlayProfile,
+  identifier: string,
+): PresetOverlayBundle {
+  const block = preset.prompts.find((p) => p.identifier === identifier)
+  if (!block) return bundle
+
+  const currentModeOverlay = bundle[mode]
+  const resolved = resolveEffectivePromptRow(block, mode, currentModeOverlay)
+  const nextEffective = !resolved.effectiveEnabled
+  const defaultEffective = resolved.autoDisabledInWrite ? false : resolved.baseEnabled
+
+  const nextPromptOverrides = { ...currentModeOverlay.promptOverrides }
+  if (nextEffective === defaultEffective) {
+    delete nextPromptOverrides[identifier]
+  } else {
+    nextPromptOverrides[identifier] = nextEffective
+  }
+
+  return {
+    ...bundle,
+    [mode]: {
+      ...currentModeOverlay,
+      promptOverrides: nextPromptOverrides,
+      updatedAt: Date.now(),
+    },
+  }
+}
+
+export function toggleRegexInOverlay(
+  preset: PresetDefinition,
+  bundle: PresetOverlayBundle,
+  mode: OverlayProfile,
+  scriptId: string,
+): PresetOverlayBundle {
+  const script = preset.regexScripts.find((s) => s.id === scriptId)
+  if (!script) return bundle
+
+  const currentModeOverlay = bundle[mode]
+  const resolved = resolveEffectiveRegexRow(script, currentModeOverlay)
+  const nextEffective = !resolved.effectiveEnabled
+
+  const nextRegexOverrides = { ...currentModeOverlay.regexOverrides }
+  if (nextEffective === resolved.baseEnabled) {
+    delete nextRegexOverrides[scriptId]
+  } else {
+    nextRegexOverrides[scriptId] = nextEffective
+  }
+
+  return {
+    ...bundle,
+    [mode]: {
+      ...currentModeOverlay,
+      regexOverrides: nextRegexOverrides,
+      updatedAt: Date.now(),
+    },
+  }
+}
+
+/**
+ * Pure helper toggling a Worldbook switch option.
+ * In `exclusive` groups, enabling an option automatically disables sibling options.
+ */
+export function toggleWorldbookGroupOption(
+  groups: readonly WorldbookSwitchGroup[],
+  groupId: string,
+  optionUid: string | number,
+): readonly WorldbookSwitchGroup[] {
+  return groups.map((group) => {
+    if (group.id !== groupId) return group
+
+    if (group.kind === "exclusive") {
+      return {
+        ...group,
+        options: group.options.map((opt) => ({
+          ...opt,
+          enabled: opt.uid === optionUid,
+        })),
+      }
+    }
+
+    return {
+      ...group,
+      options: group.options.map((opt) =>
+        opt.uid === optionUid ? { ...opt, enabled: !opt.enabled } : opt,
+      ),
+    }
+  })
+}
+
+export interface SwitchPanelControllerOptions {
+  readonly preset: PresetDefinition
+  readonly initialOverlay?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>
+  readonly initialMode?: OverlayProfile
+  readonly initialWorldbookGroups?: readonly WorldbookSwitchGroup[]
+  readonly initialGreetings?: readonly GreetingOption[]
+  readonly initialGreetingIndex?: number
+  readonly pageSize?: number
+  readonly onOverlayChange?: (bundle: PresetOverlayBundle) => void
+  readonly onWorldbookChange?: (groups: readonly WorldbookSwitchGroup[]) => void
+  readonly onSelectGreeting?: (greeting: GreetingOption) => void
+  readonly onConvertGreetingToSeed?: (payload: Chapter1SeedPayload) => void
+}
+
+export interface SwitchPanelController {
+  readonly preset: () => PresetDefinition
+  readonly activeOverlayMode: () => OverlayProfile
+  readonly subTab: () => SwitchSubTab
+  readonly overlayBundle: () => PresetOverlayBundle
+  readonly activeOverlay: () => ModeSwitchOverlay
+  readonly searchQuery: () => string
+  readonly categoryFilter: () => string
+  readonly promptFilterMode: () => PromptFilterMode
+  readonly allPromptRows: () => readonly EffectivePromptRow[]
+  readonly filteredPromptRows: () => readonly EffectivePromptRow[]
+  readonly pagedPromptRows: () => readonly EffectivePromptRow[]
+  readonly pageIndex: () => number
+  readonly totalPages: () => number
+  readonly regexRows: () => readonly EffectiveRegexRow[]
+  readonly worldbookGroups: () => readonly WorldbookSwitchGroup[]
+  readonly greetings: () => readonly RenderedGreetingItem[]
+  readonly selectedGreetingIndex: () => number
+  readonly stats: () => {
+    readonly totalPrompts: number
+    readonly enabledPrompts: number
+    readonly overriddenPrompts: number
+    readonly autoDisabledInWrite: number
+    readonly totalRegex: number
+    readonly enabledRegex: number
+    readonly overriddenRegex: number
+  }
+  readonly setActiveOverlayMode: (mode: OverlayProfile) => void
+  readonly setSubTab: (tab: SwitchSubTab) => void
+  readonly setSearchQuery: (query: string) => void
+  readonly setCategoryFilter: (category: string) => void
+  readonly setPromptFilterMode: (filter: PromptFilterMode) => void
+  readonly setPageIndex: (page: number) => void
+  readonly nextPage: () => void
+  readonly prevPage: () => void
+  readonly togglePrompt: (identifier: string) => void
+  readonly toggleRegex: (scriptId: string) => void
+  readonly resetModeOverlay: (mode?: OverlayProfile) => void
+  readonly exportOverlayJson: () => string
+  readonly toggleWorldbookOption: (groupId: string, optionUid: string | number) => void
+  readonly selectGreeting: (index: number) => void
+  readonly nextGreeting: () => void
+  readonly prevGreeting: () => void
+  readonly convertSelectedGreetingToChapter1Seed: () => Chapter1SeedPayload | null
+}
+
+export function createSwitchPanelController(options: SwitchPanelControllerOptions): SwitchPanelController {
+  const pageSize = Math.max(5, options.pageSize ?? 16)
+
+  const [preset] = createSignal<PresetDefinition>(options.preset)
+  const [activeOverlayMode, setActiveOverlayModeSignal] = createSignal<OverlayProfile>(options.initialMode ?? "tavern")
+  const [subTab, setSubTab] = createSignal<SwitchSubTab>("prompts")
+  const [overlayBundle, setOverlayBundle] = createSignal<PresetOverlayBundle>(
+    createInitialOverlayBundle(options.preset, options.initialOverlay),
+  )
+  const [searchQuery, setSearchQuerySignal] = createSignal("")
+  const [categoryFilter, setCategoryFilterSignal] = createSignal("all")
+  const [promptFilterMode, setPromptFilterModeSignal] = createSignal<PromptFilterMode>("all")
+  const [pageIndex, setPageIndexSignal] = createSignal(0)
+  const [worldbookGroups, setWorldbookGroups] = createSignal<readonly WorldbookSwitchGroup[]>(
+    options.initialWorldbookGroups ?? [],
+  )
+  const [greetingOptions] = createSignal<readonly GreetingOption[]>(options.initialGreetings ?? [])
+  const [selectedGreetingIndex, setSelectedGreetingIndex] = createSignal<number>(
+    Math.max(0, Math.min(options.initialGreetingIndex ?? 0, Math.max(0, (options.initialGreetings?.length ?? 1) - 1))),
+  )
+
+  const activeOverlay = createMemo(() => overlayBundle()[activeOverlayMode()])
+
+  const allPromptRows = createMemo(() => {
+    const mode = activeOverlayMode()
+    const overlay = activeOverlay()
+    return preset().prompts.map((block) => resolveEffectivePromptRow(block, mode, overlay))
+  })
+
+  const filteredPromptRows = createMemo(() => {
+    const query = searchQuery().trim().toLowerCase()
+    const cat = categoryFilter()
+    const filter = promptFilterMode()
+
+    return allPromptRows().filter((row) => {
+      if (cat !== "all" && row.category !== cat) return false
+      if (filter === "enabled" && !row.effectiveEnabled) return false
+      if (filter === "overridden" && !row.hasOverride) return false
+      if (filter === "rp_conflict" && row.rpConflictReason === null) return false
+      if (query) {
+        const hay = `${row.block.identifier} ${row.block.name} ${row.category} ${row.rpConflictReason ?? ""}`.toLowerCase()
+        if (!hay.includes(query)) return false
+      }
+      return true
+    })
+  })
+
+  const totalPages = createMemo(() => Math.max(1, Math.ceil(filteredPromptRows().length / pageSize)))
+
+  const pagedPromptRows = createMemo(() => {
+    const clampedPage = Math.max(0, Math.min(pageIndex(), totalPages() - 1))
+    const start = clampedPage * pageSize
+    return filteredPromptRows().slice(start, start + pageSize)
+  })
+
+  const regexRows = createMemo(() => {
+    const query = searchQuery().trim().toLowerCase()
+    const overlay = activeOverlay()
+    return preset()
+      .regexScripts.map((script) => resolveEffectiveRegexRow(script, overlay))
+      .filter((row) => {
+        if (!query) return true
+        return `${row.script.id} ${row.script.scriptName} ${row.script.findRegex}`.toLowerCase().includes(query)
+      })
+  })
+
+  const greetings = createMemo<readonly RenderedGreetingItem[]>(() => {
+    const activeIdx = selectedGreetingIndex()
+    return greetingOptions().map((option, idx) => {
+      const degraded = degradeRichTextForTerminal(option.rawText, {
+        mode: "write",
+        includeFoldMarkers: false,
+      })
+      const preview = degradeValuePreview(option.rawText, 96).preview
+      return {
+        option,
+        preview: preview || "(空开场白)",
+        cleanProse: degraded.text,
+        foldedBlocks: degraded.foldedBlocks,
+        isSelected: idx === activeIdx,
+      }
+    })
+  })
+
+  const stats = createMemo(() => {
+    const prompts = allPromptRows()
+    const regexes = preset().regexScripts.map((s) => resolveEffectiveRegexRow(s, activeOverlay()))
+    return {
+      totalPrompts: prompts.length,
+      enabledPrompts: prompts.filter((r) => r.effectiveEnabled).length,
+      overriddenPrompts: prompts.filter((r) => r.hasOverride).length,
+      autoDisabledInWrite: prompts.filter((r) => r.autoDisabledInWrite && !r.effectiveEnabled).length,
+      totalRegex: regexes.length,
+      enabledRegex: regexes.filter((r) => r.effectiveEnabled).length,
+      overriddenRegex: regexes.filter((r) => r.hasOverride).length,
+    }
+  })
+
+  const setActiveOverlayMode = (mode: OverlayProfile) => {
+    setActiveOverlayModeSignal(mode)
+    setPageIndexSignal(0)
+  }
+
+  const setSearchQuery = (query: string) => {
+    setSearchQuerySignal(query)
+    setPageIndexSignal(0)
+  }
+
+  const setCategoryFilter = (category: string) => {
+    setCategoryFilterSignal(category)
+    setPageIndexSignal(0)
+  }
+
+  const setPromptFilterMode = (filter: PromptFilterMode) => {
+    setPromptFilterModeSignal(filter)
+    setPageIndexSignal(0)
+  }
+
+  const setPageIndex = (page: number) => {
+    setPageIndexSignal(Math.max(0, Math.min(page, totalPages() - 1)))
+  }
+
+  const nextPage = () => setPageIndex(pageIndex() + 1)
+  const prevPage = () => setPageIndex(pageIndex() - 1)
+
+  const togglePrompt = (identifier: string) => {
+    const next = togglePromptInOverlay(preset(), overlayBundle(), activeOverlayMode(), identifier)
+    setOverlayBundle(next)
+    options.onOverlayChange?.(next)
+  }
+
+  const toggleRegex = (scriptId: string) => {
+    const next = toggleRegexInOverlay(preset(), overlayBundle(), activeOverlayMode(), scriptId)
+    setOverlayBundle(next)
+    options.onOverlayChange?.(next)
+  }
+
+  const resetModeOverlay = (mode?: OverlayProfile) => {
+    const targetMode = mode ?? activeOverlayMode()
+    const next: PresetOverlayBundle = {
+      ...overlayBundle(),
+      [targetMode]: createEmptyOverlay(targetMode),
+    }
+    setOverlayBundle(next)
+    options.onOverlayChange?.(next)
+  }
+
+  const exportOverlayJson = () => JSON.stringify(overlayBundle(), null, 2)
+
+  const toggleWorldbookOption = (groupId: string, optionUid: string | number) => {
+    const next = toggleWorldbookGroupOption(worldbookGroups(), groupId, optionUid)
+    setWorldbookGroups(next)
+    options.onWorldbookChange?.(next)
+  }
+
+  const selectGreeting = (index: number) => {
+    const list = greetingOptions()
+    if (list.length === 0) return
+    const clamped = Math.max(0, Math.min(index, list.length - 1))
+    setSelectedGreetingIndex(clamped)
+    options.onSelectGreeting?.(list[clamped])
+  }
+
+  const nextGreeting = () => selectGreeting(selectedGreetingIndex() + 1)
+  const prevGreeting = () => selectGreeting(selectedGreetingIndex() - 1)
+
+  const convertSelectedGreetingToChapter1Seed = (): Chapter1SeedPayload | null => {
+    const item = greetings()[selectedGreetingIndex()]
+    if (!item) return null
+
+    const statusFields = item.foldedBlocks.flatMap((b) => b.fields ?? [])
+    const payload: Chapter1SeedPayload = {
+      greetingIndex: item.option.index,
+      label: item.option.label,
+      cleanSeedText: item.cleanProse,
+      statusFields,
+    }
+    options.onConvertGreetingToSeed?.(payload)
+    return payload
+  }
+
+  return {
+    preset,
+    activeOverlayMode,
+    subTab,
+    overlayBundle,
+    activeOverlay,
+    searchQuery,
+    categoryFilter,
+    promptFilterMode,
+    allPromptRows,
+    filteredPromptRows,
+    pagedPromptRows,
+    pageIndex,
+    totalPages,
+    regexRows,
+    worldbookGroups,
+    greetings,
+    selectedGreetingIndex,
+    stats,
+    setActiveOverlayMode,
+    setSubTab,
+    setSearchQuery,
+    setCategoryFilter,
+    setPromptFilterMode,
+    setPageIndex,
+    nextPage,
+    prevPage,
+    togglePrompt,
+    toggleRegex,
+    resetModeOverlay,
+    exportOverlayJson,
+    toggleWorldbookOption,
+    selectGreeting,
+    nextGreeting,
+    prevGreeting,
+    convertSelectedGreetingToChapter1Seed,
+  }
+}

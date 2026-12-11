@@ -59,6 +59,7 @@
     "@opencode/theme": "workspace:*",
     "@opencode/ui": "workspace:*",
     "@opencode/util": "workspace:*",
+    "@opentrope/tui-story": "workspace:*",
     "@opentui/core": "catalog:",
     "@opentui/keymap": "catalog:",
     "@opentui/solid": "catalog:",

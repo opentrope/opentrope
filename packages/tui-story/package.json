@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opentrope/tui-story",
   "version": "0.1.0-alpha.0",
-  "description": "Terminal-native OpenTUI panels for OpenTrope variables, outline tree, floor logs, and branch switching (Zone 1: Original)",
+  "description": "Terminal-native OpenTUI panels for OpenTrope variables, outline tree, floor logs, and branch switching",
   "type": "module",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -12,6 +12,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./components": "./src/components/index.ts",
     "./*": "./src/*.ts"
   },
   "scripts": {

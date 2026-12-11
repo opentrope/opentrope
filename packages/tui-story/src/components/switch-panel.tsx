@@ -1,0 +1,335 @@
+/** @jsxImportSource @opentui/solid */
+// OpenTrope — @opentrope/tui-story (AGPL-3.0-only, clean-room implementation)
+// Preset & Worldbook Switch Panel:
+// - Interactive toggle list for 100+ Preset prompt blocks & regex scripts
+// - Non-destructive tavern / write Overlays (original Preset JSON stays immutable)
+// - Worldbook route/style exclusive & multi-select switch groups
+// - alternate_greetings selector with Chapter 1 outline seed trigger
+
+import { For, Match, Show, Switch, createMemo } from "solid-js"
+import { TextAttributes } from "@opentui/core"
+import type {
+  PromptFilterMode,
+  SwitchPanelController,
+  SwitchSubTab,
+} from "../switch-panel-model"
+import { resolveStoryTheme, type StoryThemePalette } from "../theme"
+
+export interface SwitchPanelProps {
+  readonly controller: SwitchPanelController
+  readonly theme?: Partial<StoryThemePalette>
+  readonly compact?: boolean
+}
+
+const PROMPT_FILTERS: ReadonlyArray<{ readonly id: PromptFilterMode; readonly label: string }> = [
+  { id: "all", label: "全部" },
+  { id: "enabled", label: "已启用" },
+  { id: "overridden", label: "已覆盖" },
+  { id: "rp_conflict", label: "RP冲突" },
+]
+
+export function SwitchPanel(props: SwitchPanelProps) {
+  const palette = createMemo(() => resolveStoryTheme(props.theme))
+  const stats = () => props.controller.stats()
+
+  const subTabs = createMemo<ReadonlyArray<{ readonly id: SwitchSubTab; readonly label: string }>>(() => [
+    { id: "prompts", label: `预设模块(${stats().enabledPrompts}/${stats().totalPrompts})` },
+    { id: "regex", label: `正则(${stats().enabledRegex}/${stats().totalRegex})` },
+    { id: "worldbook", label: `世界书/开场白` },
+  ])
+
+  return (
+    <box id="opentrope-switch-panel" flexDirection="column" gap={1}>
+      {/* Header & Non-Destructive Overlay Mode Bar */}
+      <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
+        <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
+          {`开关面板 · ${props.controller.preset().name}`}
+        </text>
+        <text fg={palette().textMuted} wrapMode="none">
+          无损 Overlay · 原预设只读
+        </text>
+      </box>
+
+      <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
+        <box flexDirection="row" gap={1}>
+          <box
+            id="opentrope-overlay-mode-tavern"
+            backgroundColor={
+              props.controller.activeOverlayMode() === "tavern" ? palette().accentTavern : palette().bgBadge
+            }
+            paddingLeft={1}
+            paddingRight={1}
+            onMouseUp={() => props.controller.setActiveOverlayMode("tavern")}
+          >
+            <text
+              fg={props.controller.activeOverlayMode() === "tavern" ? palette().textInverted : palette().textMuted}
+              attributes={props.controller.activeOverlayMode() === "tavern" ? TextAttributes.BOLD : 0}
+              wrapMode="none"
+            >
+              tavern 档
+            </text>
+          </box>
+          <box
+            id="opentrope-overlay-mode-write"
+            backgroundColor={
+              props.controller.activeOverlayMode() === "write" ? palette().accentWrite : palette().bgBadge
+            }
+            paddingLeft={1}
+            paddingRight={1}
+            onMouseUp={() => props.controller.setActiveOverlayMode("write")}
+          >
+            <text
+              fg={props.controller.activeOverlayMode() === "write" ? palette().textInverted : palette().textMuted}
+              attributes={props.controller.activeOverlayMode() === "write" ? TextAttributes.BOLD : 0}
+              wrapMode="none"
+            >
+              write 写书档
+            </text>
+          </box>
+        </box>
+
+        <box
+          id="opentrope-overlay-reset"
+          backgroundColor={palette().bgBadge}
+          paddingLeft={1}
+          paddingRight={1}
+          onMouseUp={() => props.controller.resetModeOverlay()}
+        >
+          <text fg={palette().badgeLock} wrapMode="none">
+            {`[重置本档 覆盖:${stats().overriddenPrompts + stats().overriddenRegex}]`}
+          </text>
+        </box>
+      </box>
+
+      {/* Sub-tabs */}
+      <box flexDirection="row" gap={1} flexWrap="wrap">
+        <For each={subTabs()}>
+          {(tab) => {
+            const active = () => props.controller.subTab() === tab.id
+            return (
+              <box
+                id={`opentrope-switch-subtab-${tab.id}`}
+                backgroundColor={active() ? palette().accentPlan : palette().bgBadge}
+                paddingLeft={1}
+                paddingRight={1}
+                onMouseUp={() => props.controller.setSubTab(tab.id)}
+              >
+                <text
+                  fg={active() ? palette().textInverted : palette().textMuted}
+                  attributes={active() ? TextAttributes.BOLD : 0}
+                  wrapMode="none"
+                >
+                  {tab.label}
+                </text>
+              </box>
+            )
+          }}
+        </For>
+      </box>
+
+      <Switch>
+        {/* Prompt Blocks (100+) */}
+        <Match when={props.controller.subTab() === "prompts"}>
+          <box flexDirection="column" gap={1}>
+            <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
+              <box flexDirection="row" gap={1}>
+                <For each={PROMPT_FILTERS}>
+                  {(f) => {
+                    const active = () => props.controller.promptFilterMode() === f.id
+                    return (
+                      <box
+                        id={`opentrope-prompt-filter-${f.id}`}
+                        backgroundColor={active() ? palette().bgSelected : palette().bgBadge}
+                        paddingLeft={1}
+                        paddingRight={1}
+                        onMouseUp={() => props.controller.setPromptFilterMode(f.id)}
+                      >
+                        <text fg={active() ? palette().textPrimary : palette().textMuted} wrapMode="none">
+                          {f.label}
+                        </text>
+                      </box>
+                    )
+                  }}
+                </For>
+              </box>
+
+              <box flexDirection="row" gap={1}>
+                <box onMouseUp={() => props.controller.prevPage()}>
+                  <text fg={palette().accentInfo} wrapMode="none">
+                    {"<"}
+                  </text>
+                </box>
+                <text fg={palette().textMuted} wrapMode="none">
+                  {`第 ${props.controller.pageIndex() + 1}/${props.controller.totalPages()} 页`}
+                </text>
+                <box onMouseUp={() => props.controller.nextPage()}>
+                  <text fg={palette().accentInfo} wrapMode="none">
+                    {">"}
+                  </text>
+                </box>
+              </box>
+            </box>
+
+            <Show
+              when={props.controller.pagedPromptRows().length > 0}
+              fallback={<text fg={palette().textMuted}>没有匹配的预设提示词模块</text>}
+            >
+              <box flexDirection="column" gap={0}>
+                <For each={props.controller.pagedPromptRows()}>
+                  {(row) => (
+                    <box
+                      id={`opentrope-prompt-toggle-${row.block.identifier}`}
+                      flexDirection="row"
+                      justifyContent="space-between"
+                      gap={1}
+                      onMouseUp={() => props.controller.togglePrompt(row.block.identifier)}
+                    >
+                      <text
+                        fg={row.effectiveEnabled ? palette().textPrimary : palette().textMuted}
+                        wrapMode="none"
+                      >
+                        {`${row.effectiveEnabled ? "[✓]" : "[ ]"} ${row.block.name}`}
+                        <Show when={row.hasOverride}>
+                          <span style={{ fg: palette().diffModified }}> [覆盖]</span>
+                        </Show>
+                        <Show when={row.autoDisabledInWrite && !row.effectiveEnabled}>
+                          <span style={{ fg: palette().badgeLock }}> [写书自动屏蔽]</span>
+                        </Show>
+                      </text>
+                      <Show when={!props.compact}>
+                        <text fg={palette().textMuted} wrapMode="none" flexShrink={0}>
+                          {row.category}
+                        </text>
+                      </Show>
+                    </box>
+                  )}
+                </For>
+              </box>
+            </Show>
+          </box>
+        </Match>
+
+        {/* Regex Scripts */}
+        <Match when={props.controller.subTab() === "regex"}>
+          <Show
+            when={props.controller.regexRows().length > 0}
+            fallback={<text fg={palette().textMuted}>当前预设未包含正则脚本</text>}
+          >
+            <box flexDirection="column" gap={0}>
+              <For each={props.controller.regexRows()}>
+                {(row) => (
+                  <box
+                    id={`opentrope-regex-toggle-${row.script.id}`}
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    gap={1}
+                    onMouseUp={() => props.controller.toggleRegex(row.script.id)}
+                  >
+                    <text fg={row.effectiveEnabled ? palette().textPrimary : palette().textMuted} wrapMode="none">
+                      {`${row.effectiveEnabled ? "[✓]" : "[ ]"} ${row.script.scriptName}`}
+                      <Show when={row.hasOverride}>
+                        <span style={{ fg: palette().diffModified }}> [覆盖]</span>
+                      </Show>
+                    </text>
+                    <Show when={!props.compact}>
+                      <text fg={palette().textMuted} wrapMode="none" flexShrink={0}>
+                        {row.script.findRegex.slice(0, 28)}
+                      </text>
+                    </Show>
+                  </box>
+                )}
+              </For>
+            </box>
+          </Show>
+        </Match>
+
+        {/* Worldbook Switch Groups & alternate_greetings */}
+        <Match when={props.controller.subTab() === "worldbook"}>
+          <box flexDirection="column" gap={1}>
+            <Show
+              when={props.controller.worldbookGroups().length > 0}
+              fallback={<text fg={palette().textMuted}>未检测到世界书路线/文风开关组</text>}
+            >
+              <For each={props.controller.worldbookGroups()}>
+                {(group) => (
+                  <box flexDirection="column" gap={0} backgroundColor={palette().bgSurface} paddingLeft={1} paddingRight={1}>
+                    <text fg={palette().accentPlan} attributes={TextAttributes.BOLD} wrapMode="none">
+                      {`${group.name} (${group.kind === "exclusive" ? "互斥单选" : "多选开关"})`}
+                    </text>
+                    <For each={group.options}>
+                      {(opt) => (
+                        <box
+                          id={`opentrope-wb-opt-${group.id}-${String(opt.uid)}`}
+                          onMouseUp={() => props.controller.toggleWorldbookOption(group.id, opt.uid)}
+                        >
+                          <text fg={opt.enabled ? palette().accentWrite : palette().textMuted} wrapMode="none">
+                            {group.kind === "exclusive"
+                              ? `${opt.enabled ? "(●)" : "(○)"} ${opt.label}`
+                              : `${opt.enabled ? "[✓]" : "[ ]"} ${opt.label}`}
+                          </text>
+                        </box>
+                      )}
+                    </For>
+                  </box>
+                )}
+              </For>
+            </Show>
+
+            <Show when={props.controller.greetings().length > 0}>
+              <box
+                id="opentrope-greetings-selector"
+                flexDirection="column"
+                gap={0}
+                backgroundColor={palette().bgSurface}
+                paddingLeft={1}
+                paddingRight={1}
+              >
+                <box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <text fg={palette().accentTavern} attributes={TextAttributes.BOLD} wrapMode="none">
+                    {`多开局选择器 (${props.controller.selectedGreetingIndex() + 1}/${props.controller.greetings().length})`}
+                  </text>
+                  <box flexDirection="row" gap={1}>
+                    <box onMouseUp={() => props.controller.prevGreeting()}>
+                      <text fg={palette().accentInfo} wrapMode="none">
+                        {"< 上一开局"}
+                      </text>
+                    </box>
+                    <box onMouseUp={() => props.controller.nextGreeting()}>
+                      <text fg={palette().accentInfo} wrapMode="none">
+                        {"下一开局 >"}
+                      </text>
+                    </box>
+                  </box>
+                </box>
+
+                <Show when={props.controller.greetings()[props.controller.selectedGreetingIndex()]}>
+                  {(selected) => (
+                    <>
+                      <text fg={palette().textPrimary} wrapMode="none">
+                        {`${selected().option.label}`}
+                      </text>
+                      <text fg={palette().textMuted} wrapMode="none">
+                        {selected().preview}
+                      </text>
+                      <box
+                        id="opentrope-greeting-to-seed"
+                        backgroundColor={palette().bgBadge}
+                        paddingLeft={1}
+                        paddingRight={1}
+                        onMouseUp={() => props.controller.convertSelectedGreetingToChapter1Seed()}
+                      >
+                        <text fg={palette().accentWrite} attributes={TextAttributes.BOLD} wrapMode="none">
+                          [转化为第1章细纲种子]
+                        </text>
+                      </box>
+                    </>
+                  )}
+                </Show>
+              </box>
+            </Show>
+          </box>
+        </Match>
+      </Switch>
+    </box>
+  )
+}
