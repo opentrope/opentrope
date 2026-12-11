@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "description": "OpenTrope Tavern-adapted overlay patches layered over verbatim oh-story-claudecode (MIT) upstream files at load time.",
+  "patches": [
+    {
+      "id": "agent-story-architect",
+      "overlayFile": "agents/story-architect.md",
+      "targets": ["story-setup/references/templates/agents/story-architect.md"],
+      "strategy": "compose",
+      "description": "Adapts story-architect to OpenTrope plan mode, CCv3/Lorebook paths, outline-view TS tool, and anonymized archetype mounting."
+    },
+    {
+      "id": "agent-narrative-writer",
+      "overlayFile": "agents/narrative-writer.md",
+      "targets": ["story-setup/references/templates/agents/narrative-writer.md"],
+      "strategy": "compose",
+      "description": "Adapts narrative-writer to Stream-to-Disk pure prose streaming, (provider_id, model_glob) write overlay, and TS chapter-check/ai-patterns tools."
+    },
+    {
+      "id": "agent-character-designer",
+      "overlayFile": "agents/character-designer.md",
+      "targets": ["story-setup/references/templates/agents/character-designer.md"],
+      "strategy": "compose",
+      "description": "Adapts character-designer to CCv3 *.card.json source-of-truth + derived .md views and extensions.opentrope slots."
+    },
+    {
+      "id": "agent-consistency-checker",
+      "overlayFile": "agents/consistency-checker.md",
+      "targets": ["story-setup/references/templates/agents/consistency-checker.md"],
+      "strategy": "compose",
+      "description": "Adapts consistency-checker to ScopeGate Tavern exemption, @opentrope/story-state variables.current.json + Lorebook auditing."
+    },
+    {
+      "id": "agent-chapter-extractor",
+      "overlayFile": "agents/chapter-extractor.md",
+      "targets": ["story-setup/references/templates/agents/chapter-extractor.md"],
+      "strategy": "compose",
+      "description": "Adapts chapter-extractor to ScopeGate exemption and dual-layer playable card + anonymized archetype feeding."
+    },
+    {
+      "id": "agent-story-explorer",
+      "overlayFile": "agents/story-explorer.md",
+      "targets": ["story-setup/references/templates/agents/story-explorer.md"],
+      "strategy": "compose",
+      "description": "Adapts story-explorer to read @opentrope/story-state views, CCv3 cards, Lorebooks, and segmented outline-view."
+    },
+    {
+      "id": "agent-story-researcher",
+      "overlayFile": "agents/story-researcher.md",
+      "targets": ["story-setup/references/templates/agents/story-researcher.md"],
+      "strategy": "compose",
+      "description": "Adapts story-researcher to OpenTrope planner slot with ScopeGate Tavern exemption."
+    },
+    {
+      "id": "skill-story",
+      "overlayFile": "skills/story.md",
+      "targets": ["story/SKILL.md"],
+      "strategy": "compose",
+      "description": "Routes OpenTrope 3-mode (plan/write/tavern) workflows, CLI/TUI/slash entrypoints, and Tavern rehearsal."
+    },
+    {
+      "id": "skill-story-long-write",
+      "overlayFile": "skills/story-long-write.md",
+      "targets": ["story-long-write/SKILL.md"],
+      "strategy": "compose",
+      "description": "Integrates plan write-guard, write Stream-to-Disk + preset overlay, tavern CoW branch rehearsal, @opentrope/story-state, and TS tools."
+    },
+    {
+      "id": "skill-story-short-write",
+      "overlayFile": "skills/story-short-write.md",
+      "targets": ["story-short-write/SKILL.md"],
+      "strategy": "compose",
+      "description": "Preserves strict lean 3-file short-story mode (设定.md / 小节大纲.md / 正文.md) with zero tavern or state.db overhead."
+    },
+    {
+      "id": "skill-story-long-analyze",
+      "overlayFile": "skills/story-long-analyze.md",
+      "targets": ["story-long-analyze/SKILL.md"],
+      "strategy": "compose",
+      "description": "Adds dual-layer 拆文库/{书名}/tavern/ export (playable CCv3 cards + anonymized extensions.opentrope.archetype)."
+    },
+    {
+      "id": "skill-story-short-analyze",
+      "overlayFile": "skills/story-short-analyze.md",
+      "targets": ["story-short-analyze/SKILL.md"],
+      "strategy": "compose",
+      "description": "Adds opt-in Tavern card export toggle while keeping short-story analysis lightweight by default."
+    },
+    {
+      "id": "skill-story-long-scan",
+      "overlayFile": "skills/story-long-scan.md",
+      "targets": ["story-long-scan/SKILL.md"],
+      "strategy": "compose",
+      "description": "Maps scan outputs directly into OpenTrope plan-mode opening workflows."
+    },
+    {
+      "id": "skill-story-short-scan",
+      "overlayFile": "skills/story-short-scan.md",
+      "targets": ["story-short-scan/SKILL.md"],
+      "strategy": "compose",
+      "description": "Maps short-story trend scan outputs directly into lean 3-file story-short-write."
+    },
+    {
+      "id": "skill-story-import",
+      "overlayFile": "skills/story-import.md",
+      "targets": ["story-import/SKILL.md"],
+      "strategy": "compose",
+      "description": "Extends story-import with SillyTavern .jsonl/.txt chat dual-mode import (literary_recast / clean_split) and CCv3 card/lorebook ingestion."
+    },
+    {
+      "id": "skill-story-review",
+      "overlayFile": "skills/story-review.md",
+      "targets": ["story-review/SKILL.md"],
+      "strategy": "compose",
+      "description": "Integrates OpenTrope native 7-subagent review, ScopeGate isolation for consistency-checker, and TS deterministic checks."
+    },
+    {
+      "id": "skill-story-deslop",
+      "overlayFile": "skills/story-deslop.md",
+      "targets": ["story-deslop/SKILL.md"],
+      "strategy": "compose",
+      "description": "Uses .opentrope/backups/ and built-in TypeScript ai-patterns + chapter-check detectors."
+    },
+    {
+      "id": "skill-story-cover",
+      "overlayFile": "skills/story-cover.md",
+      "targets": ["story-cover/SKILL.md"],
+      "strategy": "compose",
+      "description": "Aligns cover exports with OpenTrope book workspace layout and CCv3 avatar/PNG export."
+    },
+    {
+      "id": "skill-story-publish",
+      "overlayFile": "skills/story-publish.md",
+      "targets": ["story-publish/SKILL.md"],
+      "strategy": "compose",
+      "description": "Reads CCv3 character cards, Lorebooks, and story-state metadata to populate publishing sheets."
+    },
+    {
+      "id": "skill-story-setup",
+      "overlayFile": "skills/story-setup.md",
+      "targets": ["story-setup/SKILL.md"],
+      "strategy": "compose",
+      "description": "Initializes .opentrope/ config, 3-tier model slots (main/planner/logistics), (provider_id, model_glob) preset bindings, and built-in skills/subagents."
+    },
+    {
+      "id": "skill-browser-cdp",
+      "overlayFile": "skills/browser-cdp.md",
+      "targets": ["browser-cdp/SKILL.md"],
+      "strategy": "compose",
+      "description": "Preserves opt-in Chrome CDP helper with OpenTrope ScopeGate exemption."
+    },
+    {
+      "id": "ref-flow-opening-plan",
+      "overlayFile": "references/flow-opening-plan.md",
+      "targets": [
+        "story-long-write/references/flow-opening-plan.md",
+        "story-setup/references/agent-references/flow-opening-plan.md"
+      ],
+      "strategy": "reference-addon",
+      "description": "Translates legacy character/world files to CCv3 *.card.json + *.lorebook.json and plan-mode write guard."
+    },
+    {
+      "id": "ref-flow-outline",
+      "overlayFile": "references/flow-outline.md",
+      "targets": [
+        "story-long-write/references/flow-outline.md",
+        "story-setup/references/agent-references/flow-outline.md"
+      ],
+      "strategy": "reference-addon",
+      "description": "Maps outline_view.js to TS outline-view tool and adds tavern branch distillation into chapter outlines."
+    },
+    {
+      "id": "ref-flow-drafting",
+      "overlayFile": "references/flow-drafting.md",
+      "targets": [
+        "story-long-write/references/flow-drafting.md",
+        "story-setup/references/agent-references/flow-drafting.md"
+      ],
+      "strategy": "reference-addon",
+      "description": "Maps drafting loop to Stream-to-Disk, Dual-Mode Preset Overlay, TS chapter-check/ai-patterns, and @opentrope/story-state settlement."
+    },
+    {
+      "id": "ref-flow-revision",
+      "overlayFile": "references/flow-revision.md",
+      "targets": ["story-long-write/references/flow-revision.md"],
+      "strategy": "reference-addon",
+      "description": "Maps chapter revision & rollback to @opentrope/story-state snapshots and .opentrope/backups/."
+    },
+    {
+      "id": "ref-tracking-protocol",
+      "overlayFile": "references/tracking-protocol.md",
+      "targets": ["story-long-write/references/tracking-protocol.md"],
+      "strategy": "reference-addon",
+      "description": "Replaces _tracking-state.json & tracking_commit.js with @opentrope/story-state CoW DAG SQLite store and derived markdown/JSON views."
+    },
+    {
+      "id": "ref-agent-quality",
+      "overlayFile": "references/agent-quality.md",
+      "targets": ["story-setup/references/agent-references/agent-quality.md"],
+      "strategy": "reference-addon",
+      "description": "Adds OpenTrope ScopeGate separation and native TS deterministic writing checks."
+    }
+  ]
+}
