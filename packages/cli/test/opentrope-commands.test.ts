@@ -21,6 +21,7 @@ import path from "node:path"
 import { resolveOpenTropeTarget } from "../src/commands/handlers/opentrope/client"
 import { inferWorkspaceRootFromCardPath, resolveExportTarget } from "../src/commands/handlers/opentrope/export-card"
 import { ServiceConfig } from "../src/services/service-config"
+import { bunFlags, selfCommand } from "../src/util/process"
 import { OPENCODE_VERSION } from "../src/version"
 import { isolatedEnv } from "./fixture/environment"
 import { renderHelp } from "./fixture/help"
@@ -832,4 +833,54 @@ describe("OpenTrope CLI HTTP --server & running service routing", () => {
       await fs.rm(tmp, { recursive: true, force: true })
     }
   })
+
+  test("forwards Bun preload/condition flags in selfCommand() so standalone child servers boot from external dirs", async () => {
+    expect(
+      bunFlags([
+        "--preload",
+        "/abs/preload.js",
+        "--preload=/abs/extra.js",
+        "-r",
+        "/abs/req.js",
+        "--conditions",
+        "browser",
+        "--conditions=solid",
+        "--config=/abs/bunfig.toml",
+        "--smol",
+      ]),
+    ).toEqual([
+      "--preload",
+      "/abs/preload.js",
+      "--preload=/abs/extra.js",
+      "-r",
+      "/abs/req.js",
+      "--conditions",
+      "browser",
+      "--conditions=solid",
+      "--config=/abs/bunfig.toml",
+    ])
+
+    expect(
+      selfCommand({
+        execPath: "/usr/local/bin/bun",
+        execArgv: ["--preload", "/abs/preload.js", "--smol"],
+        entry: "/repo/packages/cli/src/index.ts",
+      }),
+    ).toEqual(["/usr/local/bin/bun", "--preload", "/abs/preload.js", "/repo/packages/cli/src/index.ts"])
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "opentrope-ext-standalone-"))
+    const homeDir = path.join(tmp, "home")
+    const workDir = path.join(tmp, "external-book")
+    try {
+      await fs.mkdir(workDir, { recursive: true })
+      const res = await runCli(["debug", "config", "--standalone"], {
+        cwd: workDir,
+        env: makeTestEnv(homeDir),
+        useBin: true,
+      })
+      expect({ exitCode: res.exitCode, stderr: res.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
