@@ -114,6 +114,11 @@ const Handlers = Runtime.handlers(Commands, {
   },
   serve: () => import("./commands/handlers/serve"),
   "alias-ot": () => import("./commands/handlers/alias-ot"),
+  init: () => import("./commands/handlers/opentrope/init"),
+  "import-card": () => import("./commands/handlers/opentrope/import-card"),
+  "import-preset": () => import("./commands/handlers/opentrope/import-preset"),
+  "import-chat": () => import("./commands/handlers/opentrope/import-chat"),
+  "export-card": () => import("./commands/handlers/opentrope/export-card"),
 })
 
 Effect.gen(function* () {

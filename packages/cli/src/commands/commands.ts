@@ -677,6 +677,163 @@ const Root = Spec.make(cliName, {
         ),
       },
     }),
+    Spec.make("init", {
+      description: "Initialize an OpenTrope novel workspace, variable store, and config",
+      globalFlags: ServerFlags,
+      params: {
+        bookTitle: Argument.String("book-title").pipe(
+          Argument.withDescription("Title of the book workspace to initialize"),
+          Argument.optional,
+        ),
+        genre: Flag.String("genre").pipe(
+          Flag.withDescription("Story genre / style pack (e.g. 玄幻, 都市, 科幻)"),
+          Flag.optional,
+        ),
+        platform: Flag.String("platform").pipe(
+          Flag.withDescription("Target publishing platform (e.g. 番茄, 起点, 七猫, 晋江, 知乎)"),
+          Flag.optional,
+        ),
+        mode: Flag.Literals("mode", ["long", "short"]).pipe(
+          Flag.withDescription("Novel workspace format: long (full scaffold) or short (3-file slim)"),
+          Flag.withDefault("long"),
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Target book workspace directory (defaults to current working directory)"),
+          Flag.optional,
+        ),
+        protagonist: Flag.String("protagonist").pipe(
+          Flag.withDescription("Default protagonist name for initial variable schema"),
+          Flag.optional,
+        ),
+        force: Flag.Boolean("force").pipe(
+          Flag.withDescription("Overwrite existing scaffold files if already present"),
+          Flag.withDefault(false),
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output result as JSON"), Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("import-card", {
+      description: "Import one or more SillyTavern CCv2/CCv3 (.png/.json) character cards into a workspace",
+      globalFlags: ServerFlags,
+      params: {
+        files: Argument.String("file").pipe(
+          Argument.withDescription("One or more CCv2/CCv3 .png or .json character card files"),
+          Argument.variadic({ min: 1 }),
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Target book workspace directory (defaults to current working directory)"),
+          Flag.optional,
+        ),
+        protagonist: Flag.String("protagonist").pipe(
+          Flag.withDescription("Protagonist name override for card projection and {{user}} replacement"),
+          Flag.optional,
+        ),
+        route: Flag.Int("route").pipe(
+          Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+          Flag.withDescription("Alternate greeting / opening route index (0 = first_mes, 1+ = alternate_greetings)"),
+          Flag.optional,
+        ),
+        dedup: Flag.Boolean("dedup").pipe(
+          Flag.withDescription(
+            "Deduplicate shared Lorebook entries across multiple cards (default: true for multiple cards; disable with --no-dedup)",
+          ),
+          Flag.optional,
+        ),
+        seedOutline: Flag.Boolean("seed-outline").pipe(
+          Flag.withDescription("Generate a Chapter 1 outline seed from the selected opening greeting"),
+          Flag.optional,
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output import summary as JSON"), Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("import-preset", {
+      description: "Import a SillyTavern Chat Completion Preset JSON and optionally bind it to a provider/model",
+      globalFlags: ServerFlags,
+      params: {
+        file: Argument.String("file").pipe(
+          Argument.withDescription("Path to a SillyTavern Chat Completion Preset JSON file"),
+        ),
+        provider: Flag.String("provider").pipe(
+          Flag.withDescription("Provider ID to bind this preset to in opentrope.json (e.g. newapi, openai, *)"),
+          Flag.optional,
+        ),
+        modelGlob: Flag.String("model-glob").pipe(
+          Flag.withDescription("Model glob pattern to bind this preset to in opentrope.json (e.g. *glm-5*, *claude*)"),
+          Flag.optional,
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Target book workspace directory (defaults to current working directory)"),
+          Flag.optional,
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output import summary as JSON"), Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("import-chat", {
+      description: "Import a SillyTavern .jsonl or .txt chat export into chapters and restore floor history",
+      globalFlags: ServerFlags,
+      params: {
+        file: Argument.String("file").pipe(
+          Argument.withDescription("Path to a SillyTavern .jsonl or .txt chat export file"),
+        ),
+        card: Flag.String("card").pipe(
+          Flag.withDescription("Optional accompanying CCv2/CCv3 .png or .json character card"),
+          Flag.optional,
+        ),
+        lorebook: Flag.String("lorebook").pipe(
+          Flag.withDescription("Optional accompanying SillyTavern Lorebook JSON file"),
+          Flag.optional,
+        ),
+        mode: Flag.Literals("mode", ["literary_recast", "clean_split"]).pipe(
+          Flag.withDescription("Chapter conversion mode: literary_recast or clean_split"),
+          Flag.withDefault("literary_recast"),
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Target book workspace directory (defaults to current working directory)"),
+          Flag.optional,
+        ),
+        title: Flag.String("title").pipe(
+          Flag.withDescription("Book title override for the imported workspace"),
+          Flag.optional,
+        ),
+        protagonist: Flag.String("protagonist").pipe(
+          Flag.withDescription("Protagonist name override"),
+          Flag.optional,
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output import summary as JSON"), Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("export-card", {
+      description: "Export OpenTrope character(s) and Worldbook back to SillyTavern CCv3 JSON or PNG",
+      globalFlags: ServerFlags,
+      params: {
+        target: Argument.String("character-or-dir").pipe(
+          Argument.withDescription("Character name, .card.json file path, or book workspace directory to export"),
+        ),
+        out: Flag.String("out").pipe(
+          Flag.withDescription("Output file path for the exported CCv3 card"),
+          Flag.optional,
+        ),
+        format: Flag.Literals("format", ["png", "json"]).pipe(
+          Flag.withDescription("Export format: png or json (auto-inferred from --out extension when omitted)"),
+          Flag.optional,
+        ),
+        includeLorebook: Flag.Boolean("include-lorebook").pipe(
+          Flag.withDescription(
+            "Embed workspace Worldbook/Lorebook entries into the exported card (default: true; disable with --no-include-lorebook)",
+          ),
+          Flag.optional,
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Book workspace directory (defaults to target dir or current working directory)"),
+          Flag.optional,
+        ),
+        cover: Flag.String("cover").pipe(
+          Flag.withDescription("Optional cover PNG image path when exporting to PNG format"),
+          Flag.optional,
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output export summary as JSON"), Flag.withDefault(false)),
+      },
+    }),
   ],
 })
 
