@@ -13,6 +13,7 @@ import { Location } from "../../location.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { SkillDiscovery } from "../../skill/discovery.js"
+import { listBuiltinSkillFiles } from "@opentrope/story-core"
 import { SkillFile } from "./skill-file.js"
 import { SkillScan } from "./skill-scan.js"
 
@@ -287,4 +288,24 @@ function isCompatibilitySource(
     sourceDirectories.some((name) => path.basename(file) === name) ||
     [...roots.claude, ...roots.agents].some((root) => FSUtil.contains(root, file))
   )
+}
+
+/**
+ * Loads OpenTrope's 14 built-in writing skills (`/story`, `/story-long-write`, ..., `/browser-cdp`)
+ * from `@opentrope/story-core`'s overlay-composed `oh-story` templates for native skill discovery.
+ */
+export function loadOpenTropeBuiltinSkills(templateRoot?: string): Skill.Info[] {
+  try {
+    return listBuiltinSkillFiles(templateRoot).map((entry) =>
+      Skill.Info.make({
+        id: Skill.ID.make(entry.id),
+        name: Skill.Name.make(entry.name),
+        description: entry.description,
+        path: AbsolutePath.make(entry.filePath),
+        content: entry.body,
+      }),
+    )
+  } catch {
+    return []
+  }
 }

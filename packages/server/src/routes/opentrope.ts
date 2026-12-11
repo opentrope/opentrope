@@ -1,0 +1,343 @@
+export * as OpenTropeRoutes from "./opentrope"
+
+import {
+  OPENTROPE_ENDPOINTS,
+  openTropeEventHub,
+  initStoryWorkspace,
+  importStoryCards,
+  importStoryPreset,
+  importStoryChat,
+  exportStoryCard,
+  getStoryState,
+  setStoryMode,
+  getStoryOutline,
+  getStoryBranches,
+  forkStoryBranch,
+  switchStoryBranch,
+  swipeStoryFloor,
+  rollbackStoryBranch,
+  distillStoryFloors,
+  polishStoryFloors,
+  mergeStoryBranch,
+  getStorySwitches,
+  updateStorySwitchOverlay,
+  type DistillFloorsRequest,
+  type ExportCardRequest,
+  type ForkBranchRequest,
+  type ImportCardRequest,
+  type ImportChatRequest,
+  type ImportPresetRequest,
+  type InitWorkspaceRequest,
+  type MergeBranchRequest,
+  type OpenTropeSseEvent,
+  type PolishFloorsRequest,
+  type RollbackBranchRequest,
+  type SetStoryModeRequest,
+  type SwipeFloorRequest,
+  type SwitchBranchRequest,
+  type UpdateSwitchOverlayRequest,
+} from "@opencode/core/opentrope"
+import { Effect, Queue, Stream } from "effect"
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import path from "node:path"
+import { ServerAuth } from "../auth"
+import { authorizedRequest, unauthorizedResponse } from "../middleware/authorization"
+
+// Re-export the complete OpenTrope contract, HTTP/SSE client, and standalone service API
+// so CLI (`@opencode/cli`) and server consumers share one exact boundary without importing `@opencode/core` directly.
+export {
+  OPENTROPE_API_PREFIX,
+  OPENTROPE_ENDPOINTS,
+  OpenTropeApiError,
+  OpenTropeEventHub,
+  openTropeEventHub,
+  emitOpenTropeEvent,
+  createOpenTropeClient,
+  parseSseEventFrame,
+  scanStoryWorkspaceOutline,
+  initStoryWorkspace,
+  importStoryCards,
+  importStoryPreset,
+  importStoryChat,
+  exportStoryCard,
+  getStoryState,
+  setStoryMode,
+  getStoryOutline,
+  getStoryBranches,
+  forkStoryBranch,
+  switchStoryBranch,
+  swipeStoryFloor,
+  rollbackStoryBranch,
+  distillStoryFloors,
+  polishStoryFloors,
+  mergeStoryBranch,
+  getStorySwitches,
+  updateStorySwitchOverlay,
+  type OpenTropeBookFormat,
+  type OverlayProfileMode,
+  type JsonPatchOperationDto,
+  type GreetingOptionDto,
+  type WorldbookSwitchOptionDto,
+  type WorldbookSwitchGroupDto,
+  type PresetPromptBlockDto,
+  type PresetRegexScriptDto,
+  type PresetDefinitionDto,
+  type ModeSwitchOverlayDto,
+  type PresetOverlayBundleDto,
+  type StoryTreeCategoryDto,
+  type StoryAssetBadgeDto,
+  type StoryTreeEntryDto,
+  type StoryWorkspaceSummaryDto,
+  type FloorMessageDto,
+  type StoryBranchDto,
+  type ChapterSnapshotDto,
+  type StorySummaryItemDto,
+  type InitWorkspaceRequest,
+  type InitWorkspaceResponse,
+  type ImportCardFileInput,
+  type ImportCardRequest,
+  type ImportedCardSummary,
+  type ImportCardResponse,
+  type ImportPresetRequest,
+  type ImportPresetResponse,
+  type ImportChatRequest,
+  type ImportChatResponse,
+  type ExportCardRequest,
+  type ExportCardResponse,
+  type StoryStateSnapshotResponse,
+  type SetStoryModeRequest,
+  type SetStoryModeResponse,
+  type StoryOutlineResponse,
+  type BranchesStateResponse,
+  type ForkBranchRequest,
+  type ForkBranchResponse,
+  type SwitchBranchRequest,
+  type SwitchBranchResponse,
+  type SwipeFloorRequest,
+  type SwipeFloorResponse,
+  type RollbackBranchRequest,
+  type RollbackBranchResponse,
+  type DistillFloorsRequest,
+  type DistillFloorsResponse,
+  type PolishFloorsRequest,
+  type PolishFloorsResponse,
+  type MergeBranchStrategyInput,
+  type MergeBranchRequest,
+  type MergeBranchResponse,
+  type SwitchesStateResponse,
+  type UpdateSwitchOverlayRequest,
+  type OpenTropeSseEventType,
+  type OpenTropeSseEvent,
+  type OpenTropeErrorBody,
+  type OpenTropeClientOptions,
+  type OpenTropeEventSubscription,
+  type OpenTropeClient,
+  type OpenTropeEventListener,
+} from "@opencode/core/opentrope"
+
+function parseSearchParams(url: string): URLSearchParams {
+  const queryStart = url.indexOf("?")
+  if (queryStart === -1) return new URLSearchParams()
+  const hashStart = url.indexOf("#", queryStart + 1)
+  return new URLSearchParams(hashStart === -1 ? url.slice(queryStart + 1) : url.slice(queryStart + 1, hashStart))
+}
+
+function queryDir(params: URLSearchParams): string | undefined {
+  return params.get("dir") ?? params.get("directory") ?? undefined
+}
+
+function formatSseFrame(event: OpenTropeSseEvent): string {
+  return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+}
+
+function errorStatusCode(error: unknown): number {
+  const msg = error instanceof Error ? error.message : String(error)
+  if (/not found/i.test(msg)) return 404
+  if (/requires|must provide|invalid|cannot|empty/i.test(msg)) return 400
+  return 500
+}
+
+function errorJsonResponse(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  return HttpServerResponse.jsonUnsafe({ ok: false, error: message }, { status: errorStatusCode(error) })
+}
+
+function readJsonBody<T extends Record<string, unknown>>(
+  request: HttpServerRequest.HttpServerRequest,
+): Effect.Effect<T, Error> {
+  return request.text.pipe(
+    Effect.mapError((err) => (err instanceof Error ? err : new Error(String(err)))),
+    Effect.flatMap((raw) => {
+      if (!raw.trim()) return Effect.succeed({} as T)
+      return Effect.try({
+        try: () => JSON.parse(raw) as T,
+        catch: (err) => new Error(`Invalid JSON body: ${err instanceof Error ? err.message : String(err)}`),
+      })
+    }),
+  )
+}
+
+function withAuth(
+  auth: ServerAuth.Info,
+  handler: (request: HttpServerRequest.HttpServerRequest) => Effect.Effect<HttpServerResponse.HttpServerResponse, never>,
+) {
+  return Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    if (ServerAuth.required(auth) && !(yield* authorizedRequest(request, auth))) {
+      return unauthorizedResponse(request)
+    }
+    return yield* handler(request)
+  })
+}
+
+function jsonPostRoute<Req extends { readonly dir?: string }, Res>(
+  auth: ServerAuth.Info,
+  fn: (req: Req) => Promise<Res>,
+) {
+  return withAuth(auth, (request) =>
+    Effect.gen(function* () {
+      const params = parseSearchParams(request.url)
+      const parsed = yield* readJsonBody<Record<string, unknown>>(request).pipe(
+        Effect.map((body) => ({ ok: true as const, body })),
+        Effect.catch((err) => Effect.succeed({ ok: false as const, error: err })),
+      )
+      if (!parsed.ok) return errorJsonResponse(parsed.error)
+      const fallbackDir = queryDir(params)
+      const payload = (
+        parsed.body.dir === undefined && fallbackDir ? { ...parsed.body, dir: fallbackDir } : parsed.body
+      ) as unknown as Req
+      const result = yield* Effect.tryPromise({
+        try: () => fn(payload),
+        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+      }).pipe(
+        Effect.map((data) => ({ ok: true as const, data })),
+        Effect.catch((err) => Effect.succeed({ ok: false as const, error: err })),
+      )
+      if (!result.ok) return errorJsonResponse(result.error)
+      return HttpServerResponse.jsonUnsafe(result.data)
+    }),
+  )
+}
+
+function jsonGetRoute<Res>(
+  auth: ServerAuth.Info,
+  fn: (params: URLSearchParams) => Promise<Res>,
+) {
+  return withAuth(auth, (request) =>
+    Effect.gen(function* () {
+      const params = parseSearchParams(request.url)
+      const result = yield* Effect.tryPromise({
+        try: () => fn(params),
+        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+      }).pipe(
+        Effect.map((data) => ({ ok: true as const, data })),
+        Effect.catch((err) => Effect.succeed({ ok: false as const, error: err })),
+      )
+      if (!result.ok) return errorJsonResponse(result.error)
+      return HttpServerResponse.jsonUnsafe(result.data)
+    }),
+  )
+}
+
+function sseEventsRoute(auth: ServerAuth.Info) {
+  return withAuth(auth, (request) =>
+    Effect.sync(() => {
+      const params = parseSearchParams(request.url)
+      const filterDir = queryDir(params)
+      const resolvedDir = path.resolve(filterDir || process.cwd())
+
+      const eventStream = Stream.unwrap(
+        Effect.gen(function* () {
+          const queue = yield* Effect.acquireRelease(
+            Queue.dropping<string>(512),
+            (q) => Queue.shutdown(q).pipe(Effect.asVoid),
+          )
+          const unsubscribe = openTropeEventHub.subscribe(
+            (event) => {
+              Queue.offerUnsafe(queue, formatSseFrame(event))
+            },
+            filterDir,
+          )
+          yield* Effect.addFinalizer(() => Effect.sync(unsubscribe))
+
+          const connectedFrame = formatSseFrame({
+            type: "opentrope.connected",
+            dir: resolvedDir,
+            seq: 0,
+            timestamp: new Date().toISOString(),
+          })
+          return Stream.make(connectedFrame).pipe(Stream.concat(Stream.fromQueue(queue)))
+        }),
+      )
+
+      const heartbeat = Stream.tick("15 seconds").pipe(Stream.map(() => ": heartbeat\n\n"))
+      return HttpServerResponse.stream(
+        eventStream.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }), Stream.encodeText),
+        {
+          contentType: "text/event-stream",
+          headers: {
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      )
+    }),
+  )
+}
+
+/**
+ * Effect `HttpRouter` Layer mounting all `/api/experimental/opentrope/*` HTTP + SSE routes
+ * without mutating the stable `@opencode/protocol` OpenAPI contract.
+ */
+export const layer = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    const auth = yield* ServerAuth.Config
+
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.init, jsonPostRoute<InitWorkspaceRequest, unknown>(auth, initStoryWorkspace))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.importCard, jsonPostRoute<ImportCardRequest, unknown>(auth, importStoryCards))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.importPreset, jsonPostRoute<ImportPresetRequest, unknown>(auth, importStoryPreset))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.importChat, jsonPostRoute<ImportChatRequest, unknown>(auth, importStoryChat))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.exportCard, jsonPostRoute<ExportCardRequest, unknown>(auth, exportStoryCard))
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.state,
+      jsonGetRoute(auth, (params) => getStoryState({ dir: queryDir(params), branch: params.get("branch") ?? undefined })),
+    )
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.mode, jsonPostRoute<SetStoryModeRequest, unknown>(auth, setStoryMode))
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.outline,
+      jsonGetRoute(auth, (params) => getStoryOutline({ dir: queryDir(params) })),
+    )
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.branches,
+      jsonGetRoute(auth, (params) =>
+        getStoryBranches({ dir: queryDir(params), branch: params.get("branch") ?? undefined }),
+      ),
+    )
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchFork, jsonPostRoute<ForkBranchRequest, unknown>(auth, forkStoryBranch))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchSwitch, jsonPostRoute<SwitchBranchRequest, unknown>(auth, switchStoryBranch))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchSwipe, jsonPostRoute<SwipeFloorRequest, unknown>(auth, swipeStoryFloor))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchRollback, jsonPostRoute<RollbackBranchRequest, unknown>(auth, rollbackStoryBranch))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchDistill, jsonPostRoute<DistillFloorsRequest, unknown>(auth, distillStoryFloors))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchPolish, jsonPostRoute<PolishFloorsRequest, unknown>(auth, polishStoryFloors))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.branchMerge, jsonPostRoute<MergeBranchRequest, unknown>(auth, mergeStoryBranch))
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.switches,
+      jsonGetRoute(auth, (params) => getStorySwitches({ dir: queryDir(params) })),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.switchesOverlay,
+      jsonPostRoute<UpdateSwitchOverlayRequest, unknown>(auth, updateStorySwitchOverlay),
+    )
+
+    yield* router.add("GET", OPENTROPE_ENDPOINTS.events, sseEventsRoute(auth))
+  }),
+)

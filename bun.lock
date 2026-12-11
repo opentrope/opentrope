@@ -110,7 +110,7 @@
     },
     "packages/cli": {
       "name": "@opencode/cli",
-      "version": "2.5.1",
+      "version": "0.1.0-alpha.0",
       "bin": {
         "opentrope": "./bin/opentrope.cjs",
         "otr": "./bin/otr.cjs",
@@ -253,6 +253,9 @@
         "@opencode/pty": "0.6.0",
         "@opencode/schema": "workspace:*",
         "@opencode/util": "workspace:*",
+        "@opentrope/story-core": "workspace:*",
+        "@opentrope/story-state": "workspace:*",
+        "@opentrope/tavern-compat": "workspace:*",
         "@parcel/watcher": "2.5.1",
         "@silvia-odwyer/photon-node": "0.3.4",
         "@standard-schema/spec": "catalog:",
@@ -777,6 +780,9 @@
         "@opencode/schema": "workspace:*",
         "@opencode/simulation": "workspace:*",
         "@opencode/util": "workspace:*",
+        "@opentrope/story-core": "workspace:*",
+        "@opentrope/story-state": "workspace:*",
+        "@opentrope/tavern-compat": "workspace:*",
         "effect": "catalog:",
       },
       "devDependencies": {

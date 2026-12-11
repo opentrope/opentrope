@@ -1,6 +1,8 @@
 export * as OpenTropeModesPlugin from "./modes-plugin.js"
 
+import { Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
+import { routeSkillIntent } from "@opentrope/story-core"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
 import { Config } from "../config.js"
@@ -72,6 +74,11 @@ export const Plugin = define({
           String(event.model.id),
         )
 
+        const activeSkills = detectActiveStorySkills(
+          event.system.map((part) => part.text),
+          event.messages,
+        )
+
         const transformed = yield* Effect.promise(() =>
           OpenTropeHookRegistry.runTransformScopedPrompt({
             sessionID: String(event.sessionID),
@@ -79,7 +86,7 @@ export const Plugin = define({
             mode: modeSpec?.id,
             providerID: String(event.model.providerID),
             modelID: String(event.model.id),
-            activeSkills: [],
+            activeSkills,
             presetBinding,
             system: event.system.map((part) => part.text),
             messages: event.messages,
@@ -93,6 +100,7 @@ export const Plugin = define({
             mode: modeSpec?.id,
             providerID: String(event.model.providerID),
             modelID: String(event.model.id),
+            activeSkills,
             presetBinding: transformed?.activePresetBinding ?? presetBinding,
             hasHostTools: Object.keys(event.tools).length > 0,
           }),
@@ -123,3 +131,35 @@ export const Plugin = define({
     )
   }),
 })
+
+function detectActiveStorySkills(
+  system: readonly string[],
+  messages: readonly { readonly role: string }[],
+): string[] {
+  const detected = new Set<string>()
+  const tagRegex = /<skill_content\s+name="([a-z0-9-]+)"/gi
+  const scanText = (text: string) => {
+    let match: RegExpExecArray | null
+    while ((match = tagRegex.exec(text)) !== null) {
+      if (match[1]) detected.add(match[1].toLowerCase())
+    }
+  }
+  for (const part of system) scanText(part)
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]
+    let text = ""
+    try {
+      text = Message.text(msg as Parameters<typeof Message.text>[0])
+    } catch {
+      continue
+    }
+    scanText(text)
+    if (msg.role === "user") {
+      const routed = routeSkillIntent(text)
+      if (routed) detected.add(routed)
+      break
+    }
+  }
+  return Array.from(detected)
+}

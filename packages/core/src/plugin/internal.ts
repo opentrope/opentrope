@@ -118,6 +118,7 @@ import { ForkNoticePlugin } from "./fork-notice.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
 import { PlanPlugin } from "./plan.js"
 import { OpenTropeModesPlugin } from "../opentrope/modes-plugin.js"
+import { OpenTropeStoryPlugin } from "../opentrope/story-plugin.js"
 import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
@@ -223,6 +224,7 @@ const pre = [
   HomeMemoryPlugin.Plugin,
   PlanPlugin.Plugin,
   OpenTropeModesPlugin.Plugin,
+  OpenTropeStoryPlugin.Plugin,
   CommandPlugin.Plugin,
   GoalPlugin.Plugin,
   SkillPlugin.Plugin,

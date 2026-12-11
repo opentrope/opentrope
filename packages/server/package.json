@@ -35,6 +35,9 @@
     "@opencode/schema": "workspace:*",
     "@opencode/simulation": "workspace:*",
     "@opencode/util": "workspace:*",
+    "@opentrope/story-core": "workspace:*",
+    "@opentrope/story-state": "workspace:*",
+    "@opentrope/tavern-compat": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

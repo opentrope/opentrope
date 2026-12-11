@@ -30,6 +30,7 @@ export const AGENT_SLOT_DEFAULTS: Readonly<Record<string, ModelSlotName>> = {
   plan: "planner",
   "story-architect": "planner",
   "character-designer": "planner",
+  "story-researcher": "planner",
   // Low-cost background extraction, auditing, summaries & utility agents -> logistics slot
   "chapter-extractor": "logistics",
   "consistency-checker": "logistics",

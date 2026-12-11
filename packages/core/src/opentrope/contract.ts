@@ -1,0 +1,922 @@
+export * as OpenTropeContract from "./contract.js"
+
+import type { PrimaryMode } from "./slots.js"
+
+// ---------------------------------------------------------------------------
+// Endpoint Constants
+// ---------------------------------------------------------------------------
+
+export const OPENTROPE_API_PREFIX = "/api/experimental/opentrope" as const
+
+export const OPENTROPE_ENDPOINTS = {
+  init: `${OPENTROPE_API_PREFIX}/init`,
+  importCard: `${OPENTROPE_API_PREFIX}/import-card`,
+  importPreset: `${OPENTROPE_API_PREFIX}/import-preset`,
+  importChat: `${OPENTROPE_API_PREFIX}/import-chat`,
+  exportCard: `${OPENTROPE_API_PREFIX}/export-card`,
+  state: `${OPENTROPE_API_PREFIX}/state`,
+  mode: `${OPENTROPE_API_PREFIX}/mode`,
+  outline: `${OPENTROPE_API_PREFIX}/outline`,
+  branches: `${OPENTROPE_API_PREFIX}/branches`,
+  branchFork: `${OPENTROPE_API_PREFIX}/branches/fork`,
+  branchSwitch: `${OPENTROPE_API_PREFIX}/branches/switch`,
+  branchSwipe: `${OPENTROPE_API_PREFIX}/branches/swipe`,
+  branchRollback: `${OPENTROPE_API_PREFIX}/branches/rollback`,
+  branchDistill: `${OPENTROPE_API_PREFIX}/branches/distill`,
+  branchPolish: `${OPENTROPE_API_PREFIX}/branches/polish`,
+  branchMerge: `${OPENTROPE_API_PREFIX}/branches/merge`,
+  switches: `${OPENTROPE_API_PREFIX}/switches`,
+  switchesOverlay: `${OPENTROPE_API_PREFIX}/switches/overlay`,
+  events: `${OPENTROPE_API_PREFIX}/events`,
+} as const
+
+// ---------------------------------------------------------------------------
+// Shared Structural DTOs (aligned with @opentrope/tui-story & story-state)
+// ---------------------------------------------------------------------------
+
+export type OpenTropeBookFormat = "long" | "short"
+export type OverlayProfileMode = "tavern" | "write"
+
+export interface JsonPatchOperationDto {
+  readonly op: "add" | "remove" | "replace" | "move" | "copy" | "test"
+  readonly path: string
+  readonly value?: unknown
+  readonly from?: string
+}
+
+export interface GreetingOptionDto {
+  readonly index: number
+  readonly label: string
+  readonly rawText: string
+  readonly isPrimary: boolean
+}
+
+export interface WorldbookSwitchOptionDto {
+  readonly uid: string | number
+  readonly label: string
+  readonly comment?: string
+  readonly keys?: readonly string[]
+  readonly enabled: boolean
+  readonly description?: string
+}
+
+export interface WorldbookSwitchGroupDto {
+  readonly id: string
+  readonly name: string
+  readonly kind: "exclusive" | "multi"
+  readonly category: "route" | "style" | "rule" | "event" | "system"
+  readonly options: readonly WorldbookSwitchOptionDto[]
+}
+
+export interface PresetPromptBlockDto {
+  readonly identifier: string
+  readonly name: string
+  readonly role?: "system" | "user" | "assistant"
+  readonly content: string
+  readonly enabled: boolean
+  readonly marker?: boolean
+  readonly injectionPosition?: number
+  readonly injectionDepth?: number
+  readonly category?: string
+  readonly systemPrompt?: boolean
+}
+
+export interface PresetRegexScriptDto {
+  readonly id: string
+  readonly scriptName: string
+  readonly findRegex: string
+  readonly replaceString: string
+  readonly disabled: boolean
+  readonly placement?: readonly number[]
+  readonly markdownOnly?: boolean
+  readonly promptOnly?: boolean
+}
+
+export interface PresetDefinitionDto {
+  readonly id: string
+  readonly name: string
+  readonly prompts: readonly PresetPromptBlockDto[]
+  readonly regexScripts: readonly PresetRegexScriptDto[]
+}
+
+export interface ModeSwitchOverlayDto {
+  readonly mode: OverlayProfileMode
+  readonly promptOverrides: Readonly<Record<string, boolean>>
+  readonly regexOverrides: Readonly<Record<string, boolean>>
+  readonly updatedAt?: number
+}
+
+export interface PresetOverlayBundleDto {
+  readonly presetId: string
+  readonly presetName: string
+  readonly tavern: ModeSwitchOverlayDto
+  readonly write: ModeSwitchOverlayDto
+}
+
+export type StoryTreeCategoryDto =
+  | "settings_root"
+  | "settings_character"
+  | "settings_faction"
+  | "settings_world"
+  | "settings_style"
+  | "settings_preset"
+  | "settings_misc"
+  | "outline_root"
+  | "outline_master"
+  | "outline_volume"
+  | "outline_chapter"
+  | "chapters_root"
+  | "chapter"
+
+export type StoryAssetBadgeDto = "card" | "lorebook" | "preset" | "markdown" | "json" | "dir"
+
+export interface StoryTreeEntryDto {
+  readonly id: string
+  readonly name: string
+  readonly title: string
+  readonly relativePath: string
+  readonly absolutePath: string
+  readonly kind: "directory" | "file"
+  readonly category: StoryTreeCategoryDto
+  readonly badge: StoryAssetBadgeDto
+  readonly depth: number
+  readonly charCount?: number
+  readonly rawCharCount?: number
+  readonly orderKey?: number
+  readonly locked?: boolean
+  readonly children?: readonly StoryTreeEntryDto[]
+}
+
+export interface StoryWorkspaceSummaryDto {
+  readonly rootDir: string
+  readonly isStoryProject: boolean
+  readonly settingsCount: number
+  readonly characterCount: number
+  readonly factionCount: number
+  readonly worldCount: number
+  readonly styleCount: number
+  readonly outlineCount: number
+  readonly volumeCount: number
+  readonly chapterOutlineCount: number
+  readonly chapterCount: number
+  readonly totalChapterChars: number
+}
+
+export interface FloorMessageDto {
+  readonly nodeId: string
+  readonly floorIndex: number
+  readonly role: "user" | "assistant" | "system" | "narrator"
+  readonly speaker: string
+  readonly swipes: readonly string[]
+  readonly activeSwipeIndex: number
+  readonly timestamp?: number
+  readonly variablePatchCount?: number
+  readonly summaryNote?: string
+}
+
+export interface StoryBranchDto {
+  readonly id: string
+  readonly name: string
+  readonly isMain: boolean
+  readonly headSnapshotId?: string
+  readonly parentSnapshotId?: string
+  readonly forkedFromChapter?: number
+  readonly forkedFromLabel?: string
+  readonly floorCount: number
+  readonly variableDiffCount: number
+  readonly mode: "write" | "tavern"
+  readonly status: "active" | "merged" | "archived"
+  readonly updatedAt?: number
+}
+
+export interface ChapterSnapshotDto {
+  readonly snapshotId: string
+  readonly chapterNumber: number
+  readonly title: string
+  readonly branchId: string
+  readonly charCount?: number
+  readonly timestamp?: number
+  readonly variableCount?: number
+}
+
+export interface StorySummaryItemDto {
+  readonly id: string
+  readonly branchId: string
+  readonly level: "floor_micro" | "chapter" | "volume"
+  readonly volumeNumber: number | null
+  readonly chapterNumber: number | null
+  readonly fromFloor: number | null
+  readonly toFloor: number | null
+  readonly title: string
+  readonly content: string
+  readonly keyFacts: readonly string[]
+  readonly createdAt: string
+}
+
+// ---------------------------------------------------------------------------
+// 1. POST /api/experimental/opentrope/init
+// ---------------------------------------------------------------------------
+
+export interface InitWorkspaceRequest {
+  readonly dir?: string
+  readonly title: string
+  readonly genre?: string
+  readonly platform?: string
+  readonly mode?: OpenTropeBookFormat
+  readonly primaryMode?: PrimaryMode
+  readonly protagonistName?: string
+  readonly force?: boolean
+}
+
+export interface InitWorkspaceResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly title: string
+  readonly format: OpenTropeBookFormat
+  readonly genre: string
+  readonly platform: string
+  readonly createdFiles: readonly string[]
+  readonly configPath: string
+  readonly stateDbPath?: string
+  readonly variablesPath?: string
+}
+
+// ---------------------------------------------------------------------------
+// 2. POST /api/experimental/opentrope/import-card
+// ---------------------------------------------------------------------------
+
+export interface ImportCardFileInput {
+  /** Local filesystem path (`.png` or `.json`). */
+  readonly path?: string
+  /** Optional filename hint when supplying inline bytes/JSON. */
+  readonly fileName?: string
+  /** Optional base64-encoded PNG or JSON payload for remote HTTP uploads. */
+  readonly contentBase64?: string
+  /** Optional already-parsed CCv2/CCv3 JSON object. */
+  readonly cardJson?: Record<string, unknown>
+}
+
+export interface ImportCardRequest {
+  readonly dir?: string
+  readonly files: readonly (string | ImportCardFileInput)[]
+  readonly protagonistName?: string
+  /** Selected alternate greeting index (0 = `first_mes`, 1..N = `alternate_greetings`). */
+  readonly routeIndex?: number
+  /** Generate `大纲/细纲_第001章.md` seed from selected greeting when true. */
+  readonly seedChapterOutline?: boolean
+  /** Deduplicate shared lorebook entries across multiple imported cards. Defaults to `files.length > 1`. */
+  readonly dedup?: boolean
+  /** Optional selected switch-group option UIDs keyed by group ID. */
+  readonly switchSelections?: Readonly<Record<string, readonly (string | number)[]>>
+  /** Apply card `[initvar]` into `StoryStateStore` when present (default true). */
+  readonly applyInitVar?: boolean
+}
+
+export interface ImportedCardSummary {
+  readonly name: string
+  readonly sourceFile: string
+  readonly cardKind: "single_character" | "world_ensemble_host"
+  readonly lorebookEntryCount: number
+  readonly regexScriptCount: number
+  readonly hasInitVar: boolean
+  readonly greetings: readonly GreetingOptionDto[]
+  readonly switchGroups: readonly WorldbookSwitchGroupDto[]
+  readonly securityWarnings: readonly string[]
+}
+
+export interface ImportCardResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly cards: readonly ImportedCardSummary[]
+  readonly writtenFiles: readonly string[]
+  readonly deduplicated: boolean
+  readonly dedupStats?: {
+    readonly totalInputEntries: number
+    readonly commonEntriesCount: number
+    readonly localEntriesCount: number
+    readonly duplicatesRemoved: number
+  }
+  readonly selectedRouteIndex: number
+  readonly outlineSeedPath?: string
+  readonly initVarApplied: boolean
+}
+
+// ---------------------------------------------------------------------------
+// 3. POST /api/experimental/opentrope/import-preset
+// ---------------------------------------------------------------------------
+
+export interface ImportPresetRequest {
+  readonly dir?: string
+  /** Local filesystem path to a SillyTavern preset JSON file. */
+  readonly file?: string
+  readonly fileName?: string
+  /** Inline preset JSON object or raw JSON string. */
+  readonly presetJson?: Record<string, unknown> | string
+  /** Provider ID or glob for binding (e.g. `newapi`, `newapi-gemini`, `*`). */
+  readonly providerId?: string
+  /** Model glob for binding (e.g. `*glm*`, `*gemini*`, `*`). */
+  readonly modelGlob?: string
+  readonly priority?: number
+  readonly enabled?: boolean
+  /** Persist binding into `opentrope.json` (default true when providerId or modelGlob is supplied). */
+  readonly bindInConfig?: boolean
+}
+
+export interface ImportPresetResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly presetId: string
+  readonly presetName: string
+  readonly savedPath: string
+  readonly promptCount: number
+  readonly regexScriptCount: number
+  readonly sampling: {
+    readonly temperature?: number
+    readonly top_p?: number
+    readonly top_k?: number
+    readonly max_tokens?: number
+    readonly squash_system_messages?: boolean
+  }
+  readonly binding?: {
+    readonly provider_id: string
+    readonly model_glob: string
+    readonly preset: string
+    readonly priority?: number
+    readonly enabled: boolean
+  }
+  readonly configPath?: string
+}
+
+// ---------------------------------------------------------------------------
+// 4. POST /api/experimental/opentrope/import-chat
+// ---------------------------------------------------------------------------
+
+export interface ImportChatRequest {
+  readonly dir?: string
+  readonly bookTitle?: string
+  /** Local path to `.jsonl` or `.txt` SillyTavern chat export. */
+  readonly file?: string
+  /** Inline chat log string when not reading from `file`. */
+  readonly chatContent?: string
+  readonly sourceFormat?: "jsonl" | "txt"
+  readonly proseMode?: "literary_recast" | "clean_split"
+  readonly pov?: "first" | "third"
+  readonly protagonistName?: string
+  readonly targetCharsPerChapter?: number
+  /** Optional accompanying `.png`/`.json` character card path. */
+  readonly cardFile?: string
+  /** Optional accompanying `.json` lorebook path. */
+  readonly lorebookFile?: string
+}
+
+export interface ImportChatResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly bookTitle: string
+  readonly sourceFormat: "jsonl" | "txt"
+  readonly proseMode: "literary_recast" | "clean_split"
+  readonly cardWasReverseGenerated: boolean
+  readonly characterName: string
+  readonly protagonistName: string
+  readonly restoredFloorCount: number
+  readonly chapters: readonly {
+    readonly chapterNumber: number
+    readonly chapterTitle: string
+    readonly filePath: string
+    readonly outlinePath?: string
+    readonly sourceFloorRange: readonly [number, number]
+    readonly charCount: number
+  }[]
+  readonly volumeOutlinePath?: string
+}
+
+// ---------------------------------------------------------------------------
+// 5. POST /api/experimental/opentrope/export-card
+// ---------------------------------------------------------------------------
+
+export interface ExportCardRequest {
+  readonly dir?: string
+  /** Character name, `.card.json` basename, or file path (defaults to primary card in `设定/角色/`). */
+  readonly character?: string
+  /** Destination output file path. If omitted, writes under `<dir>/export/` unless `includePayload` is requested. */
+  readonly outPath?: string
+  readonly format?: "json" | "png"
+  /** Embed workspace lorebooks from `设定/世界观/*.lorebook.json` (default true). */
+  readonly includeLorebook?: boolean
+  /** Optional PNG cover image path when `format === "png"`. */
+  readonly coverPngPath?: string
+  /** Include JSON object / base64 PNG in the HTTP response body. */
+  readonly includePayload?: boolean
+}
+
+export interface ExportCardResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly characterName: string
+  readonly format: "json" | "png"
+  readonly outPath?: string
+  readonly byteLength: number
+  readonly includedLorebookEntries: number
+  readonly cardJson?: Record<string, unknown>
+  readonly pngBase64?: string
+}
+
+// ---------------------------------------------------------------------------
+// 6. GET /api/experimental/opentrope/state & POST /mode
+// ---------------------------------------------------------------------------
+
+export interface StoryStateSnapshotResponse {
+  readonly dir: string
+  readonly initialized: boolean
+  readonly mode: PrimaryMode
+  readonly activeBranchId: string
+  readonly activeBranchName: string
+  readonly headSnapshotId: string | null
+  readonly activePreset?: {
+    readonly presetId: string
+    readonly presetName: string
+    readonly providerId?: string
+    readonly modelGlob?: string
+  }
+  readonly variables: Record<string, unknown>
+  readonly previousVariables?: Record<string, unknown>
+  readonly patchFromParent: readonly JsonPatchOperationDto[]
+  readonly summaries: readonly StorySummaryItemDto[]
+  readonly recalledSummaryText: string
+  readonly updatedAt: string
+}
+
+export interface SetStoryModeRequest {
+  readonly dir?: string
+  readonly mode: PrimaryMode
+}
+
+export interface SetStoryModeResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly previousMode: PrimaryMode
+  readonly mode: PrimaryMode
+  readonly updatedAt: string
+}
+
+// ---------------------------------------------------------------------------
+// 7. GET /api/experimental/opentrope/outline
+// ---------------------------------------------------------------------------
+
+export interface StoryOutlineResponse {
+  readonly dir: string
+  readonly roots: readonly StoryTreeEntryDto[]
+  readonly summary: StoryWorkspaceSummaryDto
+  readonly updatedAt: string
+}
+
+// ---------------------------------------------------------------------------
+// 8. GET /api/experimental/opentrope/branches & POST /branches/*
+// ---------------------------------------------------------------------------
+
+export interface BranchesStateResponse {
+  readonly dir: string
+  readonly activeBranchId: string
+  readonly branches: readonly StoryBranchDto[]
+  readonly floors: readonly FloorMessageDto[]
+  readonly chapterSnapshots: readonly ChapterSnapshotDto[]
+  readonly updatedAt: string
+}
+
+export interface ForkBranchRequest {
+  readonly dir?: string
+  readonly fromSnapshotId?: string
+  readonly fromBranchId?: string
+  readonly branchName: string
+  readonly mode?: "tavern" | "write"
+}
+
+export interface ForkBranchResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branch: StoryBranchDto
+  readonly activeBranchId: string
+}
+
+export interface SwitchBranchRequest {
+  readonly dir?: string
+  readonly branchId: string
+}
+
+export interface SwitchBranchResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly activeBranchId: string
+  readonly branch: StoryBranchDto
+  readonly floors: readonly FloorMessageDto[]
+}
+
+export interface SwipeFloorRequest {
+  readonly dir?: string
+  readonly branchId?: string
+  readonly nodeId: string
+  /** Absolute swipe index (0-based), OR relative `delta` (+1 / -1). */
+  readonly swipeIndex?: number
+  readonly delta?: number
+}
+
+export interface SwipeFloorResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branchId: string
+  readonly floor: FloorMessageDto
+  readonly variables: Record<string, unknown>
+}
+
+export interface RollbackBranchRequest {
+  readonly dir?: string
+  readonly branchId: string
+  readonly targetSnapshotId?: string
+  readonly targetFloorIndex?: number
+  readonly preserveHistory?: boolean
+}
+
+export interface RollbackBranchResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branchId: string
+  readonly headSnapshotId: string
+  readonly floors: readonly FloorMessageDto[]
+  readonly variables: Record<string, unknown>
+}
+
+export interface DistillFloorsRequest {
+  readonly dir?: string
+  readonly branchId: string
+  readonly fromFloor: number
+  readonly toFloor: number
+  readonly chapterNumber?: number
+  readonly chapterTitle?: string
+  readonly volumeNumber?: number
+  readonly targetChars?: number
+  readonly useLlm?: boolean
+}
+
+export interface DistillFloorsResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branchId: string
+  readonly floorCount: number
+  readonly chapterNumber: number
+  readonly outlinePath: string
+  readonly outlineMarkdown: string
+}
+
+export interface PolishFloorsRequest {
+  readonly dir?: string
+  readonly branchId: string
+  readonly fromFloor: number
+  readonly toFloor: number
+  readonly chapterNumber?: number
+  readonly chapterTitle?: string
+  readonly pov?: "first" | "third"
+  readonly protagonistName?: string
+  readonly providerId?: string
+  readonly modelId?: string
+  readonly useLlm?: boolean
+}
+
+export interface PolishFloorsResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branchId: string
+  readonly floorCount: number
+  readonly chapterNumber: number
+  readonly chapterPath: string
+  readonly chapterMarkdown: string
+  readonly snapshotId?: string
+}
+
+export type MergeBranchStrategyInput =
+  | "three_way"
+  | "prefer_branch"
+  | "prefer_main"
+  | "manual"
+  | "deep_merge"
+  | "overwrite"
+  | "patch_only"
+
+export interface MergeBranchRequest {
+  readonly dir?: string
+  readonly branchId: string
+  readonly strategy?: MergeBranchStrategyInput
+  readonly markBranchMerged?: boolean
+}
+
+export interface MergeBranchResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branchId: string
+  readonly targetBranch: "main"
+  readonly merged: boolean
+  readonly mergedPaths: readonly string[]
+  readonly conflicts: readonly {
+    readonly path: string
+    readonly mainValue: unknown
+    readonly branchValue: unknown
+    readonly resolution?: string
+  }[]
+  readonly newSnapshotId: string
+  readonly variables: Record<string, unknown>
+}
+
+// ---------------------------------------------------------------------------
+// 9. GET /api/experimental/opentrope/switches & POST /switches/overlay
+// ---------------------------------------------------------------------------
+
+export interface SwitchesStateResponse {
+  readonly dir: string
+  readonly activeOverlayMode: OverlayProfileMode
+  readonly preset?: PresetDefinitionDto
+  readonly overlay: PresetOverlayBundleDto | null
+  readonly worldbookGroups: readonly WorldbookSwitchGroupDto[]
+  readonly worldbookOverrides: Readonly<Record<string, boolean>>
+  readonly greetings: readonly GreetingOptionDto[]
+  readonly selectedGreetingIndex: number
+  readonly updatedAt: string
+}
+
+export interface UpdateSwitchOverlayRequest {
+  readonly dir?: string
+  readonly presetId?: string
+  readonly mode?: OverlayProfileMode
+  readonly promptOverrides?: Readonly<Record<string, boolean>>
+  readonly regexOverrides?: Readonly<Record<string, boolean>>
+  readonly worldbookOverrides?: Readonly<Record<string, boolean>>
+  readonly selectedGreetingIndex?: number
+  /** Replace override maps instead of merging when true (default false). */
+  readonly replace?: boolean
+}
+
+// ---------------------------------------------------------------------------
+// 10. GET /api/experimental/opentrope/events (SSE)
+// ---------------------------------------------------------------------------
+
+export type OpenTropeSseEventType =
+  | "opentrope.connected"
+  | "opentrope.state.updated"
+  | "opentrope.branch.updated"
+  | "opentrope.outline.updated"
+  | "opentrope.switches.updated"
+
+export interface OpenTropeSseEvent {
+  readonly type: OpenTropeSseEventType
+  readonly dir: string
+  readonly seq: number
+  readonly timestamp: string
+  readonly branchId?: string
+  readonly snapshotId?: string
+  readonly reason?: string
+  readonly payload?: Record<string, unknown>
+}
+
+export interface OpenTropeErrorBody {
+  readonly ok: false
+  readonly error: string
+  readonly code?: string
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight HTTP + SSE Client (zero server/SQLite dependencies)
+// ---------------------------------------------------------------------------
+
+export class OpenTropeApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly endpoint: string
+
+  constructor(endpoint: string, status: number, message: string, code?: string) {
+    super(message)
+    this.name = "OpenTropeApiError"
+    this.endpoint = endpoint
+    this.status = status
+    this.code = code
+  }
+}
+
+export interface OpenTropeClientOptions {
+  readonly baseUrl: string
+  readonly fetch?: typeof globalThis.fetch
+  readonly headers?: Readonly<Record<string, string>>
+  readonly auth?: {
+    readonly username?: string
+    readonly password: string
+  }
+  readonly defaultDir?: string
+}
+
+export interface OpenTropeEventSubscription {
+  readonly close: () => void
+  readonly closed: Promise<void>
+}
+
+export interface OpenTropeClient {
+  readonly baseUrl: string
+  readonly init: (req: InitWorkspaceRequest) => Promise<InitWorkspaceResponse>
+  readonly importCard: (req: ImportCardRequest) => Promise<ImportCardResponse>
+  readonly importPreset: (req: ImportPresetRequest) => Promise<ImportPresetResponse>
+  readonly importChat: (req: ImportChatRequest) => Promise<ImportChatResponse>
+  readonly exportCard: (req: ExportCardRequest) => Promise<ExportCardResponse>
+  readonly getState: (params?: { readonly dir?: string; readonly branch?: string }) => Promise<StoryStateSnapshotResponse>
+  readonly setMode: (req: SetStoryModeRequest) => Promise<SetStoryModeResponse>
+  readonly getOutline: (params?: { readonly dir?: string }) => Promise<StoryOutlineResponse>
+  readonly getBranches: (params?: { readonly dir?: string; readonly branch?: string }) => Promise<BranchesStateResponse>
+  readonly forkBranch: (req: ForkBranchRequest) => Promise<ForkBranchResponse>
+  readonly switchBranch: (req: SwitchBranchRequest) => Promise<SwitchBranchResponse>
+  readonly swipeFloor: (req: SwipeFloorRequest) => Promise<SwipeFloorResponse>
+  readonly rollbackBranch: (req: RollbackBranchRequest) => Promise<RollbackBranchResponse>
+  readonly distillFloors: (req: DistillFloorsRequest) => Promise<DistillFloorsResponse>
+  readonly polishFloors: (req: PolishFloorsRequest) => Promise<PolishFloorsResponse>
+  readonly mergeBranch: (req: MergeBranchRequest) => Promise<MergeBranchResponse>
+  readonly getSwitches: (params?: { readonly dir?: string }) => Promise<SwitchesStateResponse>
+  readonly updateSwitchOverlay: (req: UpdateSwitchOverlayRequest) => Promise<SwitchesStateResponse>
+  readonly subscribeEvents: (options: {
+    readonly dir?: string
+    readonly onEvent: (event: OpenTropeSseEvent) => void
+    readonly onError?: (error: Error) => void
+    readonly signal?: AbortSignal
+  }) => OpenTropeEventSubscription
+}
+
+function encodeBasicAuth(username: string, password: string): string {
+  const raw = `${username}:${password}`
+  if (typeof Buffer !== "undefined") {
+    return `Basic ${Buffer.from(raw, "utf8").toString("base64")}`
+  }
+  return `Basic ${btoa(raw)}`
+}
+
+export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTropeClient {
+  const baseUrl = options.baseUrl.replace(/\/+$/, "")
+  const fetchFn = options.fetch ?? globalThis.fetch
+
+  const buildHeaders = (extra?: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {
+      ...(options.headers ?? {}),
+      ...(extra ?? {}),
+    }
+    if (options.auth?.password && !out.authorization && !out.Authorization) {
+      out.Authorization = encodeBasicAuth(options.auth.username ?? "opencode", options.auth.password)
+    }
+    return out
+  }
+
+  const buildUrl = (endpoint: string, query?: Record<string, string | undefined>): string => {
+    const url = new URL(`${baseUrl}${endpoint}`)
+    if (query) {
+      for (const [k, v] of Object.entries(query)) {
+        if (v !== undefined && v !== "") url.searchParams.set(k, v)
+      }
+    }
+    return url.toString()
+  }
+
+  const requestJson = async <T>(
+    method: "GET" | "POST",
+    endpoint: string,
+    opts?: {
+      readonly query?: Record<string, string | undefined>
+      readonly body?: unknown
+    },
+  ): Promise<T> => {
+    const headers = buildHeaders(method === "POST" ? { "Content-Type": "application/json" } : undefined)
+    const response = await fetchFn(buildUrl(endpoint, opts?.query), {
+      method,
+      headers,
+      ...(method === "POST" ? { body: JSON.stringify(opts?.body ?? {}) } : {}),
+    })
+    const text = await response.text()
+    let parsed: unknown
+    try {
+      parsed = text ? JSON.parse(text) : undefined
+    } catch {
+      parsed = undefined
+    }
+    if (!response.ok) {
+      const errBody = parsed as Partial<OpenTropeErrorBody> | undefined
+      throw new OpenTropeApiError(
+        endpoint,
+        response.status,
+        errBody?.error ?? (text || `OpenTrope API error (${response.status})`),
+        errBody?.code,
+      )
+    }
+    return parsed as T
+  }
+
+  const withDir = <T extends { readonly dir?: string }>(req: T): T =>
+    req.dir !== undefined || options.defaultDir === undefined ? req : { ...req, dir: options.defaultDir }
+
+  return {
+    baseUrl,
+    init: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.init, { body: withDir(req) }),
+    importCard: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importCard, { body: withDir(req) }),
+    importPreset: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importPreset, { body: withDir(req) }),
+    importChat: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importChat, { body: withDir(req) }),
+    exportCard: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.exportCard, { body: withDir(req) }),
+    getState: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.state, {
+        query: { dir: params?.dir ?? options.defaultDir, branch: params?.branch },
+      }),
+    setMode: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.mode, { body: withDir(req) }),
+    getOutline: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.outline, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    getBranches: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.branches, {
+        query: { dir: params?.dir ?? options.defaultDir, branch: params?.branch },
+      }),
+    forkBranch: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchFork, { body: withDir(req) }),
+    switchBranch: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchSwitch, { body: withDir(req) }),
+    swipeFloor: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchSwipe, { body: withDir(req) }),
+    rollbackBranch: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchRollback, { body: withDir(req) }),
+    distillFloors: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchDistill, { body: withDir(req) }),
+    polishFloors: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchPolish, { body: withDir(req) }),
+    mergeBranch: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchMerge, { body: withDir(req) }),
+    getSwitches: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.switches, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    updateSwitchOverlay: (req) =>
+      requestJson("POST", OPENTROPE_ENDPOINTS.switchesOverlay, { body: withDir(req) }),
+    subscribeEvents: ({ dir, onEvent, onError, signal }) => {
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      if (signal) {
+        if (signal.aborted) controller.abort()
+        else signal.addEventListener("abort", abort, { once: true })
+      }
+
+      const closed = (async () => {
+        try {
+          const url = buildUrl(OPENTROPE_ENDPOINTS.events, { dir: dir ?? options.defaultDir })
+          const res = await fetchFn(url, {
+            method: "GET",
+            headers: buildHeaders({ Accept: "text/event-stream" }),
+            signal: controller.signal,
+          })
+          if (!res.ok || !res.body) {
+            throw new OpenTropeApiError(
+              OPENTROPE_ENDPOINTS.events,
+              res.status,
+              `Failed to open OpenTrope SSE stream (${res.status})`,
+            )
+          }
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ""
+          while (true) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            buffer += decoder.decode(chunk.value, { stream: true })
+            const frames = buffer.split(/\r?\n\r?\n/)
+            buffer = frames.pop() ?? ""
+            for (const frame of frames) {
+              const evt = parseSseEventFrame(frame)
+              if (evt) onEvent(evt)
+            }
+          }
+          if (buffer.trim()) {
+            const evt = parseSseEventFrame(buffer)
+            if (evt) onEvent(evt)
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            onError?.(error instanceof Error ? error : new Error(String(error)))
+          }
+        } finally {
+          signal?.removeEventListener("abort", abort)
+        }
+      })()
+
+      return {
+        close: () => controller.abort(),
+        closed,
+      }
+    },
+  }
+}
+
+export function parseSseEventFrame(frame: string): OpenTropeSseEvent | undefined {
+  const dataLines: string[] = []
+  for (const line of frame.split(/\r?\n/)) {
+    if (!line || line.startsWith(":")) continue
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trimStart())
+    }
+  }
+  if (dataLines.length === 0) return undefined
+  try {
+    const parsed = JSON.parse(dataLines.join("\n")) as OpenTropeSseEvent
+    if (parsed && typeof parsed.type === "string") return parsed
+  } catch {
+    return undefined
+  }
+  return undefined
+}
