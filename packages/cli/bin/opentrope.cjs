@@ -73,6 +73,19 @@ function findInstalledBinary(pkgBases, binaryName) {
   return undefined
 }
 
+function resolveSolidBunPreload(cliRoot) {
+  try {
+    const resolved = require.resolve("@opentui/solid/preload", { paths: [cliRoot] })
+    // Node resolves the "node" export condition (preload.node.js), whereas Bun needs sibling preload.js
+    const bunPreload = path.join(path.dirname(resolved), "preload.js")
+    if (fs.existsSync(bunPreload)) return bunPreload
+    return resolved
+  } catch {}
+  const legacyTs = path.join(cliRoot, "node_modules", "@opentui", "solid", "scripts", "preload.ts")
+  if (fs.existsSync(legacyTs)) return legacyTs
+  return undefined
+}
+
 if (envBin && fs.existsSync(envBin)) {
   spawnAndForward(envBin, process.argv.slice(2))
 } else {
@@ -85,11 +98,11 @@ if (envBin && fs.existsSync(envBin)) {
     // Workspace / source execution fallback via Bun (preserves caller cwd via Solid preload when available)
     const cliRoot = path.resolve(scriptDir, "..")
     const srcEntry = path.join(cliRoot, "src", "index.ts")
-    const preloadTs = path.join(cliRoot, "node_modules", "@opentui", "solid", "scripts", "preload.ts")
+    const preloadPath = resolveSolidBunPreload(cliRoot)
     if (fs.existsSync(srcEntry)) {
       const bunBin = process.env.BUN_BIN || "bun"
-      const bunArgs = fs.existsSync(preloadTs)
-        ? ["--preload", preloadTs, srcEntry, ...process.argv.slice(2)]
+      const bunArgs = preloadPath
+        ? ["--preload", preloadPath, srcEntry, ...process.argv.slice(2)]
         : ["run", "--cwd", cliRoot, "src/index.ts", ...process.argv.slice(2)]
       spawnAndForward(bunBin, bunArgs)
     } else {
