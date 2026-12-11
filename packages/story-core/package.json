@@ -29,6 +29,7 @@
     "./modes": "./src/modes/index.ts",
     "./pipeline": "./src/pipeline/index.ts",
     "./registry": "./src/registry/index.ts",
+    "./tools": "./src/tools/index.ts",
     "./workflows": "./src/workflows/index.ts",
     "./*": "./src/*.ts"
   },
