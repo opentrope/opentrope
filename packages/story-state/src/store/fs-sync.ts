@@ -19,9 +19,11 @@ import type {
 import { isPlainObject } from "../variables/clone.ts"
 
 /**
- * Atomically writes UTF-8 text to disk using a unique sibling temp file, fsync, and rename.
+ * Atomically writes UTF-8 text to disk using a unique sibling temp file and rename.
+ * Set `fsync: false` for regenerable derived views whose durable source of truth is SQLite,
+ * avoiding repeated synchronous disk barriers on virtualized Linux filesystems.
  */
-export function atomicWriteFile(filePath: string, content: string): void {
+export function atomicWriteFile(filePath: string, content: string, options?: { fsync?: boolean }): void {
   const dir = dirname(filePath)
   mkdirSync(dir, { recursive: true })
   const suffix = `${process.pid}.${randomBytes(6).toString("hex")}`
@@ -31,7 +33,9 @@ export function atomicWriteFile(filePath: string, content: string): void {
   try {
     fd = openSync(tempPath, "w", 0o644)
     writeSync(fd, content, 0, "utf8")
-    fsyncSync(fd)
+    if (options?.fsync ?? true) {
+      fsyncSync(fd)
+    }
     closeSync(fd)
     fd = null
     renameSync(tempPath, filePath)
@@ -84,9 +88,7 @@ export function renderSummariesMarkdown(
     lines.push("")
     for (const vol of volumes) {
       const range =
-        vol.fromChapter !== null && vol.toChapter !== null
-          ? `（第 ${vol.fromChapter}–${vol.toChapter} 章）`
-          : ""
+        vol.fromChapter !== null && vol.toChapter !== null ? `（第 ${vol.fromChapter}–${vol.toChapter} 章）` : ""
       lines.push(`### 第 ${vol.volumeNumber ?? "?"} 卷：${vol.title}${range}`)
       lines.push("")
       lines.push(vol.content.trim())
@@ -123,9 +125,7 @@ export function renderSummariesMarkdown(
     lines.push("")
     for (const micro of micros) {
       const range =
-        micro.fromFloor !== null && micro.toFloor !== null
-          ? `[楼层 #${micro.fromFloor}–#${micro.toFloor}] `
-          : ""
+        micro.fromFloor !== null && micro.toFloor !== null ? `[楼层 #${micro.fromFloor}–#${micro.toFloor}] ` : ""
       lines.push(`### ${range}${micro.title}`)
       lines.push("")
       lines.push(micro.content.trim())
@@ -168,9 +168,7 @@ export function renderContextMarkdown(
   ]
 
   // 1. Narrative Position
-  const pos = isPlainObject(variables.position)
-    ? (variables.position as unknown as Partial<NarrativePosition>)
-    : null
+  const pos = isPlainObject(variables.position) ? (variables.position as unknown as Partial<NarrativePosition>) : null
   if (pos) {
     lines.push("## 一、当前叙事坐标")
     lines.push("")
@@ -246,9 +244,7 @@ export function renderContextMarkdown(
   }
 
   // 5. Long-term Constraints & Next Chapter Commitments
-  const constraints = Array.isArray(variables.long_term_constraints)
-    ? variables.long_term_constraints.map(String)
-    : []
+  const constraints = Array.isArray(variables.long_term_constraints) ? variables.long_term_constraints.map(String) : []
   const commitments = Array.isArray(variables.next_chapter_commitments)
     ? variables.next_chapter_commitments.map(String)
     : []
@@ -329,14 +325,20 @@ export function syncDerivedFiles(payload: DerivedSyncPayload): DerivedFilePaths 
   const summariesMdPath = join(trackingDir, "summaries.md")
   const contextMdPath = join(trackingDir, "上下文.md")
 
-  atomicWriteFile(variablesJsonPath, `${JSON.stringify(mainVariables, null, 2)}\n`)
+  // Derived views are regenerated from SQLite (`state.db` WAL is the durable source of truth);
+  // temp-file + rename keeps readers atomic without blocking on repeated fsync barriers.
+  const derivedWriteOptions = { fsync: false }
+
+  atomicWriteFile(variablesJsonPath, `${JSON.stringify(mainVariables, null, 2)}\n`, derivedWriteOptions)
   atomicWriteFile(
     summariesMdPath,
     renderSummariesMarkdown(mainSummaries, { branchName: mainBranch.name, updatedAt: now }),
+    derivedWriteOptions,
   )
   atomicWriteFile(
     contextMdPath,
     renderContextMarkdown(mainVariables, mainSummaries, mainBranch, { updatedAt: now }),
+    derivedWriteOptions,
   )
 
   const branchFiles: string[] = []
@@ -357,6 +359,7 @@ export function syncDerivedFiles(payload: DerivedSyncPayload): DerivedFilePaths 
           null,
           2,
         )}\n`,
+        derivedWriteOptions,
       )
       branchFiles.push(branchFile)
     }
