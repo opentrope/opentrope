@@ -248,7 +248,9 @@ function resolveDependencyMap(
     } else if (spec === "catalog:") {
       const catalogVersion = catalog[depName]
       if (!catalogVersion) {
-        throw new Error(`${ownerPkgName} references catalog dependency "${depName}", not found in root workspaces.catalog`)
+        throw new Error(
+          `${ownerPkgName} references catalog dependency "${depName}", not found in root workspaces.catalog`,
+        )
       }
       resolved[depName] = catalogVersion
     } else if (spec.startsWith("file:") || spec.startsWith("link:")) {
@@ -413,11 +415,7 @@ async function findPrebuiltBinary(binariesDir: string, target: PlatformTarget): 
   return null
 }
 
-async function compileCurrentHostBinary(
-  target: PlatformTarget,
-  version: string,
-  stagingDir: string,
-): Promise<string> {
+async function compileCurrentHostBinary(target: PlatformTarget, version: string, stagingDir: string): Promise<string> {
   const tmpOutDir = path.join(stagingDir, ".compile-tmp")
   await rm(tmpOutDir, { recursive: true, force: true })
   await mkdir(tmpOutDir, { recursive: true })
@@ -639,34 +637,81 @@ export async function validateStagedPackage(
   return { checkedExports, checkedBins }
 }
 
-function parseNpmPackJson(stdout: string, pkgName: string): NpmPackDryRunResult {
+interface RawNpmPackEntry {
+  name: string
+  version: string
+  filename: string
+  size: number
+  unpackedSize: number
+  entryCount: number
+  files: Array<{ path: string }>
+}
+
+function isRawNpmPackEntry(value: unknown): value is RawNpmPackEntry {
+  if (!value || typeof value !== "object") return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.name === "string" &&
+    typeof record.version === "string" &&
+    typeof record.filename === "string" &&
+    Array.isArray(record.files)
+  )
+}
+
+function extractNpmPackJson(stdout: string, pkgName: string): unknown {
   const trimmed = stdout.trim()
-  const jsonStart = trimmed.indexOf("[")
-  const jsonEnd = trimmed.lastIndexOf("]")
-  if (jsonStart === -1 || jsonEnd === -1 || jsonEnd <= jsonStart) {
+  if (!trimmed) {
+    throw new Error(`${pkgName}: empty output from npm pack --dry-run --json`)
+  }
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    // Fallback if npm emitted notice lines before/after the JSON payload:
+    // JSON output from `npm pack --json` always starts at the beginning of a line with `{` or `[`.
+    let offset = 0
+    for (const line of trimmed.split("\n")) {
+      const firstChar = line.trimStart()[0]
+      if (firstChar === "{" || firstChar === "[") {
+        const endChar = firstChar === "{" ? "}" : "]"
+        const start = trimmed.indexOf(firstChar, offset)
+        const end = trimmed.lastIndexOf(endChar)
+        if (start !== -1 && end > start) {
+          try {
+            return JSON.parse(trimmed.slice(start, end + 1))
+          } catch {
+            // Try next candidate line
+          }
+        }
+      }
+      offset += line.length + 1
+    }
     throw new Error(`${pkgName}: unable to parse JSON output from npm pack --dry-run:\n${stdout}`)
   }
-  const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as Array<{
-    name: string
-    version: string
-    filename: string
-    size: number
-    unpackedSize: number
-    entryCount: number
-    files: Array<{ path: string }>
-  }>
-  const first = parsed[0]
-  if (!first) {
-    throw new Error(`${pkgName}: npm pack --dry-run returned an empty result array`)
+}
+
+export function parseNpmPackJson(stdout: string, pkgName: string): NpmPackDryRunResult {
+  const parsed = extractNpmPackJson(stdout, pkgName)
+  // npm <=11 returns RawNpmPackEntry[]; npm >=12 returns { [pkgName]: RawNpmPackEntry }
+  const entry = Array.isArray(parsed)
+    ? parsed[0]
+    : isRawNpmPackEntry(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object"
+        ? ((parsed as Record<string, unknown>)[pkgName] ?? Object.values(parsed as Record<string, unknown>)[0])
+        : undefined
+
+  if (!isRawNpmPackEntry(entry)) {
+    throw new Error(`${pkgName}: unexpected npm pack --json payload:\n${stdout}`)
   }
+
   return {
-    name: first.name,
-    version: first.version,
-    filename: first.filename,
-    size: first.size,
-    unpackedSize: first.unpackedSize,
-    entryCount: first.entryCount,
-    files: first.files.map((f) => f.path),
+    name: entry.name,
+    version: entry.version,
+    filename: entry.filename,
+    size: entry.size,
+    unpackedSize: entry.unpackedSize,
+    entryCount: entry.entryCount,
+    files: entry.files.map((f) => f.path),
   }
 }
 
@@ -784,7 +829,8 @@ export async function stageAllPackages(options: PackOptions = {}): Promise<PackM
     const stageDir = path.join(stagingDir, "@opentrope", pkgId)
     await mkdir(stageDir, { recursive: true })
 
-    const filesList = srcPkg.files && srcPkg.files.length > 0 ? [...srcPkg.files] : ["src", "LICENSE", "NOTICE", "README.md"]
+    const filesList =
+      srcPkg.files && srcPkg.files.length > 0 ? [...srcPkg.files] : ["src", "LICENSE", "NOTICE", "README.md"]
     for (const requiredFile of ["LICENSE", "NOTICE", "README.md"]) {
       if (!filesList.includes(requiredFile)) filesList.push(requiredFile)
     }
@@ -1007,17 +1053,7 @@ export async function stageAllPackages(options: PackOptions = {}): Promise<PackM
     bugs: {
       url: BUGS_URL,
     },
-    keywords: [
-      "opentrope",
-      "ai",
-      "writing",
-      "novel",
-      "roleplay",
-      "sillytavern",
-      "lorebook",
-      "cli",
-      "tui",
-    ],
+    keywords: ["opentrope", "ai", "writing", "novel", "roleplay", "sillytavern", "lorebook", "cli", "tui"],
     bin: {
       opentrope: "bin/opentrope.cjs",
       otr: "bin/otr.cjs",
@@ -1100,7 +1136,9 @@ function printSummary(manifest: PackManifest, options: PackOptions): void {
     const packInfo = pkg.dryRunPack
       ? ` -> ${pkg.dryRunPack.filename} (${pkg.dryRunPack.entryCount} files, ${formatBytes(pkg.dryRunPack.size)} tar / ${formatBytes(pkg.dryRunPack.unpackedSize)} unpacked)`
       : ""
-    console.log(`  [${String(pkg.publishOrder).padStart(2, "0")}] OK  ${pkg.name}@${pkg.version}${binStatus}${packInfo}`)
+    console.log(
+      `  [${String(pkg.publishOrder).padStart(2, "0")}] OK  ${pkg.name}@${pkg.version}${binStatus}${packInfo}`,
+    )
   }
 
   const compiledCount = manifest.packages.filter((p) => p.binaryKind === "compiled").length
@@ -1108,9 +1146,7 @@ function printSummary(manifest: PackManifest, options: PackOptions): void {
   console.log(
     `\nValidated ${manifest.packages.length} packages (0 workspace:* leaks, 0 catalog: leaks, 0 missing entrypoints, all ${manifest.license}).`,
   )
-  console.log(
-    `Platform binaries: ${compiledCount} compiled, ${stubCount} dry-run stub(s).`,
-  )
+  console.log(`Platform binaries: ${compiledCount} compiled, ${stubCount} dry-run stub(s).`)
 }
 
 function printUsage(): void {
