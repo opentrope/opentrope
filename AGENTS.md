@@ -4,9 +4,9 @@ This file is for humans and coding agents working in this repository. OpenTrope 
 
 ## Branches and upstream sync
 
-- The default branch is `main`. Base branches and worktrees on `origin/main`, target PRs at `main`, and diff against `origin/main` unless told otherwise.
-- `dev` is an untouched mirror of upstream OpenCode. Never commit to it, open PRs against it, or rewrite it. It is updated only with GitHub's "Sync fork" button.
-- To take upstream changes, sync `dev`, then merge `dev` into `main` on a short-lived branch and resolve conflicts there. Prefer merges over rebases for upstream syncs so history stays traceable.
+- The default (and only long-lived) branch is `main`. Base branches and worktrees on `origin/main`, target PRs at `main`, and diff against `origin/main` unless told otherwise.
+- Do not push an upstream `dev` mirror branch to `origin` (keeping upstream `.github/workflows/*` off the fork avoids accidental upstream workflow runs).
+- To take upstream OpenCode changes, fetch directly from upstream locally (`git fetch https://github.com/anomalyco/opencode.git dev`) and merge `FETCH_HEAD` into `main` on a short-lived branch, resolving conflicts there and keeping `.github/workflows/` limited to OpenTrope's workflows. Prefer merges over rebases for upstream syncs so history stays traceable.
 - Keep upstream code in its original paths and under its original `@opencode/*` package names, and keep OpenTrope changes to upstream files small. That is what keeps upstream merges cheap. Put new functionality in the OpenTrope packages instead.
 - Use a short branch name of at most three words, separated by hyphens. Do not use slashes or type prefixes such as `feat/` or `fix/`. Examples: `card-import-fix`, `slot-fallback`, `regenerate-sdk`.
 

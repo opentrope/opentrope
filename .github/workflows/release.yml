@@ -8,12 +8,13 @@ run-name: "release ${{ github.ref_name }}${{ (github.event_name == 'workflow_dis
 # npm-release. Do NOT rename this file or the environment, and never add NPM_TOKEN / NODE_AUTH_TOKEN: publishing
 # authenticates only through the short-lived OIDC token minted for the `publish` job.
 #
-#   plan    -> resolve version / dist-tag / dry-run, check tag == v<version> == every package manifest
-#              (dist-tag is derived from the version; a manual dispatch may override it via the dist_tag input,
-#              and a prerelease may go to `latest` only that way, dispatched on its v<version> tag ref)
-#   verify  -> typecheck + unit tests of the 4 @opentrope/* libraries, full-chain E2E suite
-#   build   -> cross-compile the Bun CLI for 5 targets (one Linux runner each), upload binaries
-#   publish -> stage 10 packages from the binaries, publish in topological order with provenance (OIDC only)
+#   plan          -> resolve version / dist-tag / dry-run, check tag == v<version> == every package manifest
+#                    (dist-tag is derived from the version; a manual dispatch may override it via the dist_tag input,
+#                    and a prerelease may go to `latest` only that way, dispatched on its v<version> tag ref)
+#   verify        -> typecheck + unit tests of the 4 @opentrope/* libraries, full-chain E2E suite
+#   build         -> cross-compile the Bun CLI for 5 targets (one Linux runner each), upload binaries
+#   stage-dry-run -> (dry_run=true only) stage & validate all 10 packages with real binaries, no npm-release env / OIDC
+#   publish       -> (dry_run=false only) stage 10 packages, publish in topological order with provenance (OIDC only)
 
 on:
   push:
@@ -217,8 +218,66 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  stage-dry-run:
+    needs: [plan, build]
+    if: needs.plan.outputs.dry_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+      GIT_TAG: ${{ needs.plan.outputs.git_tag }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      ALLOW_LATEST_PRERELEASE: ${{ needs.plan.outputs.allow_latest_prerelease }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-*
+          path: ${{ runner.temp }}/binaries
+      - name: Stage 10 npm packages (dry-run)
+        run: |
+          set -euo pipefail
+          ls -R "$RUNNER_TEMP/binaries"
+          bun run script/opentrope-pack.ts --dry-run --version "$VERSION" --binaries-dir "$RUNNER_TEMP/binaries"
+      - name: Validate release plan (dry-run, zero publish)
+        run: |
+          set -euo pipefail
+          args=(--alpha --oidc --require-binaries --version "$VERSION" --tag "$DIST_TAG")
+          if [[ -n "$GIT_TAG" ]]; then args+=(--expect-git-tag "$GIT_TAG"); fi
+          if [[ "$ALLOW_LATEST_PRERELEASE" == "true" ]]; then args+=(--allow-latest-prerelease); fi
+          echo "::notice::Dry run — nothing will be published"
+          bun run script/opentrope-release.ts "${args[@]}"
+      - name: Summary
+        if: always()
+        run: |
+          [[ -f dist/npm/pack-manifest.json ]] || exit 0
+          {
+            echo "| # | package | version | binary |"
+            echo "|---|---------|---------|--------|"
+            # shellcheck disable=SC2016 # JS template literals, not shell expansions
+            node -e '
+              const m = require("./dist/npm/pack-manifest.json");
+              for (const p of m.packages) console.log(`| ${p.publishOrder} | ${p.name} | ${p.version} | ${p.binaryKind} |`);
+            '
+            echo
+            echo "dist-tag: \`$DIST_TAG\` · dry_run: \`$DRY_RUN\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   publish:
     needs: [plan, build]
+    if: needs.plan.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Must match the npm Trusted Publisher config exactly (environment name is part of the OIDC identity).
@@ -262,14 +321,9 @@ jobs:
       - name: Publish (topological order, provenance, OIDC only)
         run: |
           set -euo pipefail
-          args=(--alpha --oidc --require-binaries --version "$VERSION" --tag "$DIST_TAG")
+          args=(--alpha --oidc --require-binaries --version "$VERSION" --tag "$DIST_TAG" --execute)
           if [[ -n "$GIT_TAG" ]]; then args+=(--expect-git-tag "$GIT_TAG"); fi
           if [[ "$ALLOW_LATEST_PRERELEASE" == "true" ]]; then args+=(--allow-latest-prerelease); fi
-          if [[ "$DRY_RUN" == "true" ]]; then
-            echo "::notice::Dry run — nothing will be published"
-          else
-            args+=(--execute)
-          fi
           bun run script/opentrope-release.ts "${args[@]}"
       - name: Summary
         if: always()

@@ -9,7 +9,7 @@ Run this checklist before `gh pr create` (or when updating an existing PR with `
 
 ## 1. Branch and Base
 
-- Base branches on `origin/main` and target `main` unless told otherwise. Never target `dev` — `dev` is an untouched mirror of upstream OpenCode.
+- Base branches on `origin/main` and target `main` unless told otherwise (`main` is the only long-lived branch on `origin`).
 - Branch name: at most three hyphen-separated words, with no slashes or type prefixes (`card-import-fix`, not `feat/card-import-fix`).
 
 ## 2. Size and Scope
