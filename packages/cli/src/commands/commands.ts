@@ -96,7 +96,7 @@ const Root = Spec.make(cliName, {
   },
   commands: [
     Spec.make("upgrade", {
-      description: "Upgrade OpenCode to the latest or a specific version",
+      description: "Upgrade OpenTrope to the latest or a specific version",
       aliases: ["update"],
       params: {
         target: Argument.String("target").pipe(
@@ -111,7 +111,7 @@ const Root = Spec.make(cliName, {
       },
     }),
     Spec.make("uninstall", {
-      description: "Uninstall OpenCode, keeping session data, configuration, and state",
+      description: "Uninstall OpenTrope, keeping session data, configuration, and state",
       params: {
         dryRun: Flag.Boolean("dry-run").pipe(
           Flag.withDescription("Show what would be removed without removing"),
@@ -421,7 +421,7 @@ const Root = Spec.make(cliName, {
       },
     }),
     Spec.make("run", {
-      description: "Run OpenCode with a message",
+      description: "Run OpenTrope with a message",
       globalFlags: ServerFlags,
       params: {
         message: Argument.String("message").pipe(

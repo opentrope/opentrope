@@ -10,8 +10,52 @@ import {
 } from "../src/util/alias-ot"
 import { loginChoices } from "../src/commands/handlers/auth/login"
 import type { IntegrationInfo } from "@opencode/client"
+import { renderHelp } from "./fixture/help"
 
 const cliRoot = path.resolve(import.meta.dir, "..")
+
+describe("OpenTrope --version / --help branding", () => {
+  test("--version prints `opentrope v<version>` without the npm launcher's OPENTROPE_CLI_NAME", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "opentrope-version-"))
+    try {
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        HOME: home,
+        XDG_CONFIG_HOME: path.join(home, ".config"),
+        XDG_DATA_HOME: path.join(home, ".local", "share"),
+        XDG_CACHE_HOME: path.join(home, ".cache"),
+        XDG_STATE_HOME: path.join(home, ".local", "state"),
+        OPENTROPE_CONFIG_DIR: path.join(home, ".config", "opentrope"),
+      }
+      delete env.OPENTROPE_CLI_NAME
+      const child = Bun.spawn([process.execPath, "run", "src/index.ts", "--version"], {
+        cwd: cliRoot,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stdout, exitCode] = await Promise.all([new Response(child.stdout).text(), child.exited])
+      expect(exitCode).toBe(0)
+      expect(stdout.trim()).toMatch(/^opentrope v\S+$/)
+      expect(stdout.toLowerCase()).not.toContain("opencode")
+    } finally {
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  })
+
+  test("--help header and subcommand list never mention OpenCode", async () => {
+    const result = await renderHelp(["--help"])
+    expect(result.stdout).toContain("OpenTrope")
+    expect(result.stdout).toMatch(/^  opentrope <subcommand>/m)
+    expect(result.stdout.toLowerCase()).not.toContain("opencode")
+  })
+
+  test("compiled binaries default their CLI name to opentrope", async () => {
+    const build = await Bun.file(path.join(cliRoot, "script/build.ts")).text()
+    expect(build).toContain(`OPENCODE_CLI_NAME: "'opentrope'"`)
+    expect(build).not.toContain(`OPENCODE_CLI_NAME: "'opencode'"`)
+  })
+})
 
 describe("OpenTrope CLI Entrypoints & Branding", () => {
   test("wires opentrope and otr binaries in package.json with executable scripts", async () => {
