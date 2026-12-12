@@ -1,74 +1,72 @@
+# OpenTrope contributor and agent guide
+
+This file is for humans and coding agents working in this repository. OpenTrope is an AGPL-3.0-only AI writing and interactive-roleplay agent built as a fork of OpenCode (MIT). Keep upstream attribution in `NOTICE` intact.
+
+## Branches and upstream sync
+
+- The default branch is `main`. Base branches and worktrees on `origin/main`, target PRs at `main`, and diff against `origin/main` unless told otherwise.
+- `dev` is an untouched mirror of upstream OpenCode. Never commit to it, open PRs against it, or rewrite it. It is updated only with GitHub's "Sync fork" button.
+- To take upstream changes, sync `dev`, then merge `dev` into `main` on a short-lived branch and resolve conflicts there. Prefer merges over rebases for upstream syncs so history stays traceable.
+- Keep upstream code in its original paths and under its original `@opencode/*` package names, and keep OpenTrope changes to upstream files small. That is what keeps upstream merges cheap. Put new functionality in the OpenTrope packages instead.
+- Use a short branch name of at most three words, separated by hyphens. Do not use slashes or type prefixes such as `feat/` or `fix/`. Examples: `card-import-fix`, `slot-fallback`, `regenerate-sdk`.
+
+## Toolchain
+
+- Bun `1.4.4`, pinned in the `packageManager` field of the root `package.json`. Install with `bun install` from the repository root.
+- Run the CLI from source with `bun run dev [directory]`.
+- The published npm package is `opentrope`, which installs the `opentrope` and `otr` commands. Native binaries ship as `@opentrope/cli-<platform>` optional dependencies.
+
+## Package layout
+
+OpenTrope packages (new code goes here):
+
+- `packages/tavern-compat` (`@opentrope/tavern-compat`): SillyTavern compatibility. CCv2/CCv3 PNG/JSON cards, World Info recursion, Chat Completion presets (PromptManager), regex scripts, macros and the offline QuickJS sandbox. Ported SillyTavern logic is AGPL-3.0; keep its attribution.
+- `packages/story-state` (`@opentrope/story-state`): MVU dynamic variable tree, copy-on-write snapshots and branches, dual-track settlement and layered summaries.
+- `packages/story-core` (`@opentrope/story-core`): `plan` / `write` / `tavern` mode orchestration, preset routing, Stream-to-Disk pipeline, oh-story skills and subagents, and analyze/import workflows.
+- `packages/tui-story` (`@opentrope/tui-story`): terminal panels for variables, outline/chapter trees, floor logs and preset/lorebook switches.
+
+Upstream OpenCode packages (`packages/core`, `cli`, `tui`, `server`, `schema`, `protocol`, `client`, `sdk`, `plugin`, `util`, `app`, `desktop` and siblings) keep their original paths and `@opencode/*` names. OpenTrope integration code in them is kept in clearly named files where possible (for example `packages/core/src/opentrope/`, `packages/cli/src/commands/handlers/opentrope/`, and `opentrope-*.test.ts`). `services/site` is upstream's website and is frozen and unused.
+
+Runtime isolation matters: OpenTrope reads only `opentrope.json(c)` / `.opentrope/` and uses the `opentrope` XDG directories (`OPENTROPE_*_DIR` overrides). Do not reintroduce reads of `opencode.json`, `~/.config/opencode`, or upstream vendor-locked auth and endpoints.
+
+## Architecture rules kept from upstream
+
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`. Do not edit generated client files directly.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
-- This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
-- The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
+- The four OpenTrope packages do not depend on any `@opencode/*` package (dependency direction: `tavern-compat` and `story-state` → `story-core` → `tui-story`). Upstream packages may depend on them, never the reverse. The bridge into the runtime lives in `packages/core/src/opentrope/` (plugins, LLM adapter, model slots, gateway, HTTP service).
 
-## Live TUI Testing
+## Commits and PRs
 
-- Run `bun run dev:live` from a development worktree to test its TUI against the currently elected `opencode` background server and live sessions.
-- Pass a directory after the script when needed, for example `bun run dev:live /path/to/project`.
-- The script discovers the server with `opencode service status`, injects its private local credential from `opencode service get password`, and uses the `dev` TUI storage channel so tabs and other client-local state match the installed client.
-- Prefer `dev:live` over plain `bun run dev` for this workflow. An implicit managed-service connection may replace the live server when the worktree client version differs; explicit `--server` warns and continues without replacing it.
+- Use conventional commit-style messages and PR titles: `type(scope): summary`.
+- Valid types are `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci` and `build`. Scopes are optional and must be a single `[a-zA-Z0-9-]+` package or area name (for example `story-core`, `tavern-compat`, `story-state`, `tui-story`, `core`, `cli`, `tui`, `server`, `release`). Do not use comma-separated or multi-package scopes; pick the primary package or omit the scope.
+- Examples: `fix(tavern-compat): honor negative insertion order`, `feat(story-core): add clean_split chat import`, `docs: update agent guide`.
+- This repository does not use Changesets. Do not add `.changeset` files.
+- PR descriptions follow the organization template from `opentrope/.github`. Keep each PR focused on one logical change. For UI changes, include before/after screenshots or a short recording when practical.
+- Never commit API keys, tokens, gateway URLs with embedded credentials, or personal data. Use `{env:NAME}` substitution in config and environment variables in tests. Live-provider smoke tests (`bun run smoke:live`) read credentials from the environment only and never run in CI.
+- Do not commit third-party character cards, presets or chat logs unless their license allows redistribution. Test fixtures should be synthetic.
 
-## Live Desktop Diagnostics
+## Licensing
 
-- When attaching Playwright to a running desktop app, use `chromium.connectOverCDP(endpoint, { noDefaults: true })`.
-- Without `noDefaults`, Playwright applies light-mode media emulation during attachment. An app following the system theme then flashes light until the connection closes. The option also preserves the existing focus and other media preferences.
-- Do not emulate a color scheme or reduced-motion preference on the user's live window unless explicitly requested; use an isolated test context for those scenarios.
+- The whole repository is `AGPL-3.0-only`. New packages must declare `"license": "AGPL-3.0-only"`.
+- Upstream MIT code (OpenCode, oh-story-claudecode) and AGPL code (SillyTavern) keep their notices in `NOTICE`. Update `NOTICE` when you vendor or port code from another project.
+- Projects without a license (for example LittleWhiteBox) must not be copied from. Features inspired by them are clean-room reimplementations.
 
-## TUI Stories
+## Style guide
 
-- When a user asks for a TUI story, add a fixture-driven story under `packages/tui/src/feature-plugins/system/storybook` and register it in `index.tsx`.
-- Render the real production component rather than a visual copy. Keep submissions and other side effects local to the story so it is safe to explore repeatedly.
-- Expose the meaningful state dimensions through story keybindings and list them in `StoryFooter`; include a reset command when combinations can leave the fixture in a confusing state.
-- Run a specific story with `OPENCODE_STORY=<story-id> bun run dev:live` from the development worktree, and exercise narrow and wide terminal sizes when layout is relevant.
+### General principles
 
-## TUI Theme Tokens
-
-- Choose theme tokens by semantic role, not by their current color. Do not use raw `theme.hue` values or borrow an unrelated semantic token to achieve a preferred appearance.
-- Use `text.feedback` and `background.feedback` only for outcome or status feedback such as errors, warnings, success messages, and informational messages. Use `formfield` states for form-control text, ordinals, and selection markers, and `action` states for actions.
-- If the theme does not expose a token for the required semantic role, extend the theme schema, defaults, resolution, and types with that role before using it in a component. Do not repurpose the nearest-looking existing token.
-- When changing the public theme token surface, verify the built-in light and dark defaults and the custom-theme fallback path in addition to the affected TUI component.
-
-## Branch Names
-
-Use a short branch name of at most three words, separated by hyphens. Do not use slashes or type prefixes such as `feat/` or `fix/`.
-
-Examples: `session-recovery`, `fix-scroll-state`, `regenerate-sdk`.
-
-## Commits and PR Titles
-
-Use conventional commit-style messages and PR titles: `type(scope): summary`.
-
-Valid types are `feat`, `fix`, `docs`, `chore`, `refactor`, and `test`. Scopes are optional and must be a single `[a-zA-Z0-9-]+` package or area name (for example `core`, `opencode`, `tui`, `app`, `desktop`, `sdk`, or `plugin`). Do not use comma-separated or multi-package scopes such as `feat(app,desktop):` — pick the primary package or omit the scope.
-
-Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributing guide`, `chore(sdk): regenerate types`.
-
-## Pull Requests
-
-- Before opening or updating a PR, load the `pull-request` skill in `.opencode/skills/pull-request`.
-- Always use `.github/pull_request_template.md` verbatim, keeping all five required `###` headings (`### Issue for this PR`, `### Type of change`, `### What does this PR do?`, `### How did you verify your code works?`, `### Checklist`), checking at least one `Type of change` box and both `Checklist` boxes. Keep the write-up brief.
-- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`; `feat`, `docs`, and `refactor` PRs are exempt.
-- Keep each PR focused on one logical change. Split large or multi-feature diffs before opening; review automation closes oversized multi-feature PRs.
-- For UI changes, include before/after screenshots or a short recording when practical.
-
-## Style Guide
-
-### General Principles
-
-- Keep things in one function unless composable or reusable
+- Keep things in one function unless composable or reusable.
 - Validate unknown values once at the boundary that owns them. Pass typed values inward instead of repeating `typeof value === "object"` and property-existence checks. Do not defensively revalidate values already guaranteed by a schema, constructor, or internal type.
 - Do not extract single-use helpers preemptively. Inline the logic at the call site unless the helper is reused, hides a genuinely complex boundary, or has a clear independent name that improves the caller.
-- Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost to the user and get their buy-in. Do not silently expand scope for theoretical robustness.
-- Avoid `try`/`catch` where possible
-- Avoid using the `any` type
-- Use Bun APIs when possible, like `Bun.file()`
-- Rely on type inference when possible; avoid explicit type annotations or interfaces unless necessary for exports or clarity
-- Prefer functional array methods (flatMap, filter, map) over for loops; use type guards on filter to maintain type inference downstream
+- Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost and get buy-in. Do not silently expand scope for theoretical robustness.
+- Avoid `try`/`catch` where possible.
+- Avoid using the `any` type.
+- Use Bun APIs when possible, like `Bun.file()`.
+- Rely on type inference when possible; avoid explicit type annotations or interfaces unless necessary for exports or clarity.
+- Prefer functional array methods (flatMap, filter, map) over for loops; use type guards on filter to maintain type inference downstream.
 - In `src/config`, follow the existing self-export pattern at the top of the file (for example `export * as ConfigAgent from "./agent.js"`) when adding a new config module.
 - In Effect generators, bind services to named variables before calling methods. Do not use nested service yields such as `yield* (yield* Foo.Service).bar()`.
-
-Reduce total variable count by inlining when a value is only used once.
+- Reduce total variable count by inlining when a value is only used once.
 
 ```ts
 // Good
@@ -95,136 +93,92 @@ const { a, b } = obj
 ### Imports
 
 - Never alias imports. Do not use `import { foo as bar } from "..."` or renamed imports like `resolve as pathResolve`.
-- Never use type-position `import("...")` references such as `Schema.declare<import("@opencode/plugin/effect/plugin").Plugin["effect"]>`. Only when two imports genuinely collide on a name and no other option exists, an aliased type import (`import type { Plugin as PluginDefinition } from "..."`) is permitted as a last resort — still strongly preferred not to.
+- Never use type-position `import("...")` references. Only when two imports genuinely collide on a name and no other option exists, an aliased type import (`import type { Plugin as PluginDefinition } from "..."`) is permitted as a last resort.
 - Never use star imports. Do not use `import * as Foo from "..."` or `import type * as Foo from "..."`.
 - If a namespace-style value is needed, import the module's own exported namespace by name, for example `import { Project } from "@opencode/core/project"`, then reference `Project.ID`.
-- Prefer dynamic imports for heavy modules that are only needed in selected code paths, especially in startup-sensitive entrypoints. Destructure dynamic import bindings near the top of the narrowest scope that needs them so they read like normal imports. Avoid inline chains such as `await import("./module").then((mod) => mod.value())` or `(await import("./module")).value()`. Keep branch-specific imports inside the branch that needs them to preserve lazy loading.
+- Prefer dynamic imports for heavy modules that are only needed in selected code paths, especially in startup-sensitive entrypoints. Destructure dynamic import bindings near the top of the narrowest scope that needs them. Avoid inline chains such as `(await import("./module")).value()`.
 
-### Variables
+### Variables and control flow
 
-Prefer `const` over `let`. Use ternaries or early returns instead of reassignment.
+Prefer `const` over `let`. Use ternaries or early returns instead of reassignment. Avoid `else` statements; prefer early returns.
 
 ```ts
 // Good
 const foo = condition ? 1 : 2
 
-// Bad
-let foo
-if (condition) foo = 1
-else foo = 2
-```
-
-### Control Flow
-
-Avoid `else` statements. Prefer early returns.
-
-```ts
-// Good
-function foo() {
+function bar() {
   if (condition) return 1
   return 2
 }
-
-// Bad
-function foo() {
-  if (condition) return 1
-  else return 2
-}
 ```
 
-### Complex Logic
+### Complex logic
 
-When a function has several validation branches or supporting details, make the main function read as the happy path and move supporting details into small helpers below it.
-
-```ts
-// Good
-export function loadThing(input: unknown) {
-  const config = requireConfig(input)
-  const metadata = readMetadata(input)
-  return createThing({ config, metadata })
-}
-
-function requireConfig(input: unknown) {
-  ...
-}
-```
-
-- Keep helpers close to the code they support, below the main export when that improves readability.
-- Do not over-abstract simple expressions into many single-use helpers; extract only when it names a real concept like `requireConfig` or `readMetadata`.
+- When a function has several validation branches or supporting details, make the main function read as the happy path and move supporting details into small helpers below it.
+- Do not over-abstract simple expressions into many single-use helpers; extract only when it names a real concept.
 - Do not return `Effect` from helpers unless they actually perform effectful work. Synchronous parsing, validation, and option building should stay synchronous.
 - Prefer Effect schema helpers such as `Schema.UnknownFromJsonString` and `Schema.decodeUnknownOption` over manual `JSON.parse` wrapped in `Effect.try` when parsing untrusted JSON strings.
 - Add comments for non-obvious constraints and surprising behavior, not for obvious assignments or control flow.
 
-### Schema Definitions (Drizzle)
+### Schema definitions (Drizzle)
 
 Use snake_case for field names so column names don't need to be redefined as strings.
 
 ```ts
-// Good
 const table = sqliteTable("session", {
   id: text().primaryKey(),
   project_id: text().notNull(),
   created_at: integer().notNull(),
 })
-
-// Bad
-const table = sqliteTable("session", {
-  id: text("id").primaryKey(),
-  projectID: text("project_id").notNull(),
-  createdAt: integer("created_at").notNull(),
-})
 ```
 
 ### Experimental API
 
-- An experimental endpoint lives at `/api/experimental/<group>/...`, its OpenAPI identifier is `experimental.<group>.<method>`, and it lands in the SDK as `client.experimental.<group>.<method>`. Its description says "Experimental: may change without compatibility guarantees."
-- `packages/protocol/test/experimental-identifiers.test.ts` enforces the path and identifier match in both directions; the SDK namespace follows from the path.
+- An experimental endpoint lives at `/api/experimental/<group>/...`, its OpenAPI identifier is `experimental.<group>.<method>`, and it lands in the SDK as `client.experimental.<group>.<method>`. Its description says "Experimental: may change without compatibility guarantees." The OpenTrope service lives under `/api/experimental/opentrope`.
+- `packages/protocol/test/experimental-identifiers.test.ts` enforces the path and identifier match in both directions.
 - An experimental field or parameter on a stable endpoint goes under an `experimental` key (`experimental.<name>`), the same way config does (`config.experimental.*`).
-- New endpoints and new default behaviors start experimental.
-- To graduate one, move the route out of `/api/experimental`, drop the `experimental.` prefix, and note it in `CHANGELOG.md`.
-- Experimental HTTP routes change without aliases: rename or remove the route, then update the callers.
-- A breaking move of shipped SDK or plugin API (including moving it under `experimental`) keeps the old path and type names as deprecated aliases of the new ones until the next minor, each marked `@deprecated` with the replacement and "Removed in the next minor". Generated SDK moves get them from the codegen (`compile(..., { aliases: true })` in `packages/client/script/generate.ts`), not by hand.
-- Experimental plugin hooks are named `experimental.*` (`experimental.ws.handshake`).
+- New endpoints and new default behaviors start experimental. Experimental HTTP routes change without aliases: rename or remove the route, then update the callers.
 
-### Feature Flags
+### Feature flags
 
-- When you open a PR, decide whether the change needs a flag: new user-visible behavior, risky core changes, and anything not ready to release get one; fixes, refactors, docs and tests do not.
 - Gate risky behavior, or behavior that lands over several PRs, with a key and a description in `packages/schema/src/config/flag.ts`, and read it with `Flag.enabled("<key>")` from `@opencode/core/flag`.
-- Flags default to on in local and dev builds and off in releases, except `optInOnly` flags (such as `todo`), which require an explicit `OPENCODE_FLAGS=<key>` or `experimental.<key>: true` in every build.
-- Say in the PR body which flag guards the change. The reserved switches `OPENCODE_FLAGS=all` and `experimental.all_flags: true` skip opt-in-only flags; use `all,-<key>` or `experimental.<key>: false` to opt out within the respective source.
+- Flags default to on in local and dev builds and off in releases, except `optInOnly` flags, which require an explicit `OPENCODE_FLAGS=<key>` or `experimental.<key>: true` in every build. (The environment variable keeps its upstream name.)
 - Ship a feature by deleting its flag and the checks that read it.
+
+## TUI
+
+- Choose theme tokens by semantic role, not by their current color. Do not use raw `theme.hue` values or borrow an unrelated semantic token to achieve a preferred appearance. If the theme lacks a token for the required role, extend the theme schema, defaults, resolution, and types first.
+- Use `text.feedback` and `background.feedback` only for outcome or status feedback. Use `formfield` states for form-control text, ordinals, and selection markers, and `action` states for actions.
+- When changing the public theme token surface, verify the built-in light and dark defaults and the custom-theme fallback path.
+- For a TUI story, add a fixture-driven story under `packages/tui/src/feature-plugins/system/storybook`, register it in `index.tsx`, render the real production component, and keep side effects local to the story.
+- User-visible branding is OpenTrope (`opentrope` / `otr`). Do not reintroduce "OpenCode" in banners, help text, or error screens.
+
+## Plugin loading
+
+- Plugins load asynchronously. Server handlers never wait for them, never retry until something appears, and never turn slow plugins into a timeout or 503.
+- The server answers with what is loaded now. Clients make sure what they need is loaded before they call: long-lived clients refresh on the matching `*.updated` event, one-shot clients (CLI commands, ACP, SDK callers) wait on their side. See `packages/cli/src/services/plugin-startup.ts`.
+
+## Session core
+
+- Keep durable events minimal: record irreducible new facts and do not repeat state derivable by folding the ordered aggregate history.
+- Keep durable prompt admission separate from model execution (`session.inbox.enqueued` / `session.inbox.delivered`).
+- Each step is one explicit `llm.stream` call that continues from reloaded history. Do not add an in-memory tool loop. One step is one logical LLM call; do not call a single call a "turn".
 
 ## Testing
 
-- Avoid mocks as much as possible, you shouldn't be using globalThis.\* at all unless it's the only option.
-- Test actual implementation, do not duplicate logic into tests
-- Tests cannot run from repo root (guard: `do-not-run-tests-from-root`); run from package directories such as `packages/core`.
-- Before writing or changing tests, read the matching skill in `.opencode/skills`: `unit-tests` (bun test), `tui-tests` (OpenTUI renderer tests), `app-e2e-tests` (Playwright in `packages/app/e2e`) or `component-tests` (Playwright on Lab pages, `packages/lab`). They cover what has made tests slow or flaky in CI.
+- Avoid mocks as much as possible; do not use `globalThis.*` unless it's the only option. Test actual implementation; do not duplicate logic into tests.
+- Tests cannot run from the repository root (guarded by `[test] root = "./do-not-run-tests-from-root"` in `bunfig.toml`). Run them from package directories, for example `cd packages/story-core && bun test`.
+- The end-to-end suite uses a scripted mock provider and needs no credentials: `bun run test:e2e`.
+- Before writing or changing tests, read the matching skill in `.opencode/skills`: `unit-tests` (bun test), `tui-tests` (OpenTUI renderer tests), `app-e2e-tests` or `component-tests`.
 
 ## Checks
 
-- Run `bun run check` from the repository root as the canonical full lint and type-check verification.
-- When changing files in GUI packages (`packages/app`, `packages/desktop`, `packages/gui-plugins`, `packages/plugin/src/gui`, `packages/ui`, `packages/session-ui`), also run `bun run lint:changed`. `bun run check` does not run it, while CI's `typecheck` job runs `bun run lint:changed HEAD^1` and fails on warn-level `anti-slop` oxlint diagnostics.
-- During focused iteration, run `bun typecheck` from the affected package directory (for example, `packages/core`). Never run `tsc` directly.
-- Local `typecheck` scripts use `bun check`. CI and package publishing run `typecheck:tsc`, which uses the official TypeScript compiler (`@typescript/native`). When the two disagree, `tsc` is the source of truth; reproduce with `bun run typecheck:tsc` from the package directory.
-- `bun check` aims to match TypeScript 7.1, not the `7.0.2` that `process.versions.typescript` reports (oven-sh/bun#46536). When `bun check` and `tsc` from the pinned `@typescript/native` report different errors, file a minimal, dependency-free repro at https://github.com/oven-sh/bun/issues, with the output of both. `bun check` writes no declaration files, so declaration-emit errors such as TS5088 or TS2883 are expected to appear only in `tsc`; do not report those.
+- During focused iteration, run `bun typecheck` from the affected package directory. Never run `tsc` directly; when `bun check` and `bun run typecheck:tsc` disagree, `tsc` is the source of truth.
+- `bun run check` from the root runs the full lint and type-check.
+- CI (`.github/workflows/ci.yml`) runs on pushes and PRs to `main`. Reproduce its steps locally before pushing.
 
-## Plugin Loading
+## Releases
 
-- Plugins load asynchronously. Server handlers never wait for them (`Plugin.awaitActivation`), never retry until something appears, and never turn slow plugins into a timeout or 503. This applies to reads and to actions such as `generate.*`, `rpc.call`, `vcs.init` and `websearch.query`.
-- The server answers with what is loaded now: lists may be empty or partial on a cold Location, and an action whose model, provider or RPC hasn't loaded yet fails with not-found. That is expected, not a bug to fix on the server.
-- Clients are responsible for making sure what they need is loaded before they call. Long-lived clients refresh on the matching `*.updated` event (`model.updated`, `agent.updated`, `skill.updated`, `integration.updated`, `plugin.updated`, ...). One-shot clients (CLI commands, ACP, SDK callers) wait on their side, for example by polling `plugin.list` or the entry they need. See `packages/cli/src/services/plugin-startup.ts`.
-- Running the hooks that are registered and waiting for their result is fine (for example `hooks.trigger("session", "http.request", ...)`). What is not allowed is waiting for plugins to load first: if the plugin that adds a hook hasn't loaded yet, the call runs without that hook.
-
-## Session Core
-
-- Keep durable events minimal: record irreducible new facts and do not repeat state derivable by folding the ordered aggregate history. Enrich projections and read models with previous or derived state when consumers need self-contained views.
-- Keep durable prompt admission separate from model execution. `Session.prompt(...)` publishes `session.inbox.enqueued`, whose projection inserts one durable `session_inbox` row, before scheduling advisory `SessionExecution.wake(sessionID)` unless `resume: false` requests admit-only behavior. Delivery publishes `session.inbox.delivered`; its projection consumes the inbox row and inserts the visible message in the same transaction. `session_inbox` stores only unconsumed work.
-- Reusing a Session ID adopts the existing Session. Reusing a user or synthetic inbox item ID is idempotent when Session and type match: the first admission wins and the retried payload, metadata, and delivery mode are ignored, whether the item is still pending or already delivered (reconciled from the projected message without retained enqueue history). Cross-Session or cross-type reuse fails. Control items keep their operation-specific conflict behavior.
-- Keep `SessionExecution` process-global and Session-ID based. Its local implementation owns the process-local Session coordinator and discovers placement through `SessionStore` plus `LocationServiceMap.get(session.location)` only when a drain starts; no layer should take a Session ID. Interruption targets the active process-local ownership chain for that Session; interruption of a known but idle or locally unowned Session is a no-op, while the public API rejects an unknown Session.
-- Keep `SessionRunner`, model resolution, tool registry, permissions, and filesystem Location-scoped. Omitted `Location.workspaceID` means implicit-local placement; explicit workspace identity remains reserved for future placement semantics.
-- Each step is one explicit `llm.stream` call that continues from reloaded history. Do not add an in-memory tool loop.
-- Keep local Session drains process-local until clustering is implemented. `SessionRunCoordinator` joins explicit same-Session resumes, coalesces prompt wakeups, and allows different Sessions to run concurrently. A write-ahead execution claim marks a process-local busy period for restart recovery: terminal completion, failure, or user interruption releases it, while shutdown interruption and process death preserve it. Startup recovery resumes claimed Sessions with durable per-execution attempt accounting. Running subagent Jobs own recovery of the children they represent. The claim is a recovery marker, not clustered ownership, fencing, or an exactly-once guarantee.
-- Keep delivery vocabulary explicit. Prompts steer by default. At safe step boundaries, steered compaction takes priority up to the first steered move control; other steers retain enqueue order. At an idle boundary, steers take priority; otherwise exactly one queued item delivers before the runner reevaluates continuation. Inbox items may be cancelled or changed between queue and steer before delivery. Promoting new user input resets the selected agent's step allowance; a batch of steers resets it once.
-- One step is one logical LLM call; its durable record covers only the model-visible span. Do not write "provider turn", and do not use bare "turn" for a single call: "turn" is reserved for the future assistant-turn unit containing all steps from prompt promotion until the session would go idle.
-- Keep event replay ownership separate from clustered Session execution ownership.
+- Releases are cut by pushing a `v*` tag (for example `v0.1.0-alpha.1`). `.github/workflows/release.yml` builds the five platform binaries and publishes the npm packages with npm trusted publishing (provenance, no npm tokens) through the protected `npm-release` environment.
+- Validate packaging locally with `bun run pack:opentrope --dry-run`.
+- Never publish from a personal machine or account, and never add npm tokens to the repository or workflows.
