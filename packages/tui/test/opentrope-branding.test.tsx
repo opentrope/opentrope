@@ -3,6 +3,7 @@ import { testRender } from "@opentui/solid"
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { DialogAbout } from "../src/component/dialog-about"
+import { buildIssueURL } from "../src/component/error-component"
 import { ConfigProvider } from "../src/config"
 import { TuiKeybind } from "../src/config/keybind"
 import { ClientContext } from "../src/context/client"
@@ -166,5 +167,21 @@ describe("OpenTrope TUI branding & isolation", () => {
     } finally {
       app.renderer.destroy()
     }
+  })
+
+  test("buildIssueURL targets org bug_report.yml template with matching field ids", () => {
+    const url = buildIssueURL("boom", "Error: boom\n  at app.tsx:1:1", "0.1.0-alpha.0")
+    expect(url.origin + url.pathname).toBe("https://github.com/opentrope/opentrope/issues/new")
+    expect(url.searchParams.get("template")).toBe("bug_report.yml")
+    expect(url.searchParams.get("title")).toBe("[Bug]: TUI crash: boom")
+    expect(url.searchParams.get("component")).toBe("CLI / TUI (`opentrope` / `otr`)")
+    expect(url.searchParams.get("description")).toContain("boom")
+    expect(url.searchParams.get("repro")).toContain("OpenTrope crash screen")
+    expect(url.searchParams.get("environment")).toContain("0.1.0-alpha.0")
+    expect(url.searchParams.get("logs")).toBe("Error: boom\n  at app.tsx:1:1")
+
+    const clipped = buildIssueURL("boom", "at line\n".repeat(2000), "0.1.0-alpha.0")
+    expect(clipped.toString().length).toBeLessThanOrEqual(6000)
+    expect(clipped.searchParams.get("logs")).toEndWith("\n… (truncated)")
   })
 })
