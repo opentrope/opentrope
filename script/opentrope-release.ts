@@ -23,6 +23,126 @@ import {
 const DEFAULT_PLACEHOLDER_VERSION = "0.0.1-alpha.1"
 const PLACEHOLDER_STAGING_DIR = path.join(REPO_ROOT, "dist", "npm-placeholder")
 const DEFAULT_ALLOWED_NPM_USERS = ["opentrope", "boexoel"]
+export const NPM_REGISTRY_URL = "https://registry.npmjs.org"
+// npm trusted publishing (OIDC token exchange) requires npm CLI >= 11.5.1
+export const MIN_OIDC_NPM_VERSION = "11.5.1"
+
+const SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
+
+export function parseReleaseVersion(version: string): { prerelease: string[] } {
+  const match = SEMVER_RE.exec(version)
+  if (!match) {
+    throw new Error(`Invalid release version "${version}" (expected semver such as 0.1.0-alpha.0)`)
+  }
+  return { prerelease: match[4] ? match[4].split(".") : [] }
+}
+
+/**
+ * Derive the npm dist-tag from a version: `0.1.0-alpha.0` -> `alpha`, `1.0.0-rc.2` -> `rc`,
+ * numeric-only prereleases (`1.0.0-0`) -> `next`, stable versions -> `latest`.
+ */
+export function deriveDistTag(version: string): string {
+  const { prerelease } = parseReleaseVersion(version)
+  if (prerelease.length === 0) return "latest"
+  const head = prerelease[0]!
+  return /^[a-z][a-z0-9-]*$/i.test(head) ? head.toLowerCase() : "next"
+}
+
+/** Prereleases must never land on `latest`; dist-tags must not look like versions (npm rejects those). */
+export function assertDistTagForVersion(version: string, tag: string): void {
+  const { prerelease } = parseReleaseVersion(version)
+  if (!/^[a-z][a-z0-9._-]*$/i.test(tag) || SEMVER_RE.test(tag.replace(/^v/, ""))) {
+    throw new Error(`Invalid npm dist-tag "${tag}"`)
+  }
+  if (prerelease.length > 0 && tag === "latest") {
+    throw new Error(
+      `Refusing to publish prerelease ${version} with dist-tag "latest" (use "${deriveDistTag(version)}" instead)`,
+    )
+  }
+}
+
+export function assertGitTagMatchesVersion(gitTag: string, version: string): void {
+  const expected = `v${version}`
+  if (gitTag !== expected) {
+    throw new Error(`Git tag "${gitTag}" does not match manifest version ${version} (expected "${expected}")`)
+  }
+}
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[.-]/).slice(0, 3).map((n) => Number.parseInt(n, 10) || 0)
+  const pb = b.split(/[.-]/).slice(0, 3).map((n) => Number.parseInt(n, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    if (pa[i]! !== pb[i]!) return pa[i]! - pb[i]!
+  }
+  return 0
+}
+
+async function runNpm(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(["npm", ...args], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      npm_config_loglevel: "error",
+      npm_config_update_notifier: "false",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  return { exitCode, stdout, stderr }
+}
+
+/**
+ * Trusted publishing guard: must run inside GitHub Actions with an OIDC token endpoint
+ * (`permissions: id-token: write`), npm >= 11.5.1, the public registry, and NO long-lived
+ * npm token in the environment. Under --execute every violation is fatal; dry-runs only warn
+ * so the flow can be rehearsed locally.
+ */
+export async function checkOidcPublishingEnvironment(options: { execute: boolean }): Promise<string[]> {
+  const problems: string[] = []
+  if (process.env.GITHUB_ACTIONS !== "true") {
+    problems.push("not running inside GitHub Actions (GITHUB_ACTIONS != true)")
+  }
+  if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    problems.push("GitHub OIDC token endpoint unavailable (job needs `permissions: id-token: write`)")
+  }
+  const tokenVars = Object.keys(process.env).filter(
+    (key) =>
+      (key === "NODE_AUTH_TOKEN" || key === "NPM_TOKEN" || /^npm_config_.*_?auth(token)?$/i.test(key)) &&
+      Boolean(process.env[key]),
+  )
+  if (tokenVars.length > 0) {
+    problems.push(`long-lived npm credentials present in env (${tokenVars.join(", ")}); trusted publishing must use OIDC only`)
+  }
+
+  const npmVersion = await runNpm(["--version"])
+  const version = npmVersion.stdout.trim()
+  if (npmVersion.exitCode !== 0 || compareVersions(version, MIN_OIDC_NPM_VERSION) < 0) {
+    problems.push(`npm ${version || "(unknown)"} is too old for trusted publishing (need >= ${MIN_OIDC_NPM_VERSION})`)
+  }
+  const registry = (await runNpm(["config", "get", "registry"])).stdout.trim().replace(/\/+$/, "")
+  if (registry !== NPM_REGISTRY_URL) {
+    problems.push(`npm registry is "${registry}", expected "${NPM_REGISTRY_URL}"`)
+  }
+
+  if (problems.length > 0 && options.execute) {
+    throw new Error(`OIDC trusted publishing preflight failed:\n  - ${problems.join("\n  - ")}`)
+  }
+  return problems
+}
+
+/** True when name@version already exists on the registry (lets a failed release be re-run safely). */
+export async function isVersionPublished(name: string, version: string): Promise<boolean> {
+  const result = await runNpm(["view", `${name}@${version}`, "version", "--json", "--registry", NPM_REGISTRY_URL])
+  if (result.exitCode === 0) return result.stdout.trim().length > 0
+  if (/E404|404 Not Found|is not in this registry/i.test(result.stderr + result.stdout)) return false
+  throw new Error(`npm view ${name}@${version} failed (exit ${result.exitCode}):\n${result.stderr || result.stdout}`)
+}
 
 export interface NpmAuthCheckResult {
   loggedIn: boolean
@@ -170,11 +290,20 @@ This \`${version}\` release is an initial package name reservation pre-release. 
 
 async function publishPackage(
   record: StagedPackageRecord,
-  options: { tag: string; execute: boolean; otp?: string },
+  options: { tag: string; execute: boolean; otp?: string; provenance?: boolean; skipPublished?: boolean },
 ): Promise<void> {
-  const publishArgs = ["publish", "--access", "public", "--tag", options.tag]
+  const publishArgs = ["publish"]
+  if (options.provenance) {
+    publishArgs.push("--provenance")
+  }
+  publishArgs.push("--access", "public", "--tag", options.tag)
   if (options.otp) {
     publishArgs.push("--otp", options.otp)
+  }
+
+  if (options.skipPublished && (await isVersionPublished(record.name, record.version))) {
+    console.log(`  [SKIP] ${record.name}@${record.version} is already on the registry`)
+    return
   }
 
   if (!options.execute) {
@@ -263,12 +392,32 @@ async function runAlphaRelease(options: {
   allowPartialPlatforms: boolean
   allowUsers: string[]
   otp?: string
+  oidc: boolean
+  provenance: boolean
+  expectGitTag?: string
+  requireBinaries: boolean
 }): Promise<void> {
   console.log(
-    `\n=== OpenTrope Alpha Matrix Release [${options.execute ? "EXECUTE" : "DRY-RUN"}] v${options.version} ===`,
+    `\n=== OpenTrope Alpha Matrix Release [${options.execute ? "EXECUTE" : "DRY-RUN"}] v${options.version} (tag=${options.tag}) ===`,
   )
-  const auth = await checkNpmAccountSafety({ allowUsers: options.allowUsers, execute: options.execute })
-  console.log(`Auth check: ${auth.loggedIn ? "PASS" : "WARN"} — ${auth.reason}`)
+  assertDistTagForVersion(options.version, options.tag)
+  if (options.expectGitTag !== undefined) {
+    assertGitTagMatchesVersion(options.expectGitTag, options.version)
+    console.log(`Git tag check: PASS — ${options.expectGitTag} matches manifest version ${options.version}`)
+  } else if (options.oidc && options.execute) {
+    throw new Error("--oidc --execute requires --expect-git-tag v<version> (publish only from a release tag)")
+  }
+
+  if (options.oidc) {
+    // Trusted publishing: no npm login exists, so `npm whoami` is meaningless; the npm-side
+    // Trusted Publisher config (repo + workflow + environment) is the identity check instead.
+    const problems = await checkOidcPublishingEnvironment({ execute: options.execute })
+    for (const problem of problems) console.log(`OIDC preflight: WARN — ${problem}`)
+    if (problems.length === 0) console.log("OIDC preflight: PASS — GitHub Actions OIDC trusted publishing, no npm tokens")
+  } else {
+    const auth = await checkNpmAccountSafety({ allowUsers: options.allowUsers, execute: options.execute })
+    console.log(`Auth check: ${auth.loggedIn ? "PASS" : "WARN"} — ${auth.reason}`)
+  }
 
   const manifest = await loadOrStageAlphaManifest({
     version: options.version,
@@ -312,6 +461,13 @@ async function runAlphaRelease(options: {
       publishQueue.push(record)
     }
 
+    if (options.requireBinaries && stubPlatforms.length > 0) {
+      throw new Error(
+        `--require-binaries: missing compiled native binaries for ${stubPlatforms.join(", ")}. ` +
+          `Stage with --binaries-dir <dir> containing all ${PLATFORM_TARGETS.length} platform builds.`,
+      )
+    }
+
     if (options.execute && stubPlatforms.length > 0 && !options.allowPartialPlatforms) {
       throw new Error(
         `Refusing to publish uncompiled stub binaries: ${stubPlatforms.join(", ")}. ` +
@@ -325,7 +481,13 @@ async function runAlphaRelease(options: {
       console.log(
         `  [${String(record.publishOrder).padStart(2, "0")}] ${record.name}@${record.version}${binNote} (${record.dryRunPack?.entryCount ?? 0} files)`,
       )
-      await publishPackage(record, { tag: options.tag, execute: options.execute, otp: options.otp })
+      await publishPackage(record, {
+        tag: options.tag,
+        execute: options.execute,
+        otp: options.oidc ? undefined : options.otp,
+        provenance: options.provenance,
+        skipPublished: options.oidc,
+      })
     }
 
     if (stubPlatforms.length > 0 && !options.execute) {
@@ -336,7 +498,11 @@ async function runAlphaRelease(options: {
     }
 
     if (!options.execute) {
-      console.log("\nDry-run complete (zero packages published). Pass --execute only after final approval and npm login.")
+      console.log(
+        options.oidc
+          ? "\nDry-run complete (zero packages published). Re-run the release workflow with dry_run=false to publish."
+          : "\nDry-run complete (zero packages published). Pass --execute only after final approval and npm login.",
+      )
     }
   } finally {
     await rm(npmCacheDir, { recursive: true, force: true })
@@ -358,7 +524,14 @@ Options:
   --dry-run                  Dry-run mode (DEFAULT: validates via npm pack --dry-run, no publish)
   --execute                  Actually run \`npm publish --access public\` (requires allowlisted npm login)
   --version <semver>         Override version (default: 0.0.1-alpha.1 for --placeholder, root version for --alpha)
-  --tag <dist-tag>           npm dist-tag (default: alpha)
+  --tag <dist-tag>           npm dist-tag (default: derived from version, e.g. 0.1.0-alpha.0 -> alpha,
+                             stable -> latest; prereleases are never allowed on latest)
+  --oidc                     GitHub Actions trusted publishing: skip npm whoami allowlist, require OIDC
+                             token endpoint + npm >= ${MIN_OIDC_NPM_VERSION}, forbid npm tokens, imply --provenance,
+                             skip versions already on the registry (safe re-runs)
+  --provenance               Pass --provenance to npm publish
+  --expect-git-tag <tag>     Fail unless <tag> equals v<version> (required with --oidc --execute)
+  --require-binaries         Fail (even in dry-run) unless all platform binaries are compiled
   --staging-dir <dir>        Staged npm package directory for --alpha (default: dist/npm)
   --repack                   Force re-staging via opentrope-pack.ts before release check
   --compile-current          Compile host CLI binary while staging --alpha
@@ -378,7 +551,11 @@ if (import.meta.main) {
       "dry-run": { type: "boolean", default: true },
       execute: { type: "boolean", default: false },
       version: { type: "string" },
-      tag: { type: "string", default: "alpha" },
+      tag: { type: "string" },
+      oidc: { type: "boolean", default: false },
+      provenance: { type: "boolean", default: false },
+      "expect-git-tag": { type: "string" },
+      "require-binaries": { type: "boolean", default: false },
       "staging-dir": { type: "string", default: DEFAULT_STAGING_DIR },
       repack: { type: "boolean", default: false },
       "compile-current": { type: "boolean", default: false },
@@ -405,18 +582,22 @@ if (import.meta.main) {
   const allowUsers = values["allow-user"] ?? []
 
   if (values.placeholder) {
+    const placeholderVersion = values.version ?? DEFAULT_PLACEHOLDER_VERSION
+    const placeholderTag = values.tag ?? deriveDistTag(placeholderVersion)
+    assertDistTagForVersion(placeholderVersion, placeholderTag)
     await runPlaceholderRelease({
-      version: values.version ?? DEFAULT_PLACEHOLDER_VERSION,
-      tag: values.tag,
+      version: placeholderVersion,
+      tag: placeholderTag,
       execute,
       allowUsers,
       otp: values.otp,
     })
   } else {
     const rootPkg = (await Bun.file(path.join(REPO_ROOT, "package.json")).json()) as { version: string }
+    const alphaVersion = values.version ?? rootPkg.version
     await runAlphaRelease({
-      version: values.version ?? rootPkg.version,
-      tag: values.tag,
+      version: alphaVersion,
+      tag: values.tag ?? deriveDistTag(alphaVersion),
       stagingDir: path.resolve(values["staging-dir"]),
       execute,
       repack: values.repack,
@@ -425,6 +606,10 @@ if (import.meta.main) {
       allowPartialPlatforms: values["allow-partial-platforms"],
       allowUsers,
       otp: values.otp,
+      oidc: values.oidc,
+      provenance: values.provenance || values.oidc,
+      expectGitTag: values["expect-git-tag"],
+      requireBinaries: values["require-binaries"],
     })
   }
 }
