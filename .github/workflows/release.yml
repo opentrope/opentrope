@@ -9,6 +9,8 @@ run-name: "release ${{ github.ref_name }}${{ (github.event_name == 'workflow_dis
 # authenticates only through the short-lived OIDC token minted for the `publish` job.
 #
 #   plan    -> resolve version / dist-tag / dry-run, check tag == v<version> == every package manifest
+#              (dist-tag is derived from the version; a manual dispatch may override it via the dist_tag input,
+#              and a prerelease may go to `latest` only that way, dispatched on its v<version> tag ref)
 #   verify  -> typecheck + unit tests of the 4 @opentrope/* libraries, full-chain E2E suite
 #   build   -> cross-compile the Bun CLI for 5 targets (one Linux runner each), upload binaries
 #   publish -> stage 10 packages from the binaries, publish in topological order with provenance (OIDC only)
@@ -23,6 +25,13 @@ on:
         required: false
         type: boolean
         default: true
+      dist_tag:
+        description: >-
+          npm dist-tag override (optional). Empty = derived from the version (0.1.0-alpha.0 -> alpha, stable -> latest).
+          Publishing a prerelease as "latest" is only allowed through this input, on a v<version> tag ref.
+        required: false
+        type: string
+        default: ""
 
 # Never run two releases for the same ref at once, and never cancel one halfway through publishing.
 concurrency:
@@ -47,8 +56,10 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       dist_tag: ${{ steps.plan.outputs.dist_tag }}
+      channel: ${{ steps.plan.outputs.channel }}
       git_tag: ${{ steps.plan.outputs.git_tag }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
+      allow_latest_prerelease: ${{ steps.plan.outputs.allow_latest_prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,6 +71,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
@@ -85,19 +97,41 @@ jobs:
             exit 1
           fi
 
-          # Prereleases (0.1.0-alpha.0) publish under their first identifier (alpha); never onto latest.
+          # Prereleases (0.1.0-alpha.0) publish under their first identifier (alpha); never onto latest by default.
           if [[ "$version" == *-* ]]; then
             pre="${version#*-}"; pre="${pre%%.*}"
-            if [[ "$pre" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then dist_tag="${pre,,}"; else dist_tag="next"; fi
+            if [[ "$pre" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+              dist_tag=$(printf '%s' "$pre" | tr '[:upper:]' '[:lower:]')
+            else
+              dist_tag="next"
+            fi
           else
             dist_tag="latest"
+          fi
+
+          # Explicit override: only a manual dispatch can set dist_tag (tag pushes always keep the derived tag).
+          channel="$dist_tag" # build channel baked into the binary stays derived, whatever the npm dist-tag
+          allow_latest_prerelease=false
+          override=$(printf '%s' "${INPUT_DIST_TAG:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$override" ]]; then
+            [[ "$override" =~ ^[a-z][a-z0-9._-]*$ && ! "${override#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || {
+              echo "::error::Invalid dist_tag input '$override' (lowercase npm dist-tag, must not look like a version)"; exit 1; }
+            if [[ "$version" == *-* && "$override" == "latest" ]]; then
+              [[ "$REF_TYPE" == "tag" ]] || {
+                echo "::error::dist_tag=latest for prerelease $version is only allowed when dispatched on the v$version tag ref"; exit 1; }
+              allow_latest_prerelease=true
+              echo "::warning::Explicit override: prerelease $version will be published to dist-tag 'latest'"
+            fi
+            dist_tag="$override"
           fi
 
           {
             echo "version=$version"
             echo "dist_tag=$dist_tag"
+            echo "channel=$channel"
             echo "git_tag=$git_tag"
             echo "dry_run=$dry_run"
+            echo "allow_latest_prerelease=$allow_latest_prerelease"
           } >> "$GITHUB_OUTPUT"
           echo "### OpenTrope release plan: \`$version\` → dist-tag \`$dist_tag\` (dry_run=$dry_run, tag='${git_tag}')" >> "$GITHUB_STEP_SUMMARY"
 
@@ -160,7 +194,7 @@ jobs:
           OPENCODE_TARGET: ${{ matrix.target }}
           OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
           OPENTROPE_VERSION: ${{ needs.plan.outputs.version }}
-          OPENCODE_CHANNEL: ${{ needs.plan.outputs.dist_tag }}
+          OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
           # Pin the embedded Bun runtime to the checksummed upstream release asset.
           BUN_COMPILE_RELEASE: bun-v${{ env.BUN_VERSION }}
           GH_TOKEN: ${{ github.token }} # read-only; raises the GitHub API rate limit for Bun/ripgrep downloads
@@ -197,6 +231,7 @@ jobs:
       DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
       GIT_TAG: ${{ needs.plan.outputs.git_tag }}
       DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      ALLOW_LATEST_PRERELEASE: ${{ needs.plan.outputs.allow_latest_prerelease }}
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org
     steps:
       - uses: actions/checkout@v4
@@ -229,6 +264,7 @@ jobs:
           set -euo pipefail
           args=(--alpha --oidc --require-binaries --version "$VERSION" --tag "$DIST_TAG")
           if [[ -n "$GIT_TAG" ]]; then args+=(--expect-git-tag "$GIT_TAG"); fi
+          if [[ "$ALLOW_LATEST_PRERELEASE" == "true" ]]; then args+=(--allow-latest-prerelease); fi
           if [[ "$DRY_RUN" == "true" ]]; then
             echo "::notice::Dry run — nothing will be published"
           else

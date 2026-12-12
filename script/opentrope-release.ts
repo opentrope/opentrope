@@ -49,15 +49,23 @@ export function deriveDistTag(version: string): string {
   return /^[a-z][a-z0-9-]*$/i.test(head) ? head.toLowerCase() : "next"
 }
 
-/** Prereleases must never land on `latest`; dist-tags must not look like versions (npm rejects those). */
-export function assertDistTagForVersion(version: string, tag: string): void {
+/**
+ * Dist-tags must not look like versions (npm rejects those). Prereleases never land on `latest` unless the
+ * caller explicitly opts in with `allowLatestPrerelease` (release.yml's `dist_tag=latest` dispatch input on a tag).
+ */
+export function assertDistTagForVersion(
+  version: string,
+  tag: string,
+  options: { allowLatestPrerelease?: boolean } = {},
+): void {
   const { prerelease } = parseReleaseVersion(version)
   if (!/^[a-z][a-z0-9._-]*$/i.test(tag) || SEMVER_RE.test(tag.replace(/^v/, ""))) {
     throw new Error(`Invalid npm dist-tag "${tag}"`)
   }
-  if (prerelease.length > 0 && tag === "latest") {
+  if (prerelease.length > 0 && tag === "latest" && !options.allowLatestPrerelease) {
     throw new Error(
-      `Refusing to publish prerelease ${version} with dist-tag "latest" (use "${deriveDistTag(version)}" instead)`,
+      `Refusing to publish prerelease ${version} with dist-tag "latest" (use "${deriveDistTag(version)}" instead, ` +
+        `or pass --allow-latest-prerelease explicitly)`,
     )
   }
 }
@@ -396,16 +404,26 @@ async function runAlphaRelease(options: {
   provenance: boolean
   expectGitTag?: string
   requireBinaries: boolean
+  allowLatestPrerelease: boolean
 }): Promise<void> {
   console.log(
     `\n=== OpenTrope Alpha Matrix Release [${options.execute ? "EXECUTE" : "DRY-RUN"}] v${options.version} (tag=${options.tag}) ===`,
   )
-  assertDistTagForVersion(options.version, options.tag)
+  assertDistTagForVersion(options.version, options.tag, { allowLatestPrerelease: options.allowLatestPrerelease })
   if (options.expectGitTag !== undefined) {
     assertGitTagMatchesVersion(options.expectGitTag, options.version)
     console.log(`Git tag check: PASS — ${options.expectGitTag} matches manifest version ${options.version}`)
   } else if (options.oidc && options.execute) {
     throw new Error("--oidc --execute requires --expect-git-tag v<version> (publish only from a release tag)")
+  }
+  if (options.allowLatestPrerelease && parseReleaseVersion(options.version).prerelease.length > 0) {
+    if (options.tag !== "latest") {
+      throw new Error("--allow-latest-prerelease only makes sense together with --tag latest")
+    }
+    if (options.execute && options.expectGitTag === undefined) {
+      throw new Error("--allow-latest-prerelease --execute requires --expect-git-tag v<version>")
+    }
+    console.log(`Dist-tag override: prerelease ${options.version} will be published as "latest" (explicit opt-in)`)
   }
 
   if (options.oidc) {
@@ -525,7 +543,10 @@ Options:
   --execute                  Actually run \`npm publish --access public\` (requires allowlisted npm login)
   --version <semver>         Override version (default: 0.0.1-alpha.1 for --placeholder, root version for --alpha)
   --tag <dist-tag>           npm dist-tag (default: derived from version, e.g. 0.1.0-alpha.0 -> alpha,
-                             stable -> latest; prereleases are never allowed on latest)
+                             stable -> latest; prereleases are refused on latest unless
+                             --allow-latest-prerelease is also passed)
+  --allow-latest-prerelease  Explicitly allow --tag latest for a prerelease version (--alpha only;
+                             with --execute it also requires --expect-git-tag)
   --oidc                     GitHub Actions trusted publishing: skip npm whoami allowlist, require OIDC
                              token endpoint + npm >= ${MIN_OIDC_NPM_VERSION}, forbid npm tokens, imply --provenance,
                              skip versions already on the registry (safe re-runs)
@@ -561,6 +582,7 @@ if (import.meta.main) {
       "compile-current": { type: "boolean", default: false },
       "binaries-dir": { type: "string" },
       "allow-partial-platforms": { type: "boolean", default: false },
+      "allow-latest-prerelease": { type: "boolean", default: false },
       "allow-user": { type: "string", multiple: true },
       otp: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
@@ -610,6 +632,7 @@ if (import.meta.main) {
       provenance: values.provenance || values.oidc,
       expectGitTag: values["expect-git-tag"],
       requireBinaries: values["require-binaries"],
+      allowLatestPrerelease: values["allow-latest-prerelease"],
     })
   }
 }
