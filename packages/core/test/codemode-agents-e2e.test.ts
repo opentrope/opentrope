@@ -36,6 +36,7 @@ import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -56,6 +57,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Effect.gen(function* () {
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
+        yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
         })
@@ -127,10 +129,13 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* () {
+const harness = Effect.fnUntraced(function* (depth?: number) {
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
-    Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } })),
+    Bun.write(
+      path.join(dir.path, "opentrope.json"),
+      JSON.stringify({ experimental: { codemode_agents: true, subagent_depth: depth } }),
+    ),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
   const captured = yield* Ref.make<CodeModeAgents.Implementation | undefined>(undefined)
@@ -304,7 +309,7 @@ describe("agent()", () => {
 
   e2e.live("without a schema returns the child's final text; calls started together all finish", () =>
     Effect.gen(function* () {
-      const h = yield* harness()
+      const h = yield* harness(1)
       const result = yield* h.run(
         `return await Promise.all([1, 2].map((n) => agent("Say hi " + n, { agent: "reviewer" })))`,
         {
@@ -312,6 +317,15 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual(["hi", "hi"])
+      // Children at the depth limit only get the llm() guide.
+      const requests = yield* h.llm.requests()
+      const parent = requests.find((request) => request.model.id === "build")!
+      const child = requests.find((request) => request.model.id === "reviewer")!
+      expect(toolNames(parent)).toContain("subagent")
+      expect(toolNames(child)).not.toContain("subagent")
+      expect(JSON.stringify(parent.system)).toContain("await agent(")
+      expect(JSON.stringify(child.system)).toContain("## llm() in Code Mode")
+      expect(JSON.stringify(child.system)).not.toContain("await agent(")
     }),
   )
 

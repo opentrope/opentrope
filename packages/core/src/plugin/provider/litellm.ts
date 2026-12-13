@@ -140,6 +140,8 @@ class RenewalRefused extends Schema.TaggedError<RenewalRefused>()("LiteLLM.Renew
 
 type Discovered = {
   readonly id: string
+  // From `/v1/models`, which reports no capabilities.
+  readonly listed: boolean
   readonly claude: boolean
   readonly context: number | undefined
   readonly output: number | undefined
@@ -184,6 +186,18 @@ export const LiteLLMPlugin = define({
         ),
         env: items.flatMap((item) => item.env ?? []),
         identity: items.findLast((item) => item.identity)?.identity,
+        package: items.findLast((item) => item.package !== undefined)?.package,
+        // The models config names, and the ones they point at.
+        models: new Set(
+          entries.flatMap((entry) =>
+            entry.type === "document"
+              ? Object.entries(entry.info.providers?.[providerID]?.models ?? {}).flatMap(([id, model]) => [
+                  id,
+                  model.modelID ?? id,
+                ])
+              : [],
+          ),
+        ),
       }
     })
     const configured = yield* readConfigured()
@@ -328,13 +342,18 @@ export const LiteLLMPlugin = define({
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
-    const watched = { inputs: yield* inputs() }
+    const watched = { inputs: yield* inputs(), models: JSON.stringify([...configured.models]) }
     // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
     // each config change, so discovery follows the catalog as well as the config.
     yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
           Object.assign(configured, yield* readConfigured())
+          const models = JSON.stringify([...configured.models])
+          if (models !== watched.models) {
+            watched.models = models
+            yield* ctx.provider.reload()
+          }
           const next = yield* inputs()
           if (next === watched.inputs) return
           watched.inputs = next
@@ -373,12 +392,14 @@ export const LiteLLMPlugin = define({
         providers.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
           model.name = item.id
-          // Tools and media stay off unless LiteLLM reports them, so a text-only model never receives an image.
-          model.capabilities = {
-            tools: item.tools,
-            input: ["text", ...(item.vision ? ["image"] : []), ...(item.pdf ? ["pdf"] : [])],
-            output: ["text"],
-          }
+          // Tools and media stay off unless LiteLLM reports them, so a text-only model never receives an image. A model
+          // written in config keeps its own when LiteLLM can't report any, as it did before LiteLLM was built in.
+          if (!item.listed || !configured.models.has(item.id))
+            model.capabilities = {
+              tools: item.tools,
+              input: ["text", ...(item.vision ? ["image"] : []), ...(item.pdf ? ["pdf"] : [])],
+              output: ["text"],
+            }
           if (item.context) model.limit.context = item.context
           if (item.output) model.limit.output = item.output
           if (item.cost) model.cost = [item.cost]
@@ -424,12 +445,13 @@ function fetchModels(
         ),
       ),
     ),
+    Effect.map((deployments) => group(deployments, true)),
   )
   return get("/v1/model/info").pipe(
     Effect.flatMap((response) => {
       const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
       // A gateway in front of the proxy may answer every path with a plain model list.
-      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(deployments)
+      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(group(deployments, false))
     }),
     // A key limited to inference routes can't read model info, but its model list still names what it can call. An
     // unreachable proxy fails both, so it is left to the shared cache's retries.
@@ -437,13 +459,12 @@ function fetchModels(
       (error) => !SharedCache.transient(error),
       () => listed,
     ),
-    Effect.map(group),
   )
 }
 
 // One model name can be several deployments that LiteLLM balances between, so a request may reach any of them: the
 // model gets the smallest limits and only the capabilities all of them report.
-function group(deployments: readonly Deployment[]): readonly Discovered[] {
+function group(deployments: readonly Deployment[], listed: boolean): readonly Discovered[] {
   return Array.from(Map.groupBy(deployments, (deployment) => deployment.model_name)).flatMap(([id, items]) => {
     const infos = items.map((item) => item.model_info ?? {})
     if (!infos.every((info) => !info.mode || chatModes.has(info.mode))) return []
@@ -453,6 +474,7 @@ function group(deployments: readonly Deployment[]): readonly Discovered[] {
     return [
       {
         id,
+        listed,
         claude: (items[0]?.litellm_params?.model ?? id).toLowerCase().includes("claude"),
         context: least(infos.map((info) => info.max_input_tokens)),
         output: least(infos.map((info) => info.max_output_tokens)),

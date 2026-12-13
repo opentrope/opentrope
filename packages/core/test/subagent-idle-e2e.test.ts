@@ -650,7 +650,6 @@ describe("subagent idle reports end to end", () => {
       Effect.gen(function* () {
         const h = yield* harness({
           config: {
-            experimental: { subagent_depth: 2 },
             permissions: [{ action: "*", resource: "*", effect: "allow" }],
           },
         })
