@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opentrope/story-state",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Clean-room dynamic variable tree, CoW snapshot DAG, dual-track settlement, and hierarchical plot summary engine",
   "type": "module",
   "license": "AGPL-3.0-only",
