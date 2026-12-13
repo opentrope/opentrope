@@ -3,7 +3,7 @@ import { Effect, Layer, Scope } from "effect"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { Message, ReasoningPart, SystemPart, TextPart, ToolCallPart, ToolResultPart } from "@opencode/ai/effect"
 import { BUILTIN_SKILLS, BUILTIN_SUBAGENTS, createMinimalPng, encodeCardToPng } from "./opentrope-test-helpers.js"
 import { Agent } from "../src/agent.js"
 import { Config } from "../src/config.js"
@@ -20,13 +20,19 @@ import {
   createOpenCodeLlmAdapter,
   createOpenTropeStoryHookHandlers,
   formatModelKey,
+  getStorySwitches,
+  hasStructuredMessageParts,
   importStoryCards,
   importStoryPreset,
+  inheritOpenTropeSessionMetadata,
   initStoryWorkspace,
+  loadWorkspaceRuntimeAssets,
   mergeOpenTropeConfig,
   normalizeProtocolBaseURL,
   parseModelKey,
+  readOpenTropeSessionMetadata,
   registerOpenTropeSubagents,
+  updateStorySwitchOverlay,
   type MutableSessionHookView,
 } from "../src/opentrope.js"
 import { AbsolutePath } from "../src/schema.js"
@@ -355,11 +361,14 @@ describe("OpenTrope Core Runtime Bridge — Builtin Skills, 7 Subagents & Live H
       expect(Object.keys(sessionView.tools)).toEqual(["read"])
       expect(sessionView.options.temperature).toBe(1.15)
 
-      // 2. Objective subagent (consistency-checker) -> completely exempt from Tavern preset
-      const exemptTransform = await OpenTropeHooks.runTransformScopedPrompt({
+      // 2. Inheriting subagent (consistency-checker under write) mounts preset in Tool-Safe mode;
+      //    isolated build mode (`build_preset: "off"`) stays completely exempt.
+      const inheritingTransform = await OpenTropeHooks.runTransformScopedPrompt({
         sessionID: "s2",
         agentID: "consistency-checker",
         mode: "write",
+        rootMode: "write",
+        sessionKind: "subagent",
         providerID: "newapi-gemini",
         modelID: "gemini-flash-latest",
         activeSkills: ["story-long-write"],
@@ -367,18 +376,39 @@ describe("OpenTrope Core Runtime Bridge — Builtin Skills, 7 Subagents & Live H
         system: ["Audit facts"],
         messages: [Message.make({ role: "user", content: "Check timeline" })],
       })
-      expect(exemptTransform).toBeUndefined()
+      expect(inheritingTransform?.applyPreset).toBe(true)
+      expect(inheritingTransform?.mode).toBe("tool-safe")
+      expect(inheritingTransform?.appendSystem?.length).toBeGreaterThan(0)
+      expect(inheritingTransform?.messages).toBeUndefined()
 
-      const exemptDirective = await OpenTropeHooks.runBeforeCreativeGeneration({
+      const buildOffTransform = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "s-build-off",
+        agentID: "build",
+        mode: "build",
+        rootMode: "build",
+        buildPreset: "off",
+        providerID: "newapi-gemini",
+        modelID: "gemini-flash-latest",
+        activeSkills: [],
+        presetBinding: importedPreset.binding,
+        system: ["Run tsc"],
+        messages: [Message.make({ role: "user", content: "Fix type errors" })],
+      })
+      expect(buildOffTransform).toBeUndefined()
+
+      const toolSafeDirective = await OpenTropeHooks.runBeforeCreativeGeneration({
         sessionID: "s2",
         agentID: "consistency-checker",
         mode: "write",
+        rootMode: "write",
+        sessionKind: "subagent",
         providerID: "newapi-gemini",
         modelID: "gemini-flash-latest",
         hasHostTools: true,
       })
-      expect(exemptDirective?.streamToDisk).toBe(false)
-      expect(exemptDirective?.stripTrailingPrefill).toBe(true)
+      expect(toolSafeDirective?.streamToDisk).toBe(false)
+      expect(toolSafeDirective?.executionMode).toBe("tool-safe")
+      expect(toolSafeDirective?.stripTrailingPrefill).toBe(true)
     } finally {
       unregister()
     }
@@ -529,6 +559,287 @@ describe("OpenTrope Core Runtime Bridge — Builtin Skills, 7 Subagents & Live H
     } finally {
       unregisterA()
       unregisterB()
+    }
+  })
+
+  test("preserves tool calls, reasoning, media parts on Tool-Safe turns and respects build_preset off/light/full", async () => {
+    const dir = makeTempDir("ot-tool-safe-")
+    await initStoryWorkspace({ dir, title: "暗巷", genre: "悬疑", protagonistName: "林深" })
+    fs.writeFileSync(
+      path.join(dir, "设定", "文风.md"),
+      "# 文风标准\n\n总体要求。\n\n## 节奏控制\n短促冷硬。\n\n## 禁区清单\n不要使用网络热词。\n",
+      "utf-8",
+    )
+
+    const imported = await importStoryPreset({
+      dir,
+      fileName: "tool-safe.preset.json",
+      presetJson: {
+        name: "ToolSafePreset",
+        temperature: 1.5,
+        prompts: [
+          { identifier: "main", name: "Main", role: "system", content: "【核心文风帧】冷峻悬疑。", enabled: true },
+          { identifier: "chatHistory", name: "Chat", marker: true, enabled: true },
+          { identifier: "prefill", name: "Prefill", role: "assistant", content: "夜色微凉，", enabled: true },
+        ],
+        prompt_order: [
+          {
+            character_id: 100001,
+            order: [
+              { identifier: "main", enabled: true },
+              { identifier: "chatHistory", enabled: true },
+              { identifier: "prefill", enabled: true },
+            ],
+          },
+        ],
+        extensions: {
+          regex_scripts: [
+            {
+              id: "r_strip",
+              scriptName: "Strip debug",
+              findRegex: "/\\[DBG\\]/g",
+              replaceString: "",
+              placement: [2],
+              disabled: false,
+            },
+          ],
+        },
+      },
+    })
+
+    const toolChainMessages = [
+      Message.make({ role: "user", content: "请读取大纲后继续检查。" }),
+      Message.make({
+        role: "assistant",
+        content: [
+          ReasoningPart.make("Thinking before calling read tool"),
+          ToolCallPart.make({ id: "call_1", name: "read", input: { filePath: "大纲/总纲.md" } }),
+        ],
+      }),
+      Message.make({
+        role: "tool",
+        content: [ToolResultPart.make({ id: "call_1", name: "read", result: "第一章细纲" })],
+      }),
+    ]
+    expect(hasStructuredMessageParts(toolChainMessages)).toBe(true)
+
+    const unregister = OpenTropeHooks.register(
+      `${STORY_HOOK_ID}:${dir}`,
+      createOpenTropeStoryHookHandlers({ getDirectory: () => dir }),
+    )
+
+    try {
+      // narrative-writer WITH active tool calls MUST drop to tool-safe and preserve all tool/reasoning parts!
+      const toolTransformed = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "s-tool",
+        agentID: "narrative-writer",
+        directory: dir,
+        mode: "write",
+        rootMode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        activeSkills: ["story-long-write"],
+        presetBinding: imported.binding,
+        hasHostTools: true,
+        hasStructuredMessages: true,
+        system: ["Host Agent Prompt"],
+        messages: toolChainMessages,
+      })
+      expect(toolTransformed?.mode).toBe("tool-safe")
+      expect(toolTransformed?.messages).toBeUndefined()
+      expect(toolTransformed?.appendSystem?.join("\n")).toContain("【核心文风帧】冷峻悬疑")
+      expect(toolTransformed?.appendSystem?.join("\n")).not.toContain("夜色微凉，")
+
+      const toolDirective = await OpenTropeHooks.runBeforeCreativeGeneration({
+        sessionID: "s-tool",
+        agentID: "narrative-writer",
+        directory: dir,
+        mode: "write",
+        rootMode: "write",
+        providerID: "newapi",
+        modelID: "glm-5",
+        presetBinding: imported.binding,
+        hasHostTools: true,
+        hasStructuredMessages: true,
+      })
+      expect(toolDirective?.streamToDisk).toBe(false)
+      expect(toolDirective?.executionMode).toBe("tool-safe")
+
+      const sessionView: MutableSessionHookView = {
+        system: [SystemPart.make("Host Agent Prompt")],
+        messages: [...toolChainMessages],
+        tools: { read: { description: "read", input: {} }, edit: { description: "edit", input: {} } },
+        options: { temperature: 1.5 },
+      }
+      applyCreativeTurnToSessionContext(sessionView, {
+        ...toolDirective!,
+        appendSystem: toolTransformed?.appendSystem,
+      })
+      expect(sessionView.system.length).toBeGreaterThan(1)
+      expect(sessionView.messages.length).toBe(3)
+      expect(sessionView.messages[1]?.content).toEqual(toolChainMessages[1]!.content)
+      expect(sessionView.messages[2]?.role).toBe("tool")
+      expect(Object.keys(sessionView.tools)).toEqual(["read", "edit"])
+      expect(sessionView.options.temperature).toBe(0.7)
+
+      // build mode with buildPreset="light" mounts filtered 文风.md ONLY, skipping preset content
+      await updateStorySwitchOverlay({
+        dir,
+        mode: "build",
+        presetId: imported.presetId,
+        styleSectionOverrides: { "h2:禁区清单": false },
+      })
+      const buildLight = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "s-build-light",
+        agentID: "build",
+        directory: dir,
+        mode: "build",
+        rootMode: "build",
+        buildPreset: "light",
+        providerID: "newapi",
+        modelID: "glm-5",
+        activeSkills: [],
+        presetBinding: imported.binding,
+        hasHostTools: true,
+        system: ["Engineering Base"],
+        messages: [Message.make({ role: "user", content: [TextPart.make("Check script formatting")] })],
+      })
+      expect(buildLight?.mode).toBe("light")
+      expect(buildLight?.appendSystem?.join("\n")).toContain("短促冷硬")
+      expect(buildLight?.appendSystem?.join("\n")).not.toContain("不要使用网络热词")
+      expect(buildLight?.appendSystem?.join("\n")).not.toContain("【核心文风帧】")
+
+      // build mode with buildPreset="full" mounts bound preset in tool-safe mode
+      const buildFull = await OpenTropeHooks.runTransformScopedPrompt({
+        sessionID: "s-build-full",
+        agentID: "build",
+        directory: dir,
+        mode: "build",
+        rootMode: "build",
+        buildPreset: "full",
+        providerID: "newapi",
+        modelID: "glm-5",
+        activeSkills: [],
+        presetBinding: imported.binding,
+        hasHostTools: true,
+        system: ["Engineering Base"],
+        messages: [Message.make({ role: "user", content: "Inspect prose helper" })],
+      })
+      expect(buildFull?.mode).toBe("tool-safe")
+      expect(buildFull?.appendSystem?.join("\n")).toContain("【核心文风帧】冷峻悬疑")
+    } finally {
+      unregister()
+    }
+  })
+
+  test("inherits 2-level subagent metadata and migrates v1->v2 overlays with global defaults", async () => {
+    const dir = makeTempDir("ot-overlay-v2-")
+    const configDir = makeTempDir("ot-cfg-")
+    const prevConfigEnv = process.env.OPENTROPE_CONFIG_DIR
+    process.env.OPENTROPE_CONFIG_DIR = configDir
+
+    try {
+      await initStoryWorkspace({ dir, title: "雾港", genre: "都市", protagonistName: "陆沉" })
+      fs.writeFileSync(
+        path.join(dir, "设定", "文风.md"),
+        "# 雾港文风\n\n## 口吻\n第一人称冷静口吻。\n",
+        "utf-8",
+      )
+      await importStoryPreset({
+        dir,
+        fileName: "fog.preset.json",
+        presetJson: {
+          name: "FogPreset",
+          prompts: [
+            { identifier: "main", name: "Main", role: "system", content: "雾港主体提示词", enabled: true },
+            { identifier: "anti_rp", name: "防抢话", role: "system", content: "防抢话：禁止替{{user}}说话", enabled: true },
+            { identifier: "chatHistory", name: "Chat", marker: true, enabled: true },
+          ],
+          prompt_order: [
+            {
+              character_id: 100001,
+              order: [
+                { identifier: "main", enabled: true },
+                { identifier: "anti_rp", enabled: true },
+                { identifier: "chatHistory", enabled: true },
+              ],
+            },
+          ],
+        },
+      })
+
+      // Write a v1 .opentrope/overlays.json fixture
+      fs.mkdirSync(path.join(dir, ".opentrope"), { recursive: true })
+      fs.writeFileSync(
+        path.join(dir, ".opentrope", "overlays.json"),
+        JSON.stringify({
+          activeOverlayMode: "write",
+          selectedGreetingIndex: 0,
+          worldbookOverrides: { "wb-1": false },
+          overlaysByPreset: {
+            fog: {
+              presetId: "fog",
+              presetName: "FogPreset",
+              tavern: { mode: "tavern", promptOverrides: {}, regexOverrides: {} },
+              write: { mode: "write", promptOverrides: { anti_rp: false, main: true }, regexOverrides: {} },
+            },
+          },
+        }),
+        "utf-8",
+      )
+
+      const migrated = await getStorySwitches({ dir })
+      expect(migrated.overlay?.plan?.promptOverrides).toEqual({ anti_rp: false, main: true })
+      expect(migrated.overlay?.build?.promptOverrides).toEqual({ anti_rp: false, main: true })
+      expect(migrated.overlay?.plan?.worldbookOverrides).toEqual({ "wb-1": false })
+      expect(migrated.styleSections?.map((s) => s.id)).toEqual(["sec:preamble", "h2:口吻"])
+
+      // Persist global default in isolated OPENTROPE_CONFIG_DIR/overlays.json and verify layering
+      const globalSaved = await updateStorySwitchOverlay({
+        dir,
+        presetId: "fog",
+        mode: "plan",
+        scope: "global",
+        regexOverrides: { global_rule: false },
+      })
+      expect(globalSaved.hasGlobalDefault).toBe(true)
+      expect(fs.existsSync(path.join(configDir, "overlays.json"))).toBe(true)
+
+      const assets = loadWorkspaceRuntimeAssets(dir, {
+        mode: "plan",
+        presetId: "fog",
+        bindingOverlay: { plan: { from_binding: true } },
+      })
+      expect(assets.overlayOverride?.mode).toBe("plan")
+      expect(assets.overlayOverride?.promptOverrides).toMatchObject({
+        from_binding: true,
+        anti_rp: false,
+        main: true,
+      })
+      expect(assets.overlayOverride?.regexOverrides).toMatchObject({ global_rule: false })
+
+      // 2-level subagent lineage helper
+      const level1Meta = inheritOpenTropeSessionMetadata(
+        { agent: "write", metadata: {} },
+        ["story-long-write"],
+      )
+      const level2Meta = inheritOpenTropeSessionMetadata(
+        { agent: "general", metadata: level1Meta },
+        ["story-review"],
+      )
+      const parsedL2 = readOpenTropeSessionMetadata({ metadata: level2Meta })
+      expect(parsedL2).toEqual({
+        rootMode: "write",
+        rootAgent: "write",
+        parentAgent: "general",
+        activeSkills: ["story-long-write", "story-review"],
+      })
+
+      const buildL1Meta = inheritOpenTropeSessionMetadata({ agent: "build", metadata: {} })
+      expect(readOpenTropeSessionMetadata({ metadata: buildL1Meta })?.rootMode).toBe("build")
+    } finally {
+      if (prevConfigEnv === undefined) delete process.env.OPENTROPE_CONFIG_DIR
+      else process.env.OPENTROPE_CONFIG_DIR = prevConfigEnv
     }
   })
 })

@@ -35,7 +35,22 @@ export const OPENTROPE_ENDPOINTS = {
 // ---------------------------------------------------------------------------
 
 export type OpenTropeBookFormat = "long" | "short"
-export type OverlayProfileMode = "tavern" | "write"
+export type OverlayProfileMode = "plan" | "write" | "tavern" | "build"
+
+export interface StyleGuideSectionDto {
+  readonly id: string
+  readonly heading: string
+  readonly isPreamble: boolean
+  readonly content: string
+  readonly enabled: boolean
+}
+
+export interface PresetFileEntryDto {
+  readonly id: string
+  readonly name: string
+  readonly path: string
+  readonly scope: "project" | "global"
+}
 
 export interface JsonPatchOperationDto {
   readonly op: "add" | "remove" | "replace" | "move" | "copy" | "test"
@@ -103,14 +118,18 @@ export interface ModeSwitchOverlayDto {
   readonly mode: OverlayProfileMode
   readonly promptOverrides: Readonly<Record<string, boolean>>
   readonly regexOverrides: Readonly<Record<string, boolean>>
+  readonly worldbookOverrides?: Readonly<Record<string, boolean>>
+  readonly styleSectionOverrides?: Readonly<Record<string, boolean>>
   readonly updatedAt?: number
 }
 
 export interface PresetOverlayBundleDto {
   readonly presetId: string
   readonly presetName: string
-  readonly tavern: ModeSwitchOverlayDto
+  readonly plan?: ModeSwitchOverlayDto
   readonly write: ModeSwitchOverlayDto
+  readonly tavern: ModeSwitchOverlayDto
+  readonly build?: ModeSwitchOverlayDto
 }
 
 export type StoryTreeCategoryDto =
@@ -636,6 +655,10 @@ export interface SwitchesStateResponse {
   readonly overlay: PresetOverlayBundleDto | null
   readonly worldbookGroups: readonly WorldbookSwitchGroupDto[]
   readonly worldbookOverrides: Readonly<Record<string, boolean>>
+  readonly styleSections?: readonly StyleGuideSectionDto[]
+  readonly styleGuidePath?: string
+  readonly availablePresets?: readonly PresetFileEntryDto[]
+  readonly hasGlobalDefault?: boolean
   readonly greetings: readonly GreetingOptionDto[]
   readonly selectedGreetingIndex: number
   readonly updatedAt: string
@@ -648,9 +671,14 @@ export interface UpdateSwitchOverlayRequest {
   readonly promptOverrides?: Readonly<Record<string, boolean>>
   readonly regexOverrides?: Readonly<Record<string, boolean>>
   readonly worldbookOverrides?: Readonly<Record<string, boolean>>
+  readonly styleSectionOverrides?: Readonly<Record<string, boolean>>
   readonly selectedGreetingIndex?: number
   /** Replace override maps instead of merging when true (default false). */
   readonly replace?: boolean
+  /** Persist overrides to project `.opentrope/overlays.json` (default) or global config `overlays.json`. */
+  readonly scope?: "project" | "global"
+  /** When true, clears overrides for the target preset/mode back to recommended defaults. */
+  readonly resetToDefaults?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -733,7 +761,7 @@ export interface OpenTropeClient {
   readonly distillFloors: (req: DistillFloorsRequest) => Promise<DistillFloorsResponse>
   readonly polishFloors: (req: PolishFloorsRequest) => Promise<PolishFloorsResponse>
   readonly mergeBranch: (req: MergeBranchRequest) => Promise<MergeBranchResponse>
-  readonly getSwitches: (params?: { readonly dir?: string }) => Promise<SwitchesStateResponse>
+  readonly getSwitches: (params?: { readonly dir?: string; readonly presetId?: string }) => Promise<SwitchesStateResponse>
   readonly updateSwitchOverlay: (req: UpdateSwitchOverlayRequest) => Promise<SwitchesStateResponse>
   readonly subscribeEvents: (options: {
     readonly dir?: string
@@ -841,7 +869,7 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
     mergeBranch: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.branchMerge, { body: withDir(req) }),
     getSwitches: (params) =>
       requestJson("GET", OPENTROPE_ENDPOINTS.switches, {
-        query: { dir: params?.dir ?? options.defaultDir },
+        query: { dir: params?.dir ?? options.defaultDir, presetId: params?.presetId },
       }),
     updateSwitchOverlay: (req) =>
       requestJson("POST", OPENTROPE_ENDPOINTS.switchesOverlay, { body: withDir(req) }),

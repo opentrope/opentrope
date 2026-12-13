@@ -17,9 +17,9 @@ import {
   isObjectiveSubagent,
   listSubagentDefinitions,
   routeSkillIntent,
+  type AllStoryModes,
   type ChatMessage,
   type PresetBindingRule,
-  type StoryMode,
   type SubagentDefinition,
   type TavernPresetDocument,
 } from "@opentrope/story-core"
@@ -33,16 +33,21 @@ import { Model } from "../model.js"
 import { Provider } from "../provider.js"
 import { Skill } from "../skill.js"
 import {
+  hasStructuredMessageParts,
+  normalizeStoryOrBuildMode,
   registry as OpenTropeHookRegistry,
+  type BuildPresetMode,
   type CreativeTurnContext,
   type CreativeTurnDirective,
   type OpenTropeHookHandlers,
   type PromptScopeContext,
   type SamplingOverrides,
   type ScopedPromptTransform,
+  type TurnExecutionMode,
 } from "./hooks.js"
 import { loadWorkspaceRuntimeAssets } from "./service.js"
 import {
+  extractDefaultModelFromEntries,
   mergeOpenTropeConfig,
   resolveSlotForAgent,
   type MergedOpenTropeConfig,
@@ -190,6 +195,62 @@ export interface StoryHookFactoryOptions {
  * OpenCode's live `session.context` hook to `@opentrope/story-core`, `@opentrope/tavern-compat`,
  * and `@opentrope/story-state`.
  */
+function extractNonHistoryInjectedSystemBlocks(
+  assembled: readonly ChatMessage[],
+  history: readonly ChatMessage[],
+  latestUserPrompt: string,
+  trailingAssistantPrefill: string | null,
+): string[] {
+  const remainingConversation: ChatMessage[] = [
+    ...history,
+    ...(latestUserPrompt.trim() ? [{ role: "user" as const, content: latestUserPrompt }] : []),
+  ]
+  const consumed = new Array<boolean>(remainingConversation.length).fill(false)
+  const blocks: string[] = []
+
+  for (let i = 0; i < assembled.length; i++) {
+    const msg = assembled[i]!
+    const trimmed = msg.content.trim()
+    if (!trimmed) continue
+
+    // Never inject trailing assistant prefill into system on tool-safe / light turns
+    if (
+      i === assembled.length - 1 &&
+      msg.role === "assistant" &&
+      trailingAssistantPrefill !== null &&
+      msg.content === trailingAssistantPrefill
+    ) {
+      continue
+    }
+
+    const convIdx = remainingConversation.findIndex(
+      (item, idx) => !consumed[idx] && item.role === msg.role && item.content === msg.content,
+    )
+    if (convIdx >= 0) {
+      consumed[convIdx] = true
+      continue
+    }
+
+    blocks.push(msg.role === "system" ? trimmed : `[${msg.role}]\n${trimmed}`)
+  }
+
+  return blocks
+}
+
+function resolveOwningModeForContext(
+  ctx: {
+    readonly agentID: string
+    readonly mode?: AllStoryModes
+    readonly rootMode?: AllStoryModes
+  },
+  fallbackMode: AllStoryModes,
+): AllStoryModes {
+  if (ctx.rootMode) return ctx.rootMode
+  if (ctx.mode) return ctx.mode
+  if (normalizeStoryOrBuildMode(ctx.agentID) === "build") return "build"
+  return fallbackMode
+}
+
 export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOptions): OpenTropeHookHandlers {
   const scopeGate = new ScopeGate()
   const tavernCompat = createTavernCompatBridge()
@@ -200,16 +261,21 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
       if (!directory || !fs.existsSync(directory)) return undefined
       if (ctx.directory && path.resolve(ctx.directory) !== path.resolve(directory)) return undefined
 
-      const isSubagent = isCreativeSubagent(ctx.agentID) || isObjectiveSubagent(ctx.agentID)
-      const runtimeAssets = loadWorkspaceRuntimeAssets(directory)
-      const activeMode: StoryMode = ctx.mode ?? runtimeAssets.activeMode ?? "plan"
+      const otCfg = await options.getConfig?.()
+      const buildPreset: BuildPresetMode = ctx.buildPreset ?? otCfg?.build_preset ?? "off"
+      const prelimAssets = loadWorkspaceRuntimeAssets(directory)
+      const owningMode = resolveOwningModeForContext(ctx, prelimAssets.activeMode ?? "plan")
+      const isKnownSubagent = isCreativeSubagent(ctx.agentID) || isObjectiveSubagent(ctx.agentID)
+      const sessionKind = ctx.sessionKind ?? (isKnownSubagent ? "subagent" : "main")
       const activeSkill = detectSkillFromContext(ctx)
 
       const scope = scopeGate.evaluate({
-        mode: activeMode,
-        sessionKind: isSubagent ? "subagent" : "main",
+        mode: owningMode,
+        rootMode: ctx.rootMode ?? owningMode,
+        buildPreset,
+        sessionKind,
         activeSkill,
-        subagentName: isSubagent ? ctx.agentID : undefined,
+        subagentName: sessionKind === "subagent" ? ctx.agentID : undefined,
       })
       if (!scope.active) return undefined
 
@@ -218,10 +284,31 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
         fs.existsSync(path.join(directory, "设定")) ||
         fs.existsSync(path.join(directory, "追踪", "state.db")) ||
         Boolean(ctx.presetBinding) ||
-        Boolean(runtimeAssets.preset)
+        Boolean(prelimAssets.preset)
       if (!isStoryProject) return undefined
 
-      const resolvedPreset = resolveBoundPresetDocument(directory, ctx.presetBinding, runtimeAssets.preset)
+      const runtimeAssets = loadWorkspaceRuntimeAssets(directory, {
+        mode: owningMode,
+        bindingOverlay: ctx.presetBinding?.overlay,
+      })
+
+      const isUtility =
+        sessionKind === "utility" ||
+        ctx.requestKind === "compaction" ||
+        ctx.requestKind === "title" ||
+        ctx.requestKind === "generate"
+      const hasStructured = ctx.hasStructuredMessages ?? hasStructuredMessageParts(ctx.messages)
+      const isPureCreativeAgent = ctx.agentID === "narrative-writer" || owningMode === "tavern"
+      const executionMode: TurnExecutionMode =
+        scope.level === "light"
+          ? "light"
+          : !isUtility && isPureCreativeAgent && !hasStructured
+            ? "creative"
+            : "tool-safe"
+
+      const resolvedPreset = scope.applyTavernPreset
+        ? resolveBoundPresetDocument(directory, ctx.presetBinding, runtimeAssets.preset)
+        : undefined
       const bindings: PresetBindingRule[] = []
       const presetsMap: Record<string, TavernPresetDocument> = {}
       if (resolvedPreset) {
@@ -257,15 +344,20 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
         })
 
         const { history, latestUserPrompt } = sessionMessagesToChatHistory(ctx.messages)
-        const systemInstruction = ctx.system.filter((s) => s.trim().length > 0).join("\n\n")
+        const systemInstruction =
+          executionMode === "creative"
+            ? ctx.system.filter((s) => s.trim().length > 0).join("\n\n")
+            : ""
 
         const assembled = await assembler.assembleForTurn({
-          mode: activeMode,
-          sessionKind: isSubagent ? "subagent" : "main",
+          mode: owningMode,
+          rootMode: ctx.rootMode ?? owningMode,
+          buildPreset,
+          sessionKind,
           providerId: ctx.providerID,
           modelId: ctx.modelID,
           activeSkill,
-          subagentName: isSubagent ? ctx.agentID : undefined,
+          subagentName: sessionKind === "subagent" ? ctx.agentID : undefined,
           branchId: runtimeAssets.activeBranchId,
           systemInstruction,
           userPrompt: latestUserPrompt,
@@ -279,14 +371,32 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
           lorebookEntries: runtimeAssets.lorebookEntries as unknown as Parameters<
             ScopedPromptAssembler["assembleForTurn"]
           >[0]["lorebookEntries"],
+          styleGuideMarkdown: runtimeAssets.styleGuideMarkdown,
           overlayOverride: runtimeAssets.overlayOverride,
         })
 
         if (!assembled.scope.active || assembled.messages.length === 0) return undefined
 
+        if (executionMode === "light" || executionMode === "tool-safe") {
+          const appendSystem = extractNonHistoryInjectedSystemBlocks(
+            assembled.messages,
+            history,
+            latestUserPrompt,
+            assembled.trailingAssistantPrefill,
+          )
+          if (appendSystem.length === 0) return undefined
+          return {
+            applyPreset: true,
+            mode: executionMode,
+            appendSystem,
+            activePresetBinding: ctx.presetBinding,
+          }
+        }
+
         const payload = chatMessagesToSessionPayload(assembled.messages)
         return {
           applyPreset: true,
+          mode: "creative",
           system: payload.system.length > 0 ? payload.system : ctx.system,
           messages: payload.messages.length > 0 ? payload.messages : ctx.messages,
           activePresetBinding: ctx.presetBinding,
@@ -301,41 +411,56 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
       if (!directory || !fs.existsSync(directory)) return undefined
       if (ctx.directory && path.resolve(ctx.directory) !== path.resolve(directory)) return undefined
 
-      // Objective subagents always stay clean & tool-friendly
-      if (isObjectiveSubagent(ctx.agentID)) {
-        return ctx.hasHostTools
-          ? {
-              streamToDisk: false,
-              stripTrailingPrefill: true,
-            }
-          : undefined
+      const otCfg = await options.getConfig?.()
+      const buildPreset: BuildPresetMode = ctx.buildPreset ?? otCfg?.build_preset ?? "off"
+      const prelimAssets = loadWorkspaceRuntimeAssets(directory)
+      const owningMode = resolveOwningModeForContext(ctx, prelimAssets.activeMode ?? "plan")
+      const isKnownSubagent = isCreativeSubagent(ctx.agentID) || isObjectiveSubagent(ctx.agentID)
+      const sessionKind = ctx.sessionKind ?? (isKnownSubagent ? "subagent" : "main")
+      const scope = scopeGate.evaluate({
+        mode: owningMode,
+        rootMode: ctx.rootMode ?? owningMode,
+        buildPreset,
+        sessionKind,
+        subagentName: sessionKind === "subagent" ? ctx.agentID : undefined,
+      })
+
+      if (!scope.active) return undefined
+
+      const isUtility =
+        sessionKind === "utility" ||
+        ctx.requestKind === "compaction" ||
+        ctx.requestKind === "title" ||
+        ctx.requestKind === "generate"
+      if (scope.level === "light") {
+        return {
+          streamToDisk: false,
+          executionMode: "light",
+        }
       }
 
-      const runtimeAssets = loadWorkspaceRuntimeAssets(directory)
-      const activeMode: StoryMode = ctx.mode ?? runtimeAssets.activeMode ?? "plan"
-      const isPureCreativeTurn = ctx.agentID === "narrative-writer" || activeMode === "tavern"
-
-      const resolvedPreset = resolveBoundPresetDocument(directory, ctx.presetBinding, runtimeAssets.preset)
+      const isPureCreativeTurn =
+        !isUtility &&
+        (ctx.agentID === "narrative-writer" || owningMode === "tavern") &&
+        !ctx.hasStructuredMessages
 
       if (isPureCreativeTurn) {
+        const resolvedPreset = resolveBoundPresetDocument(directory, ctx.presetBinding, prelimAssets.preset)
         const samplingOverrides = resolvedPreset ? presetSamplingToOverrides(resolvedPreset.doc) : undefined
         return {
           streamToDisk: true,
+          executionMode: "creative",
           unmountHostTools: true,
           ...(samplingOverrides ? { samplingOverrides } : {}),
         }
       }
 
-      if (ctx.hasHostTools) {
-        const otCfg = await options.getConfig?.()
-        return {
-          streamToDisk: false,
-          clampToolTurnTemperature: otCfg?.stream_to_disk.clamp_tool_turn_temperature ?? 0.7,
-          stripTrailingPrefill: otCfg?.stream_to_disk.strip_prefill_on_tool_turns ?? true,
-        }
+      return {
+        streamToDisk: false,
+        executionMode: "tool-safe",
+        clampToolTurnTemperature: otCfg?.stream_to_disk.clamp_tool_turn_temperature ?? 0.7,
+        stripTrailingPrefill: otCfg?.stream_to_disk.strip_prefill_on_tool_turns ?? true,
       }
-
-      return undefined
     },
   }
 }
@@ -431,34 +556,6 @@ export function registerOpenTropeSubagents(
   }
 }
 
-function extractDefaultModelFromEntries(entries: readonly { readonly type: string; readonly info?: unknown }[]): ModelSelectionRef | undefined {
-  let latest: ModelSelectionRef | undefined
-  for (const entry of entries) {
-    if (entry.type !== "document" || !entry.info || typeof entry.info !== "object") continue
-    const model = (entry.info as { readonly model?: { readonly providerID?: unknown; readonly model?: unknown; readonly variant?: unknown } }).model
-    if (model && typeof model.providerID === "string" && typeof model.model === "string") {
-      latest = {
-        providerID: model.providerID,
-        model: model.model,
-        ...(typeof model.variant === "string" ? { variant: model.variant } : {}),
-      }
-    }
-  }
-  return latest
-}
-
-// ---------------------------------------------------------------------------
-// OpenTropeStoryPlugin (Auto-loaded Built-in Core Plugin)
-// ---------------------------------------------------------------------------
-
-/**
- * Auto-loaded OpenTrope core plugin (`opentrope.story`):
- * 1. Registers live `transformScopedPrompt` & `beforeCreativeGeneration` hooks onto `OpenTropeHookRegistry`
- *    so `OpenTropeModesPlugin` executes `@opentrope/story-core` + `@opentrope/tavern-compat` + `@opentrope/story-state`
- *    on every live writing/tavern session.
- * 2. Registers all 7 built-in writing subagents with slot-resolved `providerID/modelID` & permissions.
- * 3. Registers all 14 built-in `/story-*` + `/browser-cdp` skills via `Skill.Service` (composed upstream + overlay).
- */
 export const Plugin = define({
   id: STORY_HOOK_ID,
   effect: Effect.fn(function* (ctx) {

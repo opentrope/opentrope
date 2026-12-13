@@ -82,6 +82,8 @@ export {
   type PresetPromptBlockDto,
   type PresetRegexScriptDto,
   type PresetDefinitionDto,
+  type StyleGuideSectionDto,
+  type PresetFileEntryDto,
   type ModeSwitchOverlayDto,
   type PresetOverlayBundleDto,
   type StoryTreeCategoryDto,
@@ -330,7 +332,9 @@ export const layer = HttpRouter.use((router) =>
     yield* router.add(
       "GET",
       OPENTROPE_ENDPOINTS.switches,
-      jsonGetRoute(auth, (params) => getStorySwitches({ dir: queryDir(params) })),
+      jsonGetRoute(auth, (params) =>
+        getStorySwitches({ dir: queryDir(params), presetId: params.get("presetId") ?? undefined }),
+      ),
     )
     yield* router.add(
       "POST",

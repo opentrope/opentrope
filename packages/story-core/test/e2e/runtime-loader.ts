@@ -26,8 +26,28 @@ export interface CoreOpenTropeModule {
     register(id: string, handlers: Record<string, unknown>): () => void
     clear(): void
     list(): readonly string[]
-    runTransformScopedPrompt(ctx: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
-    runBeforeCreativeGeneration(ctx: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
+    runTransformScopedPrompt(ctx: Record<string, unknown>): Promise<
+      | {
+          readonly applyPreset?: boolean
+          readonly mode?: string
+          readonly appendSystem?: readonly string[]
+          readonly system?: readonly string[]
+          readonly messages?: readonly unknown[]
+          readonly activePresetBinding?: unknown
+          readonly [key: string]: unknown
+        }
+      | undefined
+    >
+    runBeforeCreativeGeneration(ctx: Record<string, unknown>): Promise<
+      | {
+          readonly streamToDisk?: boolean
+          readonly executionMode?: string
+          readonly unmountHostTools?: boolean
+          readonly stripTrailingPrefill?: boolean
+          readonly [key: string]: unknown
+        }
+      | undefined
+    >
   }
   readonly PRIMARY_MODE_SPECS: Record<
     "plan" | "write" | "tavern",
@@ -222,15 +242,15 @@ export interface OpenTropeHttpClientFacade {
     readonly newSnapshotId: string
     readonly variables: Record<string, unknown>
   }>
-  getSwitches(opts?: { dir?: string }): Promise<{
-    readonly activeOverlayMode: "tavern" | "write"
+  getSwitches(opts?: { dir?: string; presetId?: string }): Promise<{
+    readonly activeOverlayMode: "plan" | "write" | "tavern" | "build"
     readonly preset?: { readonly id: string; readonly name: string; readonly prompts: readonly Record<string, unknown>[] }
     readonly overlay: Record<string, unknown> | null
     readonly worldbookOverrides: Readonly<Record<string, boolean>>
     readonly greetings: readonly Record<string, unknown>[]
   }>
   updateSwitchOverlay(req: Record<string, unknown>): Promise<{
-    readonly activeOverlayMode: "tavern" | "write"
+    readonly activeOverlayMode: "plan" | "write" | "tavern" | "build"
     readonly overlay: Record<string, unknown> | null
     readonly worldbookOverrides: Readonly<Record<string, boolean>>
   }>

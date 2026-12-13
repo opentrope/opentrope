@@ -15,6 +15,7 @@ import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
+import { inheritOpenTropeSessionMetadata } from "../../opentrope/hooks.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
@@ -226,7 +227,7 @@ export const Plugin = {
         title: input.label ?? title(input.prompt),
         agent: info.id,
         model,
-        metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: marker },
+        metadata: { ...inheritOpenTropeSessionMetadata(parent), [CodeModeAgents.METADATA_KEY]: marker },
         // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them return their
         // structured answer.
         permissions: [
@@ -371,7 +372,7 @@ export const Plugin = {
             agent: info.id,
             model,
             // Stored permanently on the child so schema validation, read-only guards, and restart cleanup never lose it.
-            metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: markerFor(undefined) },
+            metadata: { ...inheritOpenTropeSessionMetadata(parent), [CodeModeAgents.METADATA_KEY]: markerFor(undefined) },
             // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers return
             // structured answers on any ask() turn.
             permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }],

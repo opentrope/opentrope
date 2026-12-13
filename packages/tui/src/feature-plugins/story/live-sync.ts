@@ -813,7 +813,8 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       return false
     }
 
-    const mode = detail?.mode ?? sw?.activeOverlayMode() ?? "tavern"
+    const rawMode = detail?.mode ?? sw?.activeOverlayMode() ?? "tavern"
+    const mode: "tavern" | "write" = rawMode === "tavern" ? "tavern" : "write"
     const modeOverlay = bundle[mode]
     sw?.setActionState({ busy: `正在保存 ${mode} 档无损 Overlay…`, error: null })
 

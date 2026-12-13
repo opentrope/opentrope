@@ -9,6 +9,10 @@
 
 export type StoryMode = "plan" | "write" | "tavern"
 
+export type AllStoryModes = StoryMode | "build"
+
+export type BuildPresetMode = "off" | "light" | "full"
+
 export type BookFormat = "long" | "short"
 
 export type ModelSlotName = "main" | "planner" | "logistics"
@@ -68,9 +72,13 @@ export interface PresetBindingRule {
 }
 
 export interface PresetOverlayConfig {
-  mode?: "tavern" | "write"
+  mode?: AllStoryModes
   disableIdentifiers?: string[]
   enableIdentifiers?: string[]
+  promptOverrides?: Record<string, boolean>
+  regexOverrides?: Record<string, boolean>
+  worldbookOverrides?: Record<string, boolean>
+  styleSectionOverrides?: Record<string, boolean>
   disableCategories?: OverlayFilterCategory[]
   stripTrailingPrefill?: boolean
 }

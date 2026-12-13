@@ -8,6 +8,7 @@ import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
+import { inheritOpenTropeSessionMetadata } from "../../opentrope/hooks.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
@@ -148,6 +149,7 @@ export const Plugin = {
                     title: input.description,
                     agent: agent.id,
                     model,
+                    metadata: inheritOpenTropeSessionMetadata(parent),
                   })
                   .pipe(
                     Effect.mapError(

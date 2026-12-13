@@ -12,10 +12,12 @@
  */
 
 import type {
+  AllStoryModes,
   OverlayFilterCategory,
   PresetOrderItem,
   PresetOverlayConfig,
   PresetPromptEntry,
+  PresetRegexScript,
   TavernPresetDocument,
 } from "../types.ts"
 
@@ -27,13 +29,14 @@ export interface FilteredBlockMatch {
 }
 
 export interface OverlayResolutionResult {
-  mode: "tavern" | "write"
+  mode: AllStoryModes
   /**
    * Deep-cloned preset document with updated prompt_order & prompt enabled flags.
    * The input preset document is NEVER mutated.
    */
   effectivePreset: TavernPresetDocument
   orderedActivePrompts: PresetPromptEntry[]
+  effectiveRegexScripts: PresetRegexScript[]
   disabledByOverlay: FilteredBlockMatch[]
   manuallyDisabled: string[]
   manuallyEnabled: string[]
@@ -149,7 +152,7 @@ export class DualModeOverlayFilter {
    */
   apply(
     sourcePreset: TavernPresetDocument,
-    mode: "tavern" | "write",
+    mode: AllStoryModes,
     config?: PresetOverlayConfig,
     preferredCharacterId = 100001,
   ): OverlayResolutionResult {
@@ -161,11 +164,12 @@ export class DualModeOverlayFilter {
 
     const baseOrder = selectOrderList(cloned, preferredCharacterId)
     const activeCategories = new Set<OverlayFilterCategory>(
-      mode === "write"
-        ? (config?.disableCategories ?? DEFAULT_WRITE_MODE_CATEGORIES)
-        : (config?.disableCategories ?? []),
+      mode === "tavern"
+        ? (config?.disableCategories ?? [])
+        : (config?.disableCategories ?? DEFAULT_WRITE_MODE_CATEGORIES),
     )
 
+    const promptOverrides = config?.promptOverrides ?? {}
     const forceEnable = new Set(config?.enableIdentifiers ?? [])
     const forceDisable = new Set(config?.disableIdentifiers ?? [])
 
@@ -184,6 +188,11 @@ export class DualModeOverlayFilter {
       } else if (forceEnable.has(item.identifier)) {
         if (!effectiveEnabled) manuallyEnabled.push(item.identifier)
         effectiveEnabled = true
+      } else if (Object.hasOwn(promptOverrides, item.identifier)) {
+        const nextFlag = Boolean(promptOverrides[item.identifier])
+        if (effectiveEnabled && !nextFlag) manuallyDisabled.push(item.identifier)
+        if (!effectiveEnabled && nextFlag) manuallyEnabled.push(item.identifier)
+        effectiveEnabled = nextFlag
       } else if (effectiveEnabled && entry && activeCategories.size > 0) {
         const detection = detectCategories(entry, activeCategories)
         if (detection.categories.length > 0) {
@@ -227,10 +236,24 @@ export class DualModeOverlayFilter {
       ]
     }
 
+    const regexOverrides = config?.regexOverrides ?? {}
+    const effectiveRegexScripts: PresetRegexScript[] = (cloned.extensions?.regex_scripts ?? []).map((script, idx) => {
+      const key = script.id || script.scriptName || `regex_${idx}`
+      if (!Object.hasOwn(regexOverrides, key)) return { ...script }
+      return {
+        ...script,
+        disabled: !regexOverrides[key],
+      }
+    })
+    if (cloned.extensions?.regex_scripts) {
+      cloned.extensions.regex_scripts = effectiveRegexScripts
+    }
+
     return {
       mode,
       effectivePreset: cloned,
       orderedActivePrompts,
+      effectiveRegexScripts,
       disabledByOverlay,
       manuallyDisabled,
       manuallyEnabled,

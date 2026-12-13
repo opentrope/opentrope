@@ -15,6 +15,8 @@ import {
   ScopedPromptAssembler,
   createStoryStateBridge,
   createTavernCompatBridge,
+  filterStyleGuideSections,
+  parseStyleGuideMarkdown,
   type TavernPresetDocument,
 } from "../src/index.ts"
 
@@ -131,9 +133,10 @@ describe("ScopeGate", () => {
     expect(res.applyVariables).toBe(true)
   })
 
-  test("activates ONLY for writing-orchestration skills (story, story-long-write) in main session", () => {
+  test("auto-applies for plan/write/tavern across main, subagents, and utility; isolates build by default", () => {
     const storyRes = gate.evaluate({ mode: "write", sessionKind: "main", activeSkill: "story" })
     expect(storyRes.active).toBe(true)
+    expect(storyRes.level).toBe("full")
     expect(storyRes.overlayMode).toBe("write")
 
     const longRes = gate.evaluate({
@@ -142,53 +145,95 @@ describe("ScopeGate", () => {
       activeSkill: "story-long-write",
     })
     expect(longRes.active).toBe(true)
-    expect(longRes.overlayMode).toBe("write")
+    expect(longRes.overlayMode).toBe("plan")
 
-    // Lean short-story skill & plain chat MUST be exempt
+    // Plain chat in plan/write/tavern auto-applies preset + style
+    const plainPlanRes = gate.evaluate({
+      mode: "plan",
+      sessionKind: "main",
+      activeSkill: null,
+    })
+    expect(plainPlanRes.active).toBe(true)
+    expect(plainPlanRes.overlayMode).toBe("plan")
+
+    // Lean short-story skill outside tavern stays exempt
     const shortRes = gate.evaluate({
       mode: "write",
       sessionKind: "main",
       activeSkill: "story-short-write",
     })
     expect(shortRes.active).toBe(false)
+    expect(shortRes.level).toBe("none")
     expect(shortRes.overlayMode).toBe("none")
 
-    const plainChatRes = gate.evaluate({
-      mode: "plan",
-      sessionKind: "main",
-      activeSkill: null,
+    // Build defaults to off across main/subagent/utility, and supports light / full
+    const buildOff = gate.evaluate({ mode: "build", sessionKind: "main", buildPreset: "off" })
+    expect(buildOff.active).toBe(false)
+    expect(buildOff.level).toBe("none")
+
+    const buildSubagentOff = gate.evaluate({
+      mode: "write",
+      rootMode: "build",
+      sessionKind: "subagent",
+      subagentName: "narrative-writer",
+      buildPreset: "off",
     })
-    expect(plainChatRes.active).toBe(false)
+    expect(buildSubagentOff.active).toBe(false)
+
+    const buildLight = gate.evaluate({ mode: "build", sessionKind: "utility", buildPreset: "light" })
+    expect(buildLight.active).toBe(true)
+    expect(buildLight.level).toBe("light")
+    expect(buildLight.applyTavernPreset).toBe(false)
+    expect(buildLight.applyStyleGuide).toBe(true)
+
+    const buildFull = gate.evaluate({ mode: "build", sessionKind: "main", buildPreset: "full" })
+    expect(buildFull.active).toBe(true)
+    expect(buildFull.level).toBe("full")
+    expect(buildFull.applyTavernPreset).toBe(true)
+    expect(buildFull.overlayMode).toBe("build")
   })
 
-  test("activates for creative subagents and strictly exempts objective subagents", () => {
-    for (const creative of ["story-architect", "narrative-writer", "character-designer"] as const) {
-      const res = gate.evaluate({
-        mode: "write",
-        sessionKind: "subagent",
-        subagentName: creative,
-      })
-      expect(res.active).toBe(true)
-      expect(res.overlayMode).toBe("write")
-    }
-
-    for (const objective of [
+  test("inherits parent rootMode for all subagents and utility calls", () => {
+    for (const subagent of [
+      "story-architect",
+      "narrative-writer",
+      "character-designer",
       "consistency-checker",
       "chapter-extractor",
       "story-explorer",
       "story-researcher",
     ] as const) {
-      // Exempt even if outer mode is tavern!
-      const res = gate.evaluate({
-        mode: "tavern",
+      const writeRes = gate.evaluate({
+        mode: "write",
+        rootMode: "write",
         sessionKind: "subagent",
-        subagentName: objective,
+        subagentName: subagent,
       })
-      expect(res.active).toBe(false)
-      expect(res.applyTavernPreset).toBe(false)
-      expect(res.applyWorldInfo).toBe(false)
-      expect(res.applyVariables).toBe(false)
+      expect(writeRes.active).toBe(true)
+      expect(writeRes.overlayMode).toBe("write")
+
+      const tavernRes = gate.evaluate({
+        mode: "write",
+        rootMode: "tavern",
+        sessionKind: "subagent",
+        subagentName: subagent,
+      })
+      expect(tavernRes.active).toBe(true)
+      expect(tavernRes.overlayMode).toBe("tavern")
+
+      const buildRes = gate.evaluate({
+        mode: "write",
+        rootMode: "build",
+        buildPreset: "off",
+        sessionKind: "subagent",
+        subagentName: subagent,
+      })
+      expect(buildRes.active).toBe(false)
     }
+
+    const utilPlan = gate.evaluate({ mode: "plan", rootMode: "plan", sessionKind: "utility" })
+    expect(utilPlan.active).toBe(true)
+    expect(utilPlan.overlayMode).toBe("plan")
   })
 })
 
@@ -294,6 +339,55 @@ describe("DualModeOverlayFilter", () => {
     expect(activeIds).toContain("rp_choices")
     expect(activeIds).not.toContain("literary_craft")
     expect(pinnedWrite.manuallyDisabled).toContain("literary_craft")
+
+    // Prompt overrides + regexOverrides + 4-mode isolation
+    const planOverlay = filter.apply(source, "plan", {
+      promptOverrides: { literary_craft: false, rp_choices: true },
+      regexOverrides: { "Strip debug tag": false },
+    })
+    const planIds = planOverlay.orderedActivePrompts.map((p) => p.identifier)
+    expect(planIds).toContain("rp_choices")
+    expect(planIds).not.toContain("literary_craft")
+    expect(planOverlay.effectiveRegexScripts[0]?.disabled).toBe(true)
+    expect(source.extensions?.regex_scripts?.[0]?.disabled).toBe(false)
+  })
+})
+
+describe("parseStyleGuideMarkdown & filterStyleGuideSections", () => {
+  test("splits on H2 outside fences, deduplicates headings, and applies overrides", () => {
+    const md = [
+      "# 书稿文风规范",
+      "",
+      "总体基调：克制冷峻。",
+      "",
+      "## 叙事视角",
+      "第三人称有限视角。",
+      "",
+      "## 对话节奏",
+      "```markdown",
+      "## 代码块内的假标题不应切分",
+      "```",
+      "短句为主。",
+      "",
+      "## 对话节奏",
+      "补充：少用感叹号。",
+    ].join("\n")
+
+    const parsed = parseStyleGuideMarkdown(md)
+    expect(parsed.title).toBe("书稿文风规范")
+    expect(parsed.sections.map((s) => s.id)).toEqual([
+      "sec:preamble",
+      "h2:叙事视角",
+      "h2:对话节奏",
+      "h2:对话节奏#2",
+    ])
+
+    const filtered = filterStyleGuideSections(parsed, { "h2:对话节奏": false })
+    expect(filtered.enabledIds).toEqual(["sec:preamble", "h2:叙事视角", "h2:对话节奏#2"])
+    expect(filtered.disabledIds).toEqual(["h2:对话节奏"])
+    expect(filtered.text).toContain("总体基调")
+    expect(filtered.text).not.toContain("代码块内的假标题不应切分")
+    expect(filtered.text).toContain("少用感叹号")
   })
 })
 
@@ -321,9 +415,10 @@ describe("ScopedPromptAssembler (live integration with story-state + tavern-comp
         tavernCompat: tavernBridge,
       })
 
-      // Objective subagent MUST bypass preset & WorldInfo completely
-      const objCtx = await assembler.assembleForTurn({
+      // Inheriting subagent (consistency-checker under write) mounts preset + WorldInfo
+      const subagentCtx = await assembler.assembleForTurn({
         mode: "write",
+        rootMode: "write",
         sessionKind: "subagent",
         subagentName: "consistency-checker",
         providerId: "newapi",
@@ -331,9 +426,55 @@ describe("ScopedPromptAssembler (live integration with story-state + tavern-comp
         systemInstruction: "Audit factual consistency only.",
         userPrompt: "Check chapter 2.",
       })
-      expect(objCtx.scope.active).toBe(false)
-      expect(objCtx.route).toBeNull()
-      expect(objCtx.messages.length).toBe(2)
+      expect(subagentCtx.scope.active).toBe(true)
+      expect(subagentCtx.scope.overlayMode).toBe("write")
+      expect(subagentCtx.route?.preset.name).toBe("GemPreset")
+
+      // Build mode with build_preset="off" MUST stay completely exempt
+      const buildOffCtx = await assembler.assembleForTurn({
+        mode: "build",
+        rootMode: "build",
+        buildPreset: "off",
+        sessionKind: "main",
+        providerId: "newapi",
+        modelId: "gemini-2.5-pro",
+        systemInstruction: "Debug TypeScript code.",
+        userPrompt: "Fix build failure.",
+      })
+      expect(buildOffCtx.scope.active).toBe(false)
+      expect(buildOffCtx.route).toBeNull()
+      expect(buildOffCtx.messages.length).toBe(2)
+
+      // Build mode with build_preset="light" injects filtered 文风.md + WorldInfo only
+      const buildLightCtx = await assembler.assembleForTurn({
+        mode: "build",
+        buildPreset: "light",
+        sessionKind: "main",
+        providerId: "newapi",
+        modelId: "gemini-2.5-pro",
+        styleGuideMarkdown: "# 文风\n\n## 用词\n简练\n\n## 禁区\n勿用华丽辞藻",
+        overlayOverride: { styleSectionOverrides: { "h2:禁区": false } },
+        userPrompt: "检查霜刃阁章节格式。",
+        lorebookEntries: [
+          {
+            id: 1,
+            keys: ["霜刃阁"],
+            comment: "霜刃阁设定",
+            content: "霜刃阁位于北城悬崖，入阁者须验青铜令牌。",
+            insertion_order: 50,
+            enabled: true,
+            position: "before_char",
+          },
+        ],
+      })
+      expect(buildLightCtx.scope.level).toBe("light")
+      expect(buildLightCtx.route).toBeNull()
+      expect(buildLightCtx.trailingAssistantPrefill).toBeNull()
+      expect(buildLightCtx.activatedStyleSectionIds).toEqual(["sec:preamble", "h2:用词"])
+      const lightText = buildLightCtx.messages.map((m) => m.content).join("\n")
+      expect(lightText).toContain("简练")
+      expect(lightText).not.toContain("勿用华丽辞藻")
+      expect(lightText).toContain("霜刃阁位于北城悬崖")
 
       // Creative subagent activates WorldInfo via state variable '霜刃阁' + write overlay
       const creativeCtx = await assembler.assembleForTurn({

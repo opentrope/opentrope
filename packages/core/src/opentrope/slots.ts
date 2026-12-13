@@ -305,6 +305,18 @@ export const watchSubscriptionLogins = Effect.fn("OpenTropeSlots.watchSubscripti
   )
 })
 
+export function extractDefaultModelFromEntries(entries: readonly Entry[]): ModelSelectionRef | undefined {
+  let latest: ModelSelectionRef | undefined
+  for (const entry of entries) {
+    if (entry.type !== "document" || !entry.info || typeof entry.info !== "object") continue
+    const model = entry.info.model
+    if (model && typeof model.providerID === "string" && typeof model.model === "string") {
+      latest = toRef(model)
+    }
+  }
+  return latest
+}
+
 function toRef(selection: ConfigModel.Selection): ModelSelectionRef {
   return {
     providerID: String(selection.providerID),

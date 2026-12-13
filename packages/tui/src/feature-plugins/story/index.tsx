@@ -65,6 +65,7 @@ export interface StorySessionRuntime {
   readonly refreshWorkspace: (dir?: string) => Promise<boolean>
   readonly attachServerConnection: (connection: StoryServerConnection | undefined) => void
   readonly attachConfigDocuments: (docs: readonly { readonly type: string; readonly info?: unknown }[] | undefined) => void
+  readonly attachAgentSetter: (setter: ((id: string) => void) | undefined) => void
   readonly setActiveSessionDirectory: (dir: string | undefined) => void
   readonly dispose: () => void
 }
@@ -109,6 +110,7 @@ export function createStoryRuntime(
 
   const hostDataDirect = useContext(DataContext)
   const hostClientDirect = useContext(ClientContext)
+  let attachedAgentSetter: ((id: string) => void) | undefined
 
   const resolveConnection = (): StoryServerConnection | undefined => {
     const injected = options?.getConnection?.()
@@ -197,10 +199,7 @@ export function createStoryRuntime(
 
   const createWiredSwitchController = (input: {
     readonly preset: PresetDefinition
-    readonly initialOverlay?: {
-      readonly tavern: NonNullable<SwitchesStateResponse["overlay"]>["tavern"]
-      readonly write: NonNullable<SwitchesStateResponse["overlay"]>["write"]
-    }
+    readonly initialOverlay?: Parameters<typeof createSwitchPanelController>[0]["initialOverlay"]
     readonly initialMode: "tavern" | "write"
     readonly initialWorldbookGroups: readonly WorldbookSwitchGroup[]
     readonly initialGreetings: readonly GreetingOption[]
@@ -249,16 +248,20 @@ export function createStoryRuntime(
       regexScripts: [],
     }
     const overlay = res.overlay
-      ? { tavern: res.overlay.tavern, write: res.overlay.write }
+      ? {
+          tavern: { ...res.overlay.tavern, mode: "tavern" as const },
+          write: { ...res.overlay.write, mode: "write" as const },
+        }
       : undefined
 
+    const initialOverlayMode = res.activeOverlayMode === "tavern" ? "tavern" : "write"
     const existing = switchController()
     if (!existing) {
       setSwitchController(
         createWiredSwitchController({
           preset,
           initialOverlay: overlay,
-          initialMode: res.activeOverlayMode,
+          initialMode: initialOverlayMode,
           initialWorldbookGroups: res.worldbookGroups,
           initialGreetings: res.greetings,
           initialGreetingIndex: res.selectedGreetingIndex,
@@ -270,7 +273,7 @@ export function createStoryRuntime(
     existing.syncState({
       preset: res.preset,
       overlay,
-      activeOverlayMode: res.activeOverlayMode,
+      activeOverlayMode: initialOverlayMode,
       worldbookGroups: res.worldbookGroups,
       greetings: res.greetings,
       selectedGreetingIndex: res.selectedGreetingIndex,
@@ -376,12 +379,14 @@ export function createStoryRuntime(
 
   const setModeSynced = (next: PrimaryMode) => {
     mode.setMode(next)
+    attachedAgentSetter?.(next)
     const sw = switchController()
     if (sw) sw.setActiveOverlayMode(next === "tavern" ? "tavern" : "write")
   }
 
   const cycleModeSynced = (): PrimaryMode => {
     const next = mode.cycleMode(1)
+    attachedAgentSetter?.(next)
     const sw = switchController()
     if (sw) sw.setActiveOverlayMode(next === "tavern" ? "tavern" : "write")
     return next
@@ -408,6 +413,9 @@ export function createStoryRuntime(
     refreshWorkspace,
     attachServerConnection: setAttachedConnection,
     attachConfigDocuments: setAttachedConfigDocs,
+    attachAgentSetter: (setter) => {
+      attachedAgentSetter = setter
+    },
     setActiveSessionDirectory: setSessionDir,
     dispose: () => live.disconnect(),
   }
@@ -468,6 +476,17 @@ export function StoryComposerModeBar(props: {
   })
 
   createEffect(() => {
+    props.runtime.attachAgentSetter((id) => {
+      if (local.agent.list().some((a) => a.id === id)) {
+        local.agent.set(id)
+      }
+    })
+    onCleanup(() => {
+      props.runtime.attachAgentSetter(undefined)
+    })
+  })
+
+  createEffect(() => {
     const id = activeAgentId()
     if (isPrimaryMode(id) && props.runtime.storyActive()) {
       props.runtime.bundle.mode.syncMode(id)
@@ -482,19 +501,20 @@ export function StoryComposerModeBar(props: {
     }),
   )
 
+  const isBuildIsolated = createMemo(() => activeAgentId() === "build")
   const theme = createMemo(() => adaptHostThemeToStoryPalette(props.context.theme))
 
   return (
     <Show when={visible()}>
       <box paddingBottom={1}>
+        <Show when={isBuildIsolated()}>
+          <text fg={theme().textMuted}>[build · isolated preset mode]</text>
+        </Show>
         <ModeTabBar
           controller={{
             ...props.runtime.bundle.mode,
             setMode(next) {
               props.runtime.setModeSynced(next)
-              if (local.agent.list().some((a) => a.id === next)) {
-                local.agent.set(next)
-              }
             },
           }}
           theme={theme()}

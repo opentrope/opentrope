@@ -407,28 +407,51 @@ describe("OpenTrope W6 Full-Chain E2E (Wired Runtime + HTTP/SSE + CLI + Mock Pro
             expect(liveSessionCtx.tools.read).toBeDefined()
             expect(liveSessionCtx.options.temperature).toBe(1.65)
 
-            // Objective subagent (`consistency-checker`) MUST be exempt from Tavern preset & clamp temperature!
+            // Inheriting subagent (`consistency-checker` in `write`) mounts preset in Tool-Safe mode;
+            // isolated `build` mode (`buildPreset: "off"`) stays 100% exempt.
             const objTransformed = await core.OpenTropeHooks.runTransformScopedPrompt({
               sessionID: "e2e-sess-2",
               agentID: "consistency-checker",
               mode: "write",
+              rootMode: "write",
+              sessionKind: "subagent",
               providerID: "test-gemini",
               modelID: "gemini-flash-latest",
               activeSkills: [],
               system: ["Check consistency."],
               messages: [{ role: "user", content: "Audit chapter 1." }],
             })
-            expect(objTransformed).toBeUndefined()
+            expect(objTransformed?.applyPreset).toBe(true)
+            expect(objTransformed?.mode).toBe("tool-safe")
+            expect(objTransformed?.appendSystem?.length).toBeGreaterThan(0)
+            expect(objTransformed?.messages).toBeUndefined()
+
+            const buildExemptTransformed = await core.OpenTropeHooks.runTransformScopedPrompt({
+              sessionID: "e2e-sess-build",
+              agentID: "build",
+              mode: "build",
+              rootMode: "build",
+              buildPreset: "off",
+              providerID: "test-gemini",
+              modelID: "gemini-flash-latest",
+              activeSkills: [],
+              system: ["Fix TypeScript errors."],
+              messages: [{ role: "user", content: "Run check." }],
+            })
+            expect(buildExemptTransformed).toBeUndefined()
 
             const objDirective = await core.OpenTropeHooks.runBeforeCreativeGeneration({
               sessionID: "e2e-sess-2",
               agentID: "consistency-checker",
               mode: "write",
+              rootMode: "write",
+              sessionKind: "subagent",
               providerID: "test-gemini",
               modelID: "gemini-flash-latest",
               hasHostTools: true,
             })
             expect(objDirective?.streamToDisk).toBe(false)
+            expect(objDirective?.executionMode).toBe("tool-safe")
             expect(objDirective?.stripTrailingPrefill).toBe(true)
           } finally {
             unregister()

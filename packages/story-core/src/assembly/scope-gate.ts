@@ -2,30 +2,25 @@
  * @opentrope/story-core — Strict Scoped Prompt Assembly Guard
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Enforces strict scope gating for Tavern Preset + World Info + Variable assembly:
- * - ACTIVE ONLY when:
- *     1) Active primary mode is `tavern`, OR
- *     2) Main session activates a long-form writing orchestration skill (`story`, `story-long-write`), OR
- *     3) Dispatched subagent is a creative subagent (`story-architect`, `narrative-writer`, `character-designer`).
- * - EXEMPT when:
- *     1) Plain chat session with no active writing-orchestration skill,
- *     2) Lean short-story writing (`story-short-write`) or non-orchestration skills,
- *     3) Objective / analytical subagents (`consistency-checker`, `chapter-extractor`,
- *        `story-explorer`, `story-researcher`).
+ * Evaluates preset, style-guide (`文风.md`), World Info, and variable scope:
+ * - Primary story modes (`plan`, `write`, `tavern`) auto-apply across main sessions,
+ *   spawned subagents (inheriting rootMode), and utility requests (`compaction`,
+ *   `title`, `summary`), except lean `story-short-write` outside `tavern`.
+ * - Coding mode (`build`) is isolated by default (`build_preset = "off"`) and
+ *   supports opt-in `"light"` (style + WorldInfo + variables) or `"full"` (Tool-Safe preset).
  */
 
-import type { SkillName, StoryMode, SubagentName } from "../types.ts"
-import { isCreativeSubagent, isObjectiveSubagent } from "../registry/subagents.ts"
-import { isTavernScopeSkill } from "../registry/skills.ts"
+import type { AllStoryModes, BuildPresetMode, SkillName, SubagentName } from "../types.ts"
 
 export interface ScopeGateContext {
-  mode: StoryMode
-  sessionKind: "main" | "subagent"
+  mode: AllStoryModes
+  sessionKind: "main" | "subagent" | "utility"
+  rootMode?: AllStoryModes
+  buildPreset?: BuildPresetMode
   activeSkill?: SkillName | string | null
   subagentName?: SubagentName | string | null
   /**
-   * Optional explicit override flag for short-story or custom experimental runs.
-   * Defaults to false so short-story mode stays strictly lean.
+   * Optional explicit override flag for experimental runs.
    */
   forceEnable?: boolean
   forceDisable?: boolean
@@ -33,11 +28,13 @@ export interface ScopeGateContext {
 
 export interface ScopeGateDecision {
   active: boolean
+  level: "none" | "light" | "full"
   reason: string
   applyTavernPreset: boolean
+  applyStyleGuide: boolean
   applyWorldInfo: boolean
   applyVariables: boolean
-  overlayMode: "tavern" | "write" | "none"
+  overlayMode: AllStoryModes | "none"
 }
 
 export class ScopeGate {
@@ -45,94 +42,91 @@ export class ScopeGate {
     if (ctx.forceDisable) {
       return {
         active: false,
+        level: "none",
         reason: "Explicitly disabled by caller override",
         applyTavernPreset: false,
+        applyStyleGuide: false,
         applyWorldInfo: false,
         applyVariables: false,
         overlayMode: "none",
       }
     }
 
-    // Rule 1: Subagent sessions follow strict creative vs objective classification
-    // (objective subagents are ALWAYS exempt, even if invoked while main session is in tavern/write mode)
-    if (ctx.sessionKind === "subagent") {
-      if (isObjectiveSubagent(ctx.subagentName ?? undefined)) {
+    const owningMode: AllStoryModes = ctx.rootMode ?? ctx.mode
+
+    if (ctx.forceEnable) {
+      return {
+        active: true,
+        level: "full",
+        reason: `Explicitly enabled by caller override with '${owningMode}' overlay`,
+        applyTavernPreset: true,
+        applyStyleGuide: true,
+        applyWorldInfo: true,
+        applyVariables: true,
+        overlayMode: owningMode,
+      }
+    }
+
+    if (owningMode === "build") {
+      const buildPreset: BuildPresetMode = ctx.buildPreset ?? "off"
+      if (buildPreset === "off") {
         return {
           active: false,
-          reason: `Objective subagent '${ctx.subagentName}' is strictly exempt from Tavern Preset/WorldInfo/Variable assembly`,
+          level: "none",
+          reason: "Build mode is isolated with build_preset='off'",
           applyTavernPreset: false,
+          applyStyleGuide: false,
           applyWorldInfo: false,
           applyVariables: false,
           overlayMode: "none",
         }
       }
-
-      if (isCreativeSubagent(ctx.subagentName ?? undefined)) {
-        const overlayMode = ctx.mode === "tavern" ? "tavern" : "write"
+      if (buildPreset === "light") {
         return {
           active: true,
-          reason: `Creative subagent '${ctx.subagentName}' mounts Tavern Preset + WorldInfo + Variables with '${overlayMode}' overlay`,
-          applyTavernPreset: true,
+          level: "light",
+          reason: "Build mode with build_preset='light' mounts style guide, WorldInfo, and variable summary only",
+          applyTavernPreset: false,
+          applyStyleGuide: true,
           applyWorldInfo: true,
           applyVariables: true,
-          overlayMode,
+          overlayMode: "build",
         }
       }
+      return {
+        active: true,
+        level: "full",
+        reason: "Build mode with build_preset='full' mounts Tool-Safe Tavern Preset + style assembly",
+        applyTavernPreset: true,
+        applyStyleGuide: true,
+        applyWorldInfo: true,
+        applyVariables: true,
+        overlayMode: "build",
+      }
+    }
 
+    if (ctx.activeSkill === "story-short-write" && owningMode !== "tavern") {
       return {
         active: false,
-        reason: `Unregistered subagent '${ctx.subagentName ?? "unknown"}' is exempt by default`,
+        level: "none",
+        reason: "Lean short-story skill 'story-short-write' stays exempt from Tavern Preset assembly",
         applyTavernPreset: false,
+        applyStyleGuide: false,
         applyWorldInfo: false,
         applyVariables: false,
         overlayMode: "none",
       }
     }
 
-    // Rule 2: Main session in `tavern` mode always activates full Tavern assembly with `tavern` overlay
-    if (ctx.mode === "tavern") {
-      return {
-        active: true,
-        reason: "Main session in 'tavern' primary mode activates full Tavern Preset + WorldInfo + Variable assembly",
-        applyTavernPreset: true,
-        applyWorldInfo: true,
-        applyVariables: true,
-        overlayMode: "tavern",
-      }
-    }
-
-    // Rule 3: Main session in `plan` or `write` mode activates ONLY for writing-orchestration skills
-    // (`story`, `story-long-write`); plain chat & lean `story-short-write` stay strictly exempt.
-    if (ctx.activeSkill && isTavernScopeSkill(ctx.activeSkill)) {
-      return {
-        active: true,
-        reason: `Main session with active writing-orchestration skill '${ctx.activeSkill}' mounts Tavern assembly with 'write' overlay`,
-        applyTavernPreset: true,
-        applyWorldInfo: true,
-        applyVariables: true,
-        overlayMode: "write",
-      }
-    }
-
-    if (ctx.forceEnable) {
-      return {
-        active: true,
-        reason: "Explicitly enabled by caller override",
-        applyTavernPreset: true,
-        applyWorldInfo: true,
-        applyVariables: true,
-        overlayMode: "write",
-      }
-    }
-
-    const skillDesc = ctx.activeSkill ? `skill '${ctx.activeSkill}'` : "plain chat (no active skill)"
     return {
-      active: false,
-      reason: `Main session in '${ctx.mode}' mode with ${skillDesc} is exempt from Tavern Preset assembly`,
-      applyTavernPreset: false,
-      applyWorldInfo: false,
-      applyVariables: false,
-      overlayMode: "none",
+      active: true,
+      level: "full",
+      reason: `Mode '${owningMode}' (${ctx.sessionKind}${ctx.subagentName ? `:${ctx.subagentName}` : ""}) auto-applies preset + style + WorldInfo + variables`,
+      applyTavernPreset: true,
+      applyStyleGuide: true,
+      applyWorldInfo: true,
+      applyVariables: true,
+      overlayMode: owningMode,
     }
   }
 }

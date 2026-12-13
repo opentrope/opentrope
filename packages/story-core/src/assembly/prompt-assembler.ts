@@ -9,6 +9,8 @@
  */
 
 import type {
+  AllStoryModes,
+  BuildPresetMode,
   CharacterCardV3Document,
   ChatMessage,
   LorebookEntryRecord,
@@ -16,7 +18,6 @@ import type {
   PresetRegexScript,
   PresetSamplingParams,
   SkillName,
-  StoryMode,
   StoryStateBridge,
   SubagentName,
   TavernCompatBridge,
@@ -25,12 +26,15 @@ import type {
 import { DualModeOverlayFilter, type OverlayResolutionResult } from "./overlay-filter.ts"
 import { ConcurrentPresetRouter, type ResolvedPresetRoute } from "./preset-router.ts"
 import { ScopeGate, type ScopeGateDecision } from "./scope-gate.ts"
+import { filterStyleGuideSections, parseStyleGuideMarkdown } from "./style-guide.ts"
 
 export interface PromptAssemblyRequest {
-  mode: StoryMode
-  sessionKind: "main" | "subagent"
+  mode: AllStoryModes
+  sessionKind: "main" | "subagent" | "utility"
   providerId: string
   modelId: string
+  rootMode?: AllStoryModes
+  buildPreset?: BuildPresetMode
   activeSkill?: SkillName | string | null
   subagentName?: SubagentName | string | null
   branchId?: string
@@ -40,6 +44,7 @@ export interface PromptAssemblyRequest {
   characterCard?: CharacterCardV3Document | null
   protagonistCard?: CharacterCardV3Document | null
   lorebookEntries?: LorebookEntryRecord[]
+  styleGuideMarkdown?: string | null
   overlayOverride?: PresetOverlayConfig
   forceEnableScope?: boolean
   forceDisableScope?: boolean
@@ -53,6 +58,8 @@ export interface AssembledTurnContext {
   sampling: PresetSamplingParams
   regexScripts: PresetRegexScript[]
   activatedWorldInfoIds: Array<string | number>
+  activatedStyleSectionIds: string[]
+  styleText?: string
   trailingAssistantPrefill: string | null
 }
 
@@ -146,6 +153,8 @@ export class ScopedPromptAssembler {
     const scope = this.scopeGate.evaluate({
       mode: request.mode,
       sessionKind: request.sessionKind,
+      rootMode: request.rootMode,
+      buildPreset: request.buildPreset,
       activeSkill: request.activeSkill,
       subagentName: request.subagentName,
       forceEnable: request.forceEnableScope,
@@ -154,8 +163,6 @@ export class ScopedPromptAssembler {
 
     const baseHistory = request.chatHistory ? request.chatHistory.map((m) => ({ ...m })) : []
 
-    // Exempt path: plain chat, lean short-story, or objective subagents (consistency-checker,
-    // chapter-extractor, story-explorer, story-researcher) bypass all Tavern assembly.
     if (!scope.active) {
       const messages: ChatMessage[] = []
       if (request.systemInstruction?.trim()) {
@@ -173,25 +180,39 @@ export class ScopedPromptAssembler {
         sampling: {},
         regexScripts: [],
         activatedWorldInfoIds: [],
+        activatedStyleSectionIds: [],
         trailingAssistantPrefill: null,
       }
     }
 
     const branchId = request.branchId ?? "main"
-    const route = await this.presetRouter.resolve(request.providerId, request.modelId)
-    const overlayMode: "tavern" | "write" = scope.overlayMode === "tavern" ? "tavern" : "write"
-
-    const overlay = route
-      ? this.overlayFilter.apply(
-          route.preset,
-          overlayMode,
-          {
-            ...route.overlay,
-            ...request.overlayOverride,
-            mode: overlayMode,
-          },
-        )
+    const overlayMode: AllStoryModes = scope.overlayMode === "none" ? "write" : scope.overlayMode
+    const route = scope.applyTavernPreset
+      ? await this.presetRouter.resolve(request.providerId, request.modelId)
       : null
+
+    const overlay =
+      scope.applyTavernPreset && route
+        ? this.overlayFilter.apply(
+            route.preset,
+            overlayMode,
+            {
+              ...route.overlay,
+              ...request.overlayOverride,
+              mode: overlayMode,
+            },
+          )
+        : null
+
+    const filteredStyle =
+      scope.applyStyleGuide && request.styleGuideMarkdown
+        ? filterStyleGuideSections(
+            parseStyleGuideMarkdown(request.styleGuideMarkdown),
+            request.overlayOverride?.styleSectionOverrides,
+          )
+        : null
+    const styleText = filteredStyle?.text.trim() ?? ""
+    const activatedStyleSectionIds = filteredStyle ? [...filteredStyle.enabledIds] : []
 
     // Gather live state, variable pre-scan text, and hierarchical summary from @opentrope/story-state
     const variables: VariableTree = this.storyState
@@ -393,10 +414,16 @@ export class ScopedPromptAssembler {
         assembled.push(...insertAtDepth(conversationMessages, depthInjections))
       }
 
-      // Prepend explicit systemInstruction / hierarchical summary if not already injected
+      // Prepend explicit systemInstruction / style guide / hierarchical summary if not already injected
       const prefixBlocks: ChatMessage[] = []
       if (request.systemInstruction?.trim()) {
         prefixBlocks.push({ role: "system", content: request.systemInstruction.trim() })
+      }
+      if (styleText && !assembled.some((m) => m.content.includes(styleText))) {
+        prefixBlocks.push({
+          role: "system",
+          content: `[Style Guide]\n${styleText}`,
+        })
       }
       if (summaryText.trim() && !assembled.some((m) => m.content.includes(summaryText.trim()))) {
         prefixBlocks.push({
@@ -410,9 +437,12 @@ export class ScopedPromptAssembler {
         assembled = squashConsecutiveSystemMessages(assembled)
       }
     } else {
-      // No preset bound yet, still assemble WorldInfo + Card + Summary cleanly
+      // No preset bound yet (or light mode), still assemble Style + WorldInfo + Card + Summary cleanly
       if (request.systemInstruction?.trim()) {
         assembled.push({ role: "system", content: request.systemInstruction.trim() })
+      }
+      if (styleText) {
+        assembled.push({ role: "system", content: `[Style Guide]\n${styleText}` })
       }
       if (beforeCharText.trim()) {
         assembled.push({ role: "system", content: expand(beforeCharText) })
@@ -432,24 +462,32 @@ export class ScopedPromptAssembler {
       assembled.push(...insertAtDepth(conversationMessages, depthInjections))
     }
 
-    // Collect stacked regex scripts: Preset regex first, then Character Card regex
-    const stackedRegex: PresetRegexScript[] = [
-      ...(route?.regexScripts ?? []),
-      ...(request.characterCard?.data.extensions?.regex_scripts ?? []),
-    ]
+    // Collect stacked regex scripts: Overlay-effective preset regex first, then Character Card regex
+    const stackedRegex: PresetRegexScript[] = scope.applyTavernPreset
+      ? [
+          ...(overlay?.effectiveRegexScripts ?? route?.regexScripts ?? []),
+          ...(request.characterCard?.data.extensions?.regex_scripts ?? []),
+        ]
+      : []
 
     const lastMsg = assembled[assembled.length - 1]
     const trailingAssistantPrefill =
-      lastMsg && lastMsg.role === "assistant" ? lastMsg.content : null
+      scope.level === "light"
+        ? null
+        : lastMsg && lastMsg.role === "assistant"
+          ? lastMsg.content
+          : null
 
     return {
       scope,
       route,
       overlay,
       messages: assembled,
-      sampling: route?.sampling ?? {},
+      sampling: scope.level === "light" ? {} : (route?.sampling ?? {}),
       regexScripts: stackedRegex,
       activatedWorldInfoIds,
+      activatedStyleSectionIds,
+      ...(styleText ? { styleText } : {}),
       trailingAssistantPrefill,
     }
   }

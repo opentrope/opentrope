@@ -11,12 +11,16 @@ import {
   TavernModeController,
   createStoryStateBridge,
   createTavernCompatBridge,
+  filterStyleGuideSections,
   padChapterNumber,
+  parseStyleGuideMarkdown,
   sanitizeFileSegment,
   type ChatMessage,
   type LlmStreamAdapter,
+  type PresetOverlayConfig,
   type TavernPresetDocument,
 } from "@opentrope/story-core"
+import { Global } from "@opencode/util/global"
 import {
   MAIN_BRANCH_ID,
   StoryStateStore,
@@ -74,6 +78,7 @@ import type {
   MergeBranchRequest,
   MergeBranchResponse,
   MergeBranchStrategyInput,
+  ModeSwitchOverlayDto,
   OpenTropeBookFormat,
   OpenTropeSseEvent,
   OpenTropeSseEventType,
@@ -81,6 +86,7 @@ import type {
   PolishFloorsRequest,
   PolishFloorsResponse,
   PresetDefinitionDto,
+  PresetFileEntryDto,
   PresetOverlayBundleDto,
   PresetPromptBlockDto,
   PresetRegexScriptDto,
@@ -95,6 +101,7 @@ import type {
   StorySummaryItemDto,
   StoryTreeCategoryDto,
   StoryTreeEntryDto,
+  StyleGuideSectionDto,
   SwipeFloorRequest,
   SwipeFloorResponse,
   SwitchBranchRequest,
@@ -103,7 +110,7 @@ import type {
   UpdateSwitchOverlayRequest,
   WorldbookSwitchGroupDto,
 } from "./contract.js"
-import type { PrimaryMode } from "./slots.js"
+import type { PresetBindingLike, PrimaryMode } from "./slots.js"
 
 // ---------------------------------------------------------------------------
 // Live In-Process SSE Event Hub
@@ -196,11 +203,64 @@ interface WorkspaceSessionSidecar {
 }
 
 interface WorkspaceOverlaySidecar {
+  version: 2
   activeOverlayMode: OverlayProfileMode
   selectedGreetingIndex: number
   overlaysByPreset: Record<string, PresetOverlayBundleDto>
   worldbookOverrides: Record<string, boolean>
+  styleSectionOverrides: Record<string, boolean>
   updatedAt: string
+}
+
+function resolveGlobalConfigDir(): string {
+  return Global.Env.config() ?? Global.Path.config
+}
+
+function normalizeOverlayMode(value: unknown, fallback: OverlayProfileMode = "write"): OverlayProfileMode {
+  if (value === "plan" || value === "write" || value === "tavern" || value === "build") return value
+  return fallback
+}
+
+function cloneModeOverlay(
+  mode: OverlayProfileMode,
+  source?: Partial<ModeSwitchOverlayDto>,
+  legacyWorldbook?: Record<string, boolean>,
+): ModeSwitchOverlayDto {
+  const wb = source?.worldbookOverrides
+    ? { ...source.worldbookOverrides }
+    : legacyWorldbook
+      ? { ...legacyWorldbook }
+      : undefined
+  return {
+    mode,
+    promptOverrides: source?.promptOverrides ? { ...source.promptOverrides } : {},
+    regexOverrides: source?.regexOverrides ? { ...source.regexOverrides } : {},
+    ...(wb && Object.keys(wb).length > 0 ? { worldbookOverrides: wb } : {}),
+    ...(source?.styleSectionOverrides && Object.keys(source.styleSectionOverrides).length > 0
+      ? { styleSectionOverrides: { ...source.styleSectionOverrides } }
+      : {}),
+    ...(typeof source?.updatedAt === "number" ? { updatedAt: source.updatedAt } : {}),
+  }
+}
+
+function normalizePresetBundle(
+  presetId: string,
+  rawBundle: Partial<PresetOverlayBundleDto> | undefined,
+  legacyWorldbook?: Record<string, boolean>,
+): PresetOverlayBundleDto {
+  const write = cloneModeOverlay("write", rawBundle?.write, legacyWorldbook)
+  const tavern = cloneModeOverlay("tavern", rawBundle?.tavern, legacyWorldbook)
+  const plan = cloneModeOverlay("plan", rawBundle?.plan ?? write, legacyWorldbook)
+  const build = cloneModeOverlay("build", rawBundle?.build ?? write, legacyWorldbook)
+  return {
+    presetId: typeof rawBundle?.presetId === "string" && rawBundle.presetId ? rawBundle.presetId : presetId,
+    presetName:
+      typeof rawBundle?.presetName === "string" && rawBundle.presetName ? rawBundle.presetName : presetId,
+    plan,
+    write,
+    tavern,
+    build,
+  }
 }
 
 function resolveWorkspaceDir(dir?: string): string {
@@ -231,6 +291,10 @@ function overlaySidecarPath(dir: string): string {
   return path.join(dir, ".opentrope", "overlays.json")
 }
 
+function globalOverlaySidecarPath(): string {
+  return path.join(resolveGlobalConfigDir(), "overlays.json")
+}
+
 function readSessionSidecar(dir: string): WorkspaceSessionSidecar {
   const existing = safeReadJsonFile<Partial<WorkspaceSessionSidecar>>(sessionSidecarPath(dir))
   const mode: PrimaryMode =
@@ -259,32 +323,73 @@ function writeSessionSidecar(dir: string, patch: Partial<WorkspaceSessionSidecar
   return next
 }
 
-function readOverlaySidecar(dir: string): WorkspaceOverlaySidecar {
-  const existing = safeReadJsonFile<Partial<WorkspaceOverlaySidecar>>(overlaySidecarPath(dir))
+function parseOverlaySidecarRaw(
+  existing: Record<string, unknown> | undefined,
+): WorkspaceOverlaySidecar {
+  const legacyWorldbook: Record<string, boolean> =
+    existing?.worldbookOverrides && typeof existing.worldbookOverrides === "object"
+      ? { ...(existing.worldbookOverrides as Record<string, boolean>) }
+      : {}
+  const styleSectionOverrides: Record<string, boolean> =
+    existing?.styleSectionOverrides && typeof existing.styleSectionOverrides === "object"
+      ? { ...(existing.styleSectionOverrides as Record<string, boolean>) }
+      : {}
+
+  const rawBundles =
+    existing?.overlaysByPreset && typeof existing.overlaysByPreset === "object"
+      ? (existing.overlaysByPreset as Record<string, Partial<PresetOverlayBundleDto>>)
+      : {}
+
+  const overlaysByPreset: Record<string, PresetOverlayBundleDto> = {}
+  const isV1 = existing?.version !== 2
+  for (const [presetId, rawBundle] of Object.entries(rawBundles)) {
+    if (!rawBundle || typeof rawBundle !== "object") continue
+    overlaysByPreset[presetId] = normalizePresetBundle(
+      presetId,
+      rawBundle,
+      isV1 && Object.keys(legacyWorldbook).length > 0 ? legacyWorldbook : undefined,
+    )
+  }
+
   return {
-    activeOverlayMode: existing?.activeOverlayMode === "tavern" ? "tavern" : "write",
+    version: 2,
+    activeOverlayMode: normalizeOverlayMode(existing?.activeOverlayMode, "write"),
     selectedGreetingIndex:
       typeof existing?.selectedGreetingIndex === "number" && existing.selectedGreetingIndex >= 0
         ? existing.selectedGreetingIndex
         : 0,
-    overlaysByPreset:
-      existing?.overlaysByPreset && typeof existing.overlaysByPreset === "object"
-        ? { ...existing.overlaysByPreset }
-        : {},
-    worldbookOverrides:
-      existing?.worldbookOverrides && typeof existing.worldbookOverrides === "object"
-        ? { ...existing.worldbookOverrides }
-        : {},
-    updatedAt: existing?.updatedAt ?? new Date().toISOString(),
+    overlaysByPreset,
+    worldbookOverrides: legacyWorldbook,
+    styleSectionOverrides,
+    updatedAt: typeof existing?.updatedAt === "string" ? existing.updatedAt : new Date().toISOString(),
   }
+}
+
+function readOverlaySidecar(dir: string): WorkspaceOverlaySidecar {
+  return parseOverlaySidecarRaw(safeReadJsonFile<Record<string, unknown>>(overlaySidecarPath(dir)))
 }
 
 function writeOverlaySidecar(dir: string, data: WorkspaceOverlaySidecar): WorkspaceOverlaySidecar {
   const next: WorkspaceOverlaySidecar = {
     ...data,
+    version: 2,
     updatedAt: new Date().toISOString(),
   }
   writeJsonAtomically(overlaySidecarPath(dir), next)
+  return next
+}
+
+function readGlobalOverlaySidecar(): WorkspaceOverlaySidecar {
+  return parseOverlaySidecarRaw(safeReadJsonFile<Record<string, unknown>>(globalOverlaySidecarPath()))
+}
+
+function writeGlobalOverlaySidecar(data: WorkspaceOverlaySidecar): WorkspaceOverlaySidecar {
+  const next: WorkspaceOverlaySidecar = {
+    ...data,
+    version: 2,
+    updatedAt: new Date().toISOString(),
+  }
+  writeJsonAtomically(globalOverlaySidecarPath(), next)
   return next
 }
 
@@ -628,28 +733,70 @@ function mapSwitchGroupsToDto(
   })
 }
 
-function loadWorkspacePreset(dir: string): {
+function listAvailablePresets(dir: string): PresetFileEntryDto[] {
+  const results: PresetFileEntryDto[] = []
+  const seenIds = new Set<string>()
+  const scanDir = (presetDir: string, scope: "project" | "global") => {
+    if (!fs.existsSync(presetDir)) return
+    const files = fs
+      .readdirSync(presetDir)
+      .filter((f) => f.toLowerCase().endsWith(".preset.json") || f.toLowerCase().endsWith(".json"))
+      .sort()
+    const prioritized = [
+      ...files.filter((f) => f.toLowerCase().endsWith(".preset.json")),
+      ...files.filter((f) => !f.toLowerCase().endsWith(".preset.json")),
+    ]
+    for (const file of prioritized) {
+      const id = file.replace(/\.preset\.json$/i, "").replace(/\.json$/i, "")
+      if (seenIds.has(`${scope}:${id}`)) continue
+      seenIds.add(`${scope}:${id}`)
+      const presetPath = path.join(presetDir, file)
+      const raw = safeReadJsonFile<Record<string, unknown>>(presetPath)
+      const name = typeof raw?.name === "string" && raw.name.trim() ? raw.name.trim() : id
+      results.push({ id, name, path: presetPath, scope })
+    }
+  }
+  scanDir(path.join(dir, "设定", "预设"), "project")
+  scanDir(path.join(resolveGlobalConfigDir(), "presets"), "global")
+  return results
+}
+
+function loadWorkspaceStyleGuide(dir: string): { readonly path: string; readonly markdown: string } | undefined {
+  const candidates = [path.join(dir, "设定", "文风.md"), path.join(dir, "设定", "预设", "文风.md")]
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue
+    try {
+      const markdown = fs.readFileSync(candidate, "utf-8")
+      if (markdown.trim()) return { path: candidate, markdown }
+    } catch {
+      // Ignore unreadable style guide
+    }
+  }
+  return undefined
+}
+
+function loadWorkspacePreset(
+  dir: string,
+  requestedPresetId?: string,
+): {
   readonly presetId: string
   readonly presetName: string
   readonly presetPath: string
   readonly rawDoc: TavernPresetDocument
   readonly dto: PresetDefinitionDto
 } | undefined {
-  const presetDir = path.join(dir, "设定", "预设")
-  if (!fs.existsSync(presetDir)) return undefined
-  const files = fs
-    .readdirSync(presetDir)
-    .filter((f) => f.toLowerCase().endsWith(".preset.json") || f.toLowerCase().endsWith(".json"))
-    .sort()
-  const chosen = files.find((f) => f.toLowerCase().endsWith(".preset.json")) ?? files[0]
-  if (!chosen) return undefined
+  const available = listAvailablePresets(dir)
+  const chosenEntry = requestedPresetId
+    ? available.find((item) => item.id === requestedPresetId) ?? available.find((item) => item.scope === "project") ?? available[0]
+    : available.find((item) => item.scope === "project") ?? available[0]
+  if (!chosenEntry) return undefined
 
-  const presetPath = path.join(presetDir, chosen)
+  const presetPath = chosenEntry.path
   const raw = safeReadJsonFile<Record<string, unknown>>(presetPath)
   if (!raw) return undefined
   const parsed = parsePreset(raw)
-  const presetId = chosen.replace(/\.preset\.json$/i, "").replace(/\.json$/i, "")
-  const presetName = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : presetId
+  const presetId = chosenEntry.id
+  const presetName = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : chosenEntry.name
 
   const prompts: PresetPromptBlockDto[] = (parsed.prompts ?? []).map((p) => ({
     identifier: p.identifier,
@@ -1678,7 +1825,7 @@ export async function setStoryMode(request: SetStoryModeRequest): Promise<SetSto
   const prev = readSessionSidecar(dir)
   const next = writeSessionSidecar(dir, { mode: request.mode })
   const overlaySidecar = readOverlaySidecar(dir)
-  overlaySidecar.activeOverlayMode = request.mode === "tavern" ? "tavern" : "write"
+  overlaySidecar.activeOverlayMode = request.mode
   writeOverlaySidecar(dir, overlaySidecar)
 
   openTropeEventHub.emit({
@@ -2190,48 +2337,167 @@ function buildDefaultOverlayBundle(
 ): PresetOverlayBundleDto {
   const filter = new DualModeOverlayFilter()
   const writeResolved = filter.apply(rawDoc, "write")
-  const writePromptOverrides: Record<string, boolean> = {}
+  const nonRpDefaults: Record<string, boolean> = {}
   for (const suppressed of writeResolved.disabledByOverlay) {
-    writePromptOverrides[suppressed.identifier] = false
+    nonRpDefaults[suppressed.identifier] = false
   }
   return {
     presetId,
     presetName,
+    plan: {
+      mode: "plan",
+      promptOverrides: { ...nonRpDefaults },
+      regexOverrides: {},
+      worldbookOverrides: {},
+      styleSectionOverrides: {},
+    },
+    write: {
+      mode: "write",
+      promptOverrides: { ...nonRpDefaults },
+      regexOverrides: {},
+      worldbookOverrides: {},
+      styleSectionOverrides: {},
+    },
     tavern: {
       mode: "tavern",
       promptOverrides: {},
       regexOverrides: {},
+      worldbookOverrides: {},
+      styleSectionOverrides: {},
     },
-    write: {
-      mode: "write",
-      promptOverrides: writePromptOverrides,
+    build: {
+      mode: "build",
+      promptOverrides: { ...nonRpDefaults },
       regexOverrides: {},
+      worldbookOverrides: {},
+      styleSectionOverrides: {},
     },
   }
 }
 
-export async function getStorySwitches(options?: { readonly dir?: string }): Promise<SwitchesStateResponse> {
+function mergeModeOverlays(
+  mode: OverlayProfileMode,
+  base: ModeSwitchOverlayDto | undefined,
+  globalLayer: ModeSwitchOverlayDto | undefined,
+  projectLayer: ModeSwitchOverlayDto | undefined,
+): ModeSwitchOverlayDto {
+  const promptOverrides = {
+    ...(base?.promptOverrides ?? {}),
+    ...(globalLayer?.promptOverrides ?? {}),
+    ...(projectLayer?.promptOverrides ?? {}),
+  }
+  const regexOverrides = {
+    ...(base?.regexOverrides ?? {}),
+    ...(globalLayer?.regexOverrides ?? {}),
+    ...(projectLayer?.regexOverrides ?? {}),
+  }
+  const worldbookOverrides = {
+    ...(base?.worldbookOverrides ?? {}),
+    ...(globalLayer?.worldbookOverrides ?? {}),
+    ...(projectLayer?.worldbookOverrides ?? {}),
+  }
+  const styleSectionOverrides = {
+    ...(base?.styleSectionOverrides ?? {}),
+    ...(globalLayer?.styleSectionOverrides ?? {}),
+    ...(projectLayer?.styleSectionOverrides ?? {}),
+  }
+  const updatedAt = projectLayer?.updatedAt ?? globalLayer?.updatedAt ?? base?.updatedAt
+  return {
+    mode,
+    promptOverrides,
+    regexOverrides,
+    ...(Object.keys(worldbookOverrides).length > 0 ? { worldbookOverrides } : {}),
+    ...(Object.keys(styleSectionOverrides).length > 0 ? { styleSectionOverrides } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+}
+
+function mergePresetOverlayBundles(
+  base: PresetOverlayBundleDto,
+  globalBundle: PresetOverlayBundleDto | undefined,
+  projectBundle: PresetOverlayBundleDto | undefined,
+): PresetOverlayBundleDto {
+  return {
+    presetId: base.presetId,
+    presetName: projectBundle?.presetName ?? globalBundle?.presetName ?? base.presetName,
+    plan: mergeModeOverlays("plan", base.plan ?? base.write, globalBundle?.plan, projectBundle?.plan),
+    write: mergeModeOverlays("write", base.write, globalBundle?.write, projectBundle?.write),
+    tavern: mergeModeOverlays("tavern", base.tavern, globalBundle?.tavern, projectBundle?.tavern),
+    build: mergeModeOverlays("build", base.build ?? base.write, globalBundle?.build, projectBundle?.build),
+  }
+}
+
+function effectiveStyleOverridesForMode(
+  sidecar: WorkspaceOverlaySidecar,
+  globalSidecar: WorkspaceOverlaySidecar,
+  bundle: PresetOverlayBundleDto | null,
+  mode: OverlayProfileMode,
+): Record<string, boolean> {
+  return {
+    ...globalSidecar.styleSectionOverrides,
+    ...sidecar.styleSectionOverrides,
+    ...(bundle?.[mode]?.styleSectionOverrides ?? {}),
+  }
+}
+
+export async function getStorySwitches(options?: {
+  readonly dir?: string
+  readonly presetId?: string
+}): Promise<SwitchesStateResponse> {
   const dir = resolveWorkspaceDir(options?.dir)
   const sidecar = readOverlaySidecar(dir)
-  const loadedPreset = loadWorkspacePreset(dir)
+  const globalSidecar = readGlobalOverlaySidecar()
+  const hasGlobalDefault = fs.existsSync(globalOverlaySidecarPath())
+  const availablePresets = listAvailablePresets(dir)
+  const loadedPreset = loadWorkspacePreset(dir, options?.presetId)
   const loreEntries = loadWorkspaceLorebookEntries(dir)
-  const worldbookGroups = mapSwitchGroupsToDto(detectSwitchGroups(loreEntries), sidecar.worldbookOverrides)
   const greetings = loadWorkspaceGreetings(dir)
+  const styleGuide = loadWorkspaceStyleGuide(dir)
 
   let overlay: PresetOverlayBundleDto | null = null
   if (loadedPreset) {
+    const defaultBundle = buildDefaultOverlayBundle(
+      loadedPreset.presetId,
+      loadedPreset.presetName,
+      loadedPreset.rawDoc,
+    )
+    const globalBundle = globalSidecar.overlaysByPreset[loadedPreset.presetId]
+    const projectBundle = sidecar.overlaysByPreset[loadedPreset.presetId]
     overlay =
-      sidecar.overlaysByPreset[loadedPreset.presetId] ??
-      buildDefaultOverlayBundle(loadedPreset.presetId, loadedPreset.presetName, loadedPreset.rawDoc)
+      globalBundle || projectBundle
+        ? mergePresetOverlayBundles(defaultBundle, globalBundle, projectBundle)
+        : defaultBundle
   }
+
+  const activeMode = sidecar.activeOverlayMode
+  const mergedWorldbookOverrides: Record<string, boolean> = {
+    ...globalSidecar.worldbookOverrides,
+    ...sidecar.worldbookOverrides,
+    ...(overlay?.[activeMode]?.worldbookOverrides ?? {}),
+  }
+  const worldbookGroups = mapSwitchGroupsToDto(detectSwitchGroups(loreEntries), mergedWorldbookOverrides)
+  const styleOverrides = effectiveStyleOverridesForMode(sidecar, globalSidecar, overlay, activeMode)
+  const styleSections: StyleGuideSectionDto[] = styleGuide
+    ? filterStyleGuideSections(parseStyleGuideMarkdown(styleGuide.markdown), styleOverrides).sections.map((s) => ({
+        id: s.id,
+        heading: s.heading,
+        isPreamble: s.isPreamble,
+        content: s.content,
+        enabled: s.enabled,
+      }))
+    : []
 
   return {
     dir,
-    activeOverlayMode: sidecar.activeOverlayMode,
+    activeOverlayMode: activeMode,
     ...(loadedPreset ? { preset: loadedPreset.dto } : {}),
     overlay,
     worldbookGroups,
-    worldbookOverrides: sidecar.worldbookOverrides,
+    worldbookOverrides: mergedWorldbookOverrides,
+    styleSections,
+    ...(styleGuide ? { styleGuidePath: styleGuide.path } : {}),
+    availablePresets,
+    hasGlobalDefault,
     greetings,
     selectedGreetingIndex: sidecar.selectedGreetingIndex,
     updatedAt: sidecar.updatedAt,
@@ -2242,132 +2508,227 @@ export async function updateStorySwitchOverlay(
   request: UpdateSwitchOverlayRequest,
 ): Promise<SwitchesStateResponse> {
   const dir = resolveWorkspaceDir(request.dir)
-  const sidecar = readOverlaySidecar(dir)
-  const loadedPreset = loadWorkspacePreset(dir)
+  const writeToGlobal = request.scope === "global"
+  const targetSidecar = writeToGlobal ? readGlobalOverlaySidecar() : readOverlaySidecar(dir)
+  const projectSidecar = writeToGlobal ? readOverlaySidecar(dir) : targetSidecar
+  const loadedPreset = loadWorkspacePreset(dir, request.presetId)
 
-  if (request.mode) {
-    sidecar.activeOverlayMode = request.mode
-  }
-  if (typeof request.selectedGreetingIndex === "number" && request.selectedGreetingIndex >= 0) {
-    sidecar.selectedGreetingIndex = Math.floor(request.selectedGreetingIndex)
-  }
-
-  if (request.worldbookOverrides) {
-    sidecar.worldbookOverrides = request.replace
-      ? { ...request.worldbookOverrides }
-      : { ...sidecar.worldbookOverrides, ...request.worldbookOverrides }
+  if (!writeToGlobal) {
+    if (request.mode) {
+      targetSidecar.activeOverlayMode = request.mode
+    }
+    if (typeof request.selectedGreetingIndex === "number" && request.selectedGreetingIndex >= 0) {
+      targetSidecar.selectedGreetingIndex = Math.floor(request.selectedGreetingIndex)
+    }
   }
 
+  const targetMode: OverlayProfileMode = request.mode ?? projectSidecar.activeOverlayMode
   const targetPresetId = request.presetId ?? loadedPreset?.presetId
-  if (targetPresetId && (request.promptOverrides || request.regexOverrides)) {
-    const baseBundle =
-      sidecar.overlaysByPreset[targetPresetId] ??
-      (loadedPreset
-        ? buildDefaultOverlayBundle(targetPresetId, loadedPreset.presetName, loadedPreset.rawDoc)
-        : {
-            presetId: targetPresetId,
-            presetName: targetPresetId,
-            tavern: { mode: "tavern" as const, promptOverrides: {}, regexOverrides: {} },
-            write: { mode: "write" as const, promptOverrides: {}, regexOverrides: {} },
-          })
 
-    const targetMode: OverlayProfileMode = request.mode ?? sidecar.activeOverlayMode
-    const prevModeOverlay = baseBundle[targetMode]
-    const nextModeOverlay = {
-      mode: targetMode,
-      promptOverrides: request.promptOverrides
-        ? request.replace
-          ? { ...request.promptOverrides }
-          : { ...prevModeOverlay.promptOverrides, ...request.promptOverrides }
-        : prevModeOverlay.promptOverrides,
-      regexOverrides: request.regexOverrides
-        ? request.replace
-          ? { ...request.regexOverrides }
-          : { ...prevModeOverlay.regexOverrides, ...request.regexOverrides }
-        : prevModeOverlay.regexOverrides,
-      updatedAt: Date.now(),
+  if (request.resetToDefaults) {
+    if (targetPresetId) {
+      if (request.mode && targetSidecar.overlaysByPreset[targetPresetId]) {
+        const defaultBundle = loadedPreset
+          ? buildDefaultOverlayBundle(targetPresetId, loadedPreset.presetName, loadedPreset.rawDoc)
+          : normalizePresetBundle(targetPresetId, undefined)
+        targetSidecar.overlaysByPreset[targetPresetId] = {
+          ...normalizePresetBundle(targetPresetId, targetSidecar.overlaysByPreset[targetPresetId]),
+          [targetMode]: defaultBundle[targetMode]!,
+        }
+      } else {
+        delete targetSidecar.overlaysByPreset[targetPresetId]
+      }
+    }
+    if (!request.mode) {
+      targetSidecar.worldbookOverrides = {}
+      targetSidecar.styleSectionOverrides = {}
+    }
+  } else {
+    if (request.worldbookOverrides) {
+      targetSidecar.worldbookOverrides = request.replace
+        ? { ...request.worldbookOverrides }
+        : { ...targetSidecar.worldbookOverrides, ...request.worldbookOverrides }
+    }
+    if (request.styleSectionOverrides) {
+      targetSidecar.styleSectionOverrides = request.replace
+        ? { ...request.styleSectionOverrides }
+        : { ...targetSidecar.styleSectionOverrides, ...request.styleSectionOverrides }
     }
 
-    sidecar.overlaysByPreset[targetPresetId] = {
-      ...baseBundle,
-      [targetMode]: nextModeOverlay,
+    if (
+      targetPresetId &&
+      (request.promptOverrides ||
+        request.regexOverrides ||
+        request.worldbookOverrides ||
+        request.styleSectionOverrides)
+    ) {
+      const existingRaw = targetSidecar.overlaysByPreset[targetPresetId]
+      const baseBundle = existingRaw
+        ? normalizePresetBundle(targetPresetId, existingRaw)
+        : loadedPreset
+          ? buildDefaultOverlayBundle(targetPresetId, loadedPreset.presetName, loadedPreset.rawDoc)
+          : normalizePresetBundle(targetPresetId, undefined)
+
+      const prevModeOverlay = baseBundle[targetMode] ?? cloneModeOverlay(targetMode)
+      const nextModeOverlay: ModeSwitchOverlayDto = {
+        mode: targetMode,
+        promptOverrides: request.promptOverrides
+          ? request.replace
+            ? { ...request.promptOverrides }
+            : { ...prevModeOverlay.promptOverrides, ...request.promptOverrides }
+          : prevModeOverlay.promptOverrides,
+        regexOverrides: request.regexOverrides
+          ? request.replace
+            ? { ...request.regexOverrides }
+            : { ...prevModeOverlay.regexOverrides, ...request.regexOverrides }
+          : prevModeOverlay.regexOverrides,
+        ...(request.worldbookOverrides || prevModeOverlay.worldbookOverrides
+          ? {
+              worldbookOverrides: request.worldbookOverrides
+                ? request.replace
+                  ? { ...request.worldbookOverrides }
+                  : { ...(prevModeOverlay.worldbookOverrides ?? {}), ...request.worldbookOverrides }
+                : prevModeOverlay.worldbookOverrides,
+            }
+          : {}),
+        ...(request.styleSectionOverrides || prevModeOverlay.styleSectionOverrides
+          ? {
+              styleSectionOverrides: request.styleSectionOverrides
+                ? request.replace
+                  ? { ...request.styleSectionOverrides }
+                  : { ...(prevModeOverlay.styleSectionOverrides ?? {}), ...request.styleSectionOverrides }
+                : prevModeOverlay.styleSectionOverrides,
+            }
+          : {}),
+        updatedAt: Date.now(),
+      }
+
+      targetSidecar.overlaysByPreset[targetPresetId] = {
+        ...baseBundle,
+        [targetMode]: nextModeOverlay,
+      }
     }
   }
 
-  writeOverlaySidecar(dir, sidecar)
+  if (writeToGlobal) {
+    writeGlobalOverlaySidecar(targetSidecar)
+  } else {
+    writeOverlaySidecar(dir, targetSidecar)
+  }
 
   openTropeEventHub.emit({
     type: "opentrope.switches.updated",
     dir,
-    reason: "overlay-updated",
+    reason: writeToGlobal ? "global-overlay-updated" : "overlay-updated",
     payload: {
-      activeOverlayMode: sidecar.activeOverlayMode,
+      activeOverlayMode: projectSidecar.activeOverlayMode,
       presetId: targetPresetId,
-      selectedGreetingIndex: sidecar.selectedGreetingIndex,
+      selectedGreetingIndex: projectSidecar.selectedGreetingIndex,
+      scope: writeToGlobal ? "global" : "project",
     },
   })
 
-  return getStorySwitches({ dir })
+  return getStorySwitches({ dir, presetId: targetPresetId })
 }
 
 // ---------------------------------------------------------------------------
 // Workspace Runtime Context Helper (consumed by OpenTropeStoryPlugin)
 // ---------------------------------------------------------------------------
 
-export function loadWorkspaceRuntimeAssets(dir: string): {
+export function loadWorkspaceRuntimeAssets(
+  dir: string,
+  options?: {
+    readonly mode?: OverlayProfileMode
+    readonly bindingOverlay?: PresetBindingLike["overlay"]
+    readonly presetId?: string
+  },
+): {
   readonly dir: string
   readonly activeBranchId: string
   readonly activeMode: PrimaryMode
   readonly presetPath?: string
   readonly preset?: TavernPresetDocument
   readonly presetId?: string
-  readonly overlayOverride?: {
-    readonly mode: OverlayProfileMode
-    readonly disableIdentifiers: string[]
-    readonly enableIdentifiers: string[]
-  }
+  readonly overlayOverride?: PresetOverlayConfig
   readonly characterCard: CharacterCardV3 | null
   readonly protagonistCard: CharacterCardV3 | null
   readonly lorebookEntries: CharacterBookEntry[]
+  readonly styleGuideMarkdown?: string
+  readonly styleGuidePath?: string
   readonly chatHistoryHint?: ChatMessage[]
 } {
   const resolved = resolveWorkspaceDir(dir)
   const session = readSessionSidecar(resolved)
   const overlaySidecar = readOverlaySidecar(resolved)
-  const loadedPreset = loadWorkspacePreset(resolved)
+  const globalSidecar = readGlobalOverlaySidecar()
+  const loadedPreset = loadWorkspacePreset(resolved, options?.presetId)
   const { characterCard, protagonistCard } = loadWorkspaceCards(resolved)
   const rawLoreEntries = loadWorkspaceLorebookEntries(resolved)
+  const styleGuide = loadWorkspaceStyleGuide(resolved)
+
+  const profileMode: OverlayProfileMode = options?.mode ?? session.mode
+  const presetKey = loadedPreset?.presetId
+  const globalModeProfile = presetKey ? globalSidecar.overlaysByPreset[presetKey]?.[profileMode] : undefined
+  const projectModeProfile = presetKey ? overlaySidecar.overlaysByPreset[presetKey]?.[profileMode] : undefined
+  const bindingPromptOverrides = options?.bindingOverlay?.[profileMode]
+
+  // Layering order: global default -> preset_bindings[].overlay -> project .opentrope/overlays.json
+  const promptOverrides: Record<string, boolean> = {
+    ...(globalModeProfile?.promptOverrides ?? {}),
+    ...(bindingPromptOverrides ?? {}),
+    ...(projectModeProfile?.promptOverrides ?? {}),
+  }
+  const regexOverrides: Record<string, boolean> = {
+    ...(globalModeProfile?.regexOverrides ?? {}),
+    ...(projectModeProfile?.regexOverrides ?? {}),
+  }
+  const worldbookOverrides: Record<string, boolean> = {
+    ...globalSidecar.worldbookOverrides,
+    ...(globalModeProfile?.worldbookOverrides ?? {}),
+    ...overlaySidecar.worldbookOverrides,
+    ...(projectModeProfile?.worldbookOverrides ?? {}),
+  }
+  const styleSectionOverrides: Record<string, boolean> = {
+    ...globalSidecar.styleSectionOverrides,
+    ...(globalModeProfile?.styleSectionOverrides ?? {}),
+    ...overlaySidecar.styleSectionOverrides,
+    ...(projectModeProfile?.styleSectionOverrides ?? {}),
+  }
 
   // Apply non-destructive worldbook switch overrides without mutating source .lorebook.json
   const lorebookEntries = rawLoreEntries.map((entry) => {
     const key = String(entry.uid ?? entry.id ?? "")
-    if (key && Object.hasOwn(overlaySidecar.worldbookOverrides, key)) {
-      return { ...entry, enabled: overlaySidecar.worldbookOverrides[key] }
+    if (key && Object.hasOwn(worldbookOverrides, key)) {
+      return { ...entry, enabled: worldbookOverrides[key] }
     }
     return entry
   })
 
-  let overlayOverride:
-    | {
-        readonly mode: OverlayProfileMode
-        readonly disableIdentifiers: string[]
-        readonly enableIdentifiers: string[]
-      }
-    | undefined
-  if (loadedPreset) {
-    const bundle = overlaySidecar.overlaysByPreset[loadedPreset.presetId]
-    const profileMode: OverlayProfileMode = session.mode === "tavern" ? "tavern" : "write"
-    const profile = bundle?.[profileMode]
-    if (profile) {
-      const disableIdentifiers: string[] = []
-      const enableIdentifiers: string[] = []
-      for (const [id, enabled] of Object.entries(profile.promptOverrides)) {
-        if (enabled) enableIdentifiers.push(id)
-        else disableIdentifiers.push(id)
-      }
-      overlayOverride = { mode: profileMode, disableIdentifiers, enableIdentifiers }
-    }
+  const disableIdentifiers: string[] = []
+  const enableIdentifiers: string[] = []
+  for (const [id, enabled] of Object.entries(promptOverrides)) {
+    if (enabled) enableIdentifiers.push(id)
+    else disableIdentifiers.push(id)
   }
+
+  const hasAnyOverrides =
+    Object.keys(promptOverrides).length > 0 ||
+    Object.keys(regexOverrides).length > 0 ||
+    Object.keys(worldbookOverrides).length > 0 ||
+    Object.keys(styleSectionOverrides).length > 0
+
+  const overlayOverride: PresetOverlayConfig | undefined =
+    loadedPreset || hasAnyOverrides
+      ? {
+          mode: profileMode,
+          ...(disableIdentifiers.length > 0 ? { disableIdentifiers } : {}),
+          ...(enableIdentifiers.length > 0 ? { enableIdentifiers } : {}),
+          ...(Object.keys(promptOverrides).length > 0 ? { promptOverrides } : {}),
+          ...(Object.keys(regexOverrides).length > 0 ? { regexOverrides } : {}),
+          ...(Object.keys(worldbookOverrides).length > 0 ? { worldbookOverrides } : {}),
+          ...(Object.keys(styleSectionOverrides).length > 0 ? { styleSectionOverrides } : {}),
+        }
+      : undefined
 
   return {
     dir: resolved,
@@ -2380,5 +2741,6 @@ export function loadWorkspaceRuntimeAssets(dir: string): {
     characterCard,
     protagonistCard,
     lorebookEntries,
+    ...(styleGuide ? { styleGuideMarkdown: styleGuide.markdown, styleGuidePath: styleGuide.path } : {}),
   }
 }

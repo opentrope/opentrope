@@ -550,7 +550,8 @@ function createLiveStoryTestServer(storyDir: string, opts?: { readonly requiredA
 
       if (req.method === "POST" && url.pathname === OPENTROPE_ENDPOINTS.switchesOverlay) {
         const payload = body as UpdateSwitchOverlayRequest
-        const mode = payload.mode ?? switches.activeOverlayMode
+        const mode = (payload.mode ?? switches.activeOverlayMode) === "tavern" ? "tavern" : "write"
+        const prevModeOverlay = switches.overlay?.[mode] ?? { mode, promptOverrides: {}, regexOverrides: {} }
         const nextOverlay = switches.overlay
           ? {
               ...switches.overlay,
@@ -559,13 +560,13 @@ function createLiveStoryTestServer(storyDir: string, opts?: { readonly requiredA
                 promptOverrides: payload.promptOverrides
                   ? payload.replace
                     ? { ...payload.promptOverrides }
-                    : { ...switches.overlay[mode].promptOverrides, ...payload.promptOverrides }
-                  : switches.overlay[mode].promptOverrides,
+                    : { ...prevModeOverlay.promptOverrides, ...payload.promptOverrides }
+                  : prevModeOverlay.promptOverrides,
                 regexOverrides: payload.regexOverrides
                   ? payload.replace
                     ? { ...payload.regexOverrides }
-                    : { ...switches.overlay[mode].regexOverrides, ...payload.regexOverrides }
-                  : switches.overlay[mode].regexOverrides,
+                    : { ...prevModeOverlay.regexOverrides, ...payload.regexOverrides }
+                  : prevModeOverlay.regexOverrides,
                 updatedAt: Date.now(),
               },
             }
