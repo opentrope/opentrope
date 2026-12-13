@@ -54,14 +54,34 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
   google: 2,
   deepseek: 3,
   newapi: 4,
-  siliconflow: 5,
-  "volcengine-ark": 6,
-  "zhipu-coding-plan": 7,
-  "bailian-coding-plan": 8,
-  openrouter: 9,
-  "opencode-go": 10,
-  "claude-agent": 11,
-  "github-copilot": 12,
+  oneapi: 5,
+  siliconflow: 6,
+  "volcengine-ark": 7,
+  "zhipu-coding-plan": 8,
+  "bailian-coding-plan": 9,
+  openrouter: 10,
+  "opencode-go": 11,
+  "claude-agent": 12,
+  "github-copilot": 13,
+  xai: 14,
+  gitlab: 15,
+}
+
+function isExperimentalSubscriptionOAuth(integrationID: string, method: ConnectMethod): boolean {
+  if (method.type !== "oauth") return false
+  if (
+    integrationID === "github-copilot" ||
+    integrationID === "claude-agent" ||
+    integrationID === "opencode-go" ||
+    integrationID === "xai" ||
+    integrationID === "gitlab"
+  ) {
+    return true
+  }
+  if (integrationID === "openai" && method.id !== "siwc" && !method.label.toLowerCase().includes("chatgpt")) {
+    return true
+  }
+  return false
 }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
@@ -329,11 +349,20 @@ function selectMethod(
       <DialogSelect
         title={`Connect ${integration.name}`}
         renderFilter={!newDesigns()}
-        options={methods.map((method) => ({
-          title: method.type === "key" ? (method.label ?? "API key") : method.label,
-          value: method.type === "key" ? "key" : method.id,
-          onSelect: () => openMethod(integration, method, location, dialog, onConnected),
-        }))}
+        options={methods.map((method) => {
+          const experimentalOAuth = isExperimentalSubscriptionOAuth(integration.id, method)
+          return {
+            title: method.type === "key" ? (method.label ?? "API key") : method.label,
+            value: method.type === "key" ? "key" : method.id,
+            ...(experimentalOAuth
+              ? {
+                  description: "Experimental third-party subscription login (ToS risk — use at your own discretion)",
+                  footer: "Experimental",
+                }
+              : {}),
+            onSelect: () => openMethod(integration, method, location, dialog, onConnected),
+          }
+        })}
       />
     )
   })

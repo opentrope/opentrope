@@ -1,7 +1,17 @@
-import { createMemo, createSignal } from "solid-js"
+import {
+  createOpenTropeClient,
+  type BuildPresetModeDto,
+  type OpenTropeSettingsDto,
+} from "@opencode/core/opentrope/contract"
+import { createMemo, createSignal, onMount, useContext } from "solid-js"
 import { useConfig, useNewDesigns } from "../config"
 import { useRichMedia } from "../config/flag"
+import { ClientContext } from "../context/client"
+import { DataContext } from "../context/data"
+import { LocationContext } from "../context/location"
 import { useThemes } from "../context/theme"
+import { DialogOpenTropeConfig } from "../feature-plugins/story/dialog-opentrope-config"
+import { DialogPresetStudio } from "../feature-plugins/story/dialog-preset-studio"
 import { useDialog, type DialogContext } from "../ui/dialog"
 import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
@@ -385,6 +395,45 @@ export const settings: Setting[] = [
     keywords: ["selection", "clipboard"],
   },
   {
+    title: "Build preset",
+    category: "OpenTrope",
+    path: ["opentrope", "build_preset"],
+    description: "Whether engineering Build mode mounts creative style/presets (off by default)",
+    default: "off",
+    values: ["off", "light", "full"],
+    keywords: ["opentrope", "build", "preset", "style"],
+  },
+  {
+    title: "Subscription logins (exp.)",
+    category: "OpenTrope",
+    path: ["opentrope", "experimental", "subscription_logins"],
+    description: "Enable experimental third-party subscription OAuth flows (ToS risk)",
+    default: false,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["opentrope", "oauth", "copilot", "claude", "grok", "go"],
+  },
+  {
+    title: "OpenTrope Config Hub",
+    category: "OpenTrope",
+    path: ["opentrope", "config_hub"],
+    description: "Configure custom gateway providers, model slots, and preset bindings",
+    default: "",
+    format: () => "open →",
+    keywords: ["opentrope", "providers", "slots", "preset bindings", "gateway"],
+    open: (dialog) => dialog.replace(() => <DialogOpenTropeConfig />),
+  },
+  {
+    title: "Preset Studio",
+    category: "OpenTrope",
+    path: ["opentrope", "preset_studio"],
+    description: "Manage 4-mode preset blocks, regex scripts, worldbooks, and style guide sections",
+    default: "",
+    format: () => "open →",
+    keywords: ["opentrope", "preset studio", "overlays", "style guide"],
+    open: (dialog) => dialog.replace(() => <DialogPresetStudio />),
+  },
+  {
     title: "Developer tools",
     category: "Debug",
     path: ["debug", "devtools"],
@@ -407,6 +456,29 @@ export function DialogConfig(props: { current?: string }) {
   const dialog = useDialog()
   const toast = useToast()
   const themes = useThemes()
+  const clientCtx = useContext(ClientContext)
+  const locationCtx = useContext(LocationContext)
+  const dataCtx = useContext(DataContext)
+  const effectiveDir = locationCtx?.current?.directory ?? locationCtx?.ref?.directory ?? dataCtx?.location.default().directory
+  const otClient = clientCtx?.url
+    ? createOpenTropeClient({
+        baseUrl: clientCtx.url,
+        headers: clientCtx.headers,
+        defaultDir: effectiveDir,
+      })
+    : undefined
+  const [otSettings, setOtSettings] = createSignal<OpenTropeSettingsDto>({
+    build_preset: "off",
+    locale: "en",
+    experimental: { subscription_logins: false },
+  })
+  onMount(() => {
+    if (!otClient) return
+    void otClient
+      .getConfigSettings({ dir: effectiveDir })
+      .then((res) => setOtSettings(res.effective))
+      .catch(() => {})
+  })
   const current = Math.max(
     0,
     settings.findIndex((setting) => settingID(setting) === props.current),
@@ -415,6 +487,13 @@ export function DialogConfig(props: { current?: string }) {
   const [saving, setSaving] = createSignal(false)
 
   const value = (setting: Setting) => {
+    if (setting.path[0] === "opentrope") {
+      if (setting.path[1] === "build_preset") return otSettings().build_preset
+      if (setting.path[1] === "experimental" && setting.path[2] === "subscription_logins") {
+        return otSettings().experimental.subscription_logins
+      }
+      return setting.default
+    }
     const current = setting.path.reduce<unknown>((result, key) => {
       if (!result || typeof result !== "object") return undefined
       return (result as Record<string, unknown>)[key]
@@ -454,11 +533,41 @@ export function DialogConfig(props: { current?: string }) {
     const setting = settings[index]
     const current = value(setting)
     const choices = values(setting)
+    if (!choices && setting.step === undefined) return
     const next = choices
       ? choices[(choices.indexOf(current) + direction + choices.length) % choices.length]
       : Math.min(setting.max!, Math.max(setting.min!, Number(current) + direction * setting.step!))
     if (next === current) return
     setSaving(true)
+
+    if (setting.path[0] === "opentrope") {
+      if (!otClient) {
+        toast.show({ variant: "error", message: "OpenTrope server endpoint is unavailable" })
+        setSaving(false)
+        return
+      }
+      const req =
+        setting.path[1] === "build_preset"
+          ? { dir: effectiveDir, scope: "global" as const, build_preset: next as BuildPresetModeDto }
+          : {
+              dir: effectiveDir,
+              scope: "global" as const,
+              experimental: { subscription_logins: Boolean(next) },
+            }
+      await otClient
+        .updateConfigSettings(req)
+        .then((res) => {
+          setOtSettings(res.effective)
+          if (dataCtx) {
+            const ref = locationCtx?.ref ?? dataCtx.location.default()
+            void dataCtx.location.config.sync(ref)
+          }
+        })
+        .catch(toast.error)
+        .finally(() => setSaving(false))
+      return
+    }
+
     await config
       .update((draft) => {
         const parent = setting.path.slice(0, -1).reduce<Record<string, unknown>>((result, key) => {
@@ -485,8 +594,10 @@ export function DialogConfig(props: { current?: string }) {
       filterThreshold={0.7}
       onMove={(option) => setSelected(option.value)}
       onSelect={(option) => {
-        const open = settings[option.value].open
-        if (newDesigns() && open) return open(dialog)
+        const setting = settings[option.value]
+        if ((newDesigns() || (!setting.values && setting.step === undefined)) && setting.open) {
+          return setting.open(dialog)
+        }
         void change(1, option.value)
       }}
       footerHints={newDesigns() ? [] : [{ title: "change", label: "←/→" }]}

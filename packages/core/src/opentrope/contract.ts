@@ -27,6 +27,11 @@ export const OPENTROPE_ENDPOINTS = {
   branchMerge: `${OPENTROPE_API_PREFIX}/branches/merge`,
   switches: `${OPENTROPE_API_PREFIX}/switches`,
   switchesOverlay: `${OPENTROPE_API_PREFIX}/switches/overlay`,
+  configProviders: `${OPENTROPE_API_PREFIX}/config/providers`,
+  configProvidersProbe: `${OPENTROPE_API_PREFIX}/config/providers/probe`,
+  configSlots: `${OPENTROPE_API_PREFIX}/config/slots`,
+  configPresetBindings: `${OPENTROPE_API_PREFIX}/config/preset-bindings`,
+  configSettings: `${OPENTROPE_API_PREFIX}/config/settings`,
   events: `${OPENTROPE_API_PREFIX}/events`,
 } as const
 
@@ -682,7 +687,188 @@ export interface UpdateSwitchOverlayRequest {
 }
 
 // ---------------------------------------------------------------------------
-// 10. GET /api/experimental/opentrope/events (SSE)
+// 10. Experimental Config Store (/api/experimental/opentrope/config/*)
+// ---------------------------------------------------------------------------
+
+export type ConfigWriteScope = "global" | "project"
+export type GatewayProtocolDto = "openai-compatible" | "openai-responses" | "anthropic" | "google"
+export type BuildPresetModeDto = "off" | "light" | "full"
+export type LocaleDto = "en" | "zh"
+
+export interface ConfiguredProviderModelDto {
+  readonly id: string
+  readonly name?: string
+  readonly modelID?: string
+}
+
+export interface ConfiguredProviderEntryDto {
+  readonly id: string
+  readonly scope: ConfigWriteScope
+  readonly name?: string
+  readonly template?: string
+  readonly protocol: GatewayProtocolDto
+  readonly baseURL?: string
+  readonly hasApiKey: boolean
+  readonly apiKeyHint?: string
+  readonly env?: readonly string[]
+  readonly headers?: Readonly<Record<string, string>>
+  readonly modelMap?: Readonly<Record<string, string>>
+  readonly models: readonly ConfiguredProviderModelDto[]
+}
+
+export interface GatewayTemplateSummaryDto {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly protocol: GatewayProtocolDto
+  readonly defaultBaseURL: string
+  readonly env: readonly string[]
+  readonly models: readonly ConfiguredProviderModelDto[]
+}
+
+export interface ConfigProvidersResponse {
+  readonly dir: string
+  readonly globalPath: string
+  readonly projectPath: string
+  readonly providers: readonly ConfiguredProviderEntryDto[]
+  readonly templates: readonly GatewayTemplateSummaryDto[]
+}
+
+export interface UpsertConfigProviderRequest {
+  readonly dir?: string
+  readonly scope?: ConfigWriteScope
+  readonly id: string
+  readonly name?: string
+  readonly template?: string
+  readonly protocol?: GatewayProtocolDto
+  readonly baseURL?: string
+  readonly apiKey?: string
+  readonly env?: readonly string[]
+  readonly headers?: Readonly<Record<string, string>>
+  readonly modelMap?: Readonly<Record<string, string>>
+  readonly models?: readonly ConfiguredProviderModelDto[]
+}
+
+export interface DeleteConfigProviderRequest {
+  readonly dir?: string
+  readonly scope: ConfigWriteScope
+  readonly id: string
+}
+
+export interface ProbeProviderRequest {
+  readonly dir?: string
+  readonly providerId?: string
+  readonly protocol?: GatewayProtocolDto
+  readonly baseURL: string
+  readonly apiKey?: string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly timeoutMs?: number
+}
+
+export interface ProbeProviderResponse {
+  readonly ok: boolean
+  readonly protocol: GatewayProtocolDto
+  readonly endpointUrl: string
+  readonly latencyMs: number
+  readonly models: readonly ConfiguredProviderModelDto[]
+  readonly error?: string
+}
+
+export interface ModelSlotsDto {
+  readonly main?: string
+  readonly planner?: string
+  readonly logistics?: string
+}
+
+export interface ResolvedAgentSlotPreviewDto {
+  readonly agentId: string
+  readonly role: "primary" | "subagent" | "utility"
+  readonly requestedSlot: "main" | "planner" | "logistics"
+  readonly resolvedFrom: string
+  readonly modelKey: string
+}
+
+export interface ConfigSlotsResponse {
+  readonly dir: string
+  readonly globalPath: string
+  readonly projectPath: string
+  readonly globalSlots: ModelSlotsDto
+  readonly projectSlots: ModelSlotsDto
+  readonly effectiveSlots: ModelSlotsDto
+  readonly preview: readonly ResolvedAgentSlotPreviewDto[]
+}
+
+export interface UpdateConfigSlotsRequest {
+  readonly dir?: string
+  readonly scope?: ConfigWriteScope
+  readonly models: ModelSlotsDto
+}
+
+export interface PresetBindingConfigDto {
+  readonly id?: string
+  readonly provider_id: string
+  readonly model_glob: string
+  readonly preset: string
+  readonly priority?: number
+  readonly enabled?: boolean
+}
+
+export interface ScopedPresetBindingEntryDto {
+  readonly scope: ConfigWriteScope
+  readonly index: number
+  readonly binding: PresetBindingConfigDto
+}
+
+export interface ConfigPresetBindingsResponse {
+  readonly dir: string
+  readonly globalPath: string
+  readonly projectPath: string
+  readonly bindings: readonly ScopedPresetBindingEntryDto[]
+  readonly availablePresets: readonly PresetFileEntryDto[]
+}
+
+export interface UpsertPresetBindingRequest {
+  readonly dir?: string
+  readonly scope?: ConfigWriteScope
+  readonly index?: number
+  readonly binding: PresetBindingConfigDto
+}
+
+export interface DeletePresetBindingRequest {
+  readonly dir?: string
+  readonly scope: ConfigWriteScope
+  readonly index: number
+}
+
+export interface OpenTropeSettingsDto {
+  readonly build_preset: BuildPresetModeDto
+  readonly locale: LocaleDto
+  readonly experimental: {
+    readonly subscription_logins: boolean
+  }
+}
+
+export interface ConfigSettingsResponse {
+  readonly dir: string
+  readonly globalPath: string
+  readonly projectPath: string
+  readonly globalSettings: Partial<OpenTropeSettingsDto>
+  readonly projectSettings: Partial<OpenTropeSettingsDto>
+  readonly effective: OpenTropeSettingsDto
+}
+
+export interface UpdateConfigSettingsRequest {
+  readonly dir?: string
+  readonly scope?: ConfigWriteScope
+  readonly build_preset?: BuildPresetModeDto
+  readonly locale?: LocaleDto
+  readonly experimental?: {
+    readonly subscription_logins?: boolean
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. GET /api/experimental/opentrope/events (SSE)
 // ---------------------------------------------------------------------------
 
 export type OpenTropeSseEventType =
@@ -691,6 +877,7 @@ export type OpenTropeSseEventType =
   | "opentrope.branch.updated"
   | "opentrope.outline.updated"
   | "opentrope.switches.updated"
+  | "opentrope.config.updated"
 
 export interface OpenTropeSseEvent {
   readonly type: OpenTropeSseEventType
@@ -763,6 +950,17 @@ export interface OpenTropeClient {
   readonly mergeBranch: (req: MergeBranchRequest) => Promise<MergeBranchResponse>
   readonly getSwitches: (params?: { readonly dir?: string; readonly presetId?: string }) => Promise<SwitchesStateResponse>
   readonly updateSwitchOverlay: (req: UpdateSwitchOverlayRequest) => Promise<SwitchesStateResponse>
+  readonly getConfigProviders: (params?: { readonly dir?: string }) => Promise<ConfigProvidersResponse>
+  readonly upsertConfigProvider: (req: UpsertConfigProviderRequest) => Promise<ConfigProvidersResponse>
+  readonly deleteConfigProvider: (req: DeleteConfigProviderRequest) => Promise<ConfigProvidersResponse>
+  readonly probeConfigProvider: (req: ProbeProviderRequest) => Promise<ProbeProviderResponse>
+  readonly getConfigSlots: (params?: { readonly dir?: string }) => Promise<ConfigSlotsResponse>
+  readonly updateConfigSlots: (req: UpdateConfigSlotsRequest) => Promise<ConfigSlotsResponse>
+  readonly getConfigPresetBindings: (params?: { readonly dir?: string }) => Promise<ConfigPresetBindingsResponse>
+  readonly upsertConfigPresetBinding: (req: UpsertPresetBindingRequest) => Promise<ConfigPresetBindingsResponse>
+  readonly deleteConfigPresetBinding: (req: DeletePresetBindingRequest) => Promise<ConfigPresetBindingsResponse>
+  readonly getConfigSettings: (params?: { readonly dir?: string }) => Promise<ConfigSettingsResponse>
+  readonly updateConfigSettings: (req: UpdateConfigSettingsRequest) => Promise<ConfigSettingsResponse>
   readonly subscribeEvents: (options: {
     readonly dir?: string
     readonly onEvent: (event: OpenTropeSseEvent) => void
@@ -805,18 +1003,19 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
   }
 
   const requestJson = async <T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     endpoint: string,
     opts?: {
       readonly query?: Record<string, string | undefined>
       readonly body?: unknown
     },
   ): Promise<T> => {
-    const headers = buildHeaders(method === "POST" ? { "Content-Type": "application/json" } : undefined)
+    const hasBody = method !== "GET"
+    const headers = buildHeaders(hasBody ? { "Content-Type": "application/json" } : undefined)
     const response = await fetchFn(buildUrl(endpoint, opts?.query), {
       method,
       headers,
-      ...(method === "POST" ? { body: JSON.stringify(opts?.body ?? {}) } : {}),
+      ...(hasBody ? { body: JSON.stringify(opts?.body ?? {}) } : {}),
     })
     const text = await response.text()
     let parsed: unknown
@@ -873,6 +1072,42 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
       }),
     updateSwitchOverlay: (req) =>
       requestJson("POST", OPENTROPE_ENDPOINTS.switchesOverlay, { body: withDir(req) }),
+    getConfigProviders: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.configProviders, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    upsertConfigProvider: (req) =>
+      requestJson("PUT", OPENTROPE_ENDPOINTS.configProviders, { body: withDir(req) }),
+    deleteConfigProvider: (req) =>
+      requestJson("DELETE", OPENTROPE_ENDPOINTS.configProviders, {
+        query: { dir: req.dir ?? options.defaultDir, scope: req.scope, id: req.id },
+        body: withDir(req),
+      }),
+    probeConfigProvider: (req) =>
+      requestJson("POST", OPENTROPE_ENDPOINTS.configProvidersProbe, { body: withDir(req) }),
+    getConfigSlots: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.configSlots, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    updateConfigSlots: (req) =>
+      requestJson("PUT", OPENTROPE_ENDPOINTS.configSlots, { body: withDir(req) }),
+    getConfigPresetBindings: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.configPresetBindings, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    upsertConfigPresetBinding: (req) =>
+      requestJson("PUT", OPENTROPE_ENDPOINTS.configPresetBindings, { body: withDir(req) }),
+    deleteConfigPresetBinding: (req) =>
+      requestJson("DELETE", OPENTROPE_ENDPOINTS.configPresetBindings, {
+        query: { dir: req.dir ?? options.defaultDir, scope: req.scope, index: String(req.index) },
+        body: withDir(req),
+      }),
+    getConfigSettings: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.configSettings, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    updateConfigSettings: (req) =>
+      requestJson("PUT", OPENTROPE_ENDPOINTS.configSettings, { body: withDir(req) }),
     subscribeEvents: ({ dir, onEvent, onError, signal }) => {
       const controller = new AbortController()
       const abort = () => controller.abort()

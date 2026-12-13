@@ -293,6 +293,30 @@ describe("switch-panel-model: 100+ preset blocks, non-destructive overlays, worl
         expect(ctrl.busyAction()).toBe("保存开关中…")
         ctrl.setActionState({ busy: null, error: "写入失败" })
         expect(ctrl.actionError()).toBe("写入失败")
+
+        // 4-mode overlays + style guide H2 toggles + global default callback
+        let savedGlobal: { mode: string; count: number } | undefined
+        const ctrl4 = createSwitchPanelController({
+          preset,
+          initialMode: "plan",
+          initialStyleSections: [
+            { id: "h2:节奏", heading: "节奏", isPreamble: false, content: "短句", enabled: true },
+          ],
+          initialAvailablePresets: [
+            { id: "preset_120_blocks", name: "全功能百段高级预设", path: "设定/预设/a.preset.json", scope: "project" },
+          ],
+          onSaveAsGlobalDefault(bundle, mode) {
+            savedGlobal = { mode, count: Object.keys(bundle[mode]?.styleSectionOverrides ?? {}).length }
+          },
+        })
+        expect(ctrl4.overlayBundle().plan).toBeDefined()
+        expect(ctrl4.overlayBundle().build).toBeDefined()
+        ctrl4.setActiveOverlayMode("build")
+        ctrl4.toggleStyleSection("h2:节奏")
+        expect(ctrl4.styleSections()[0]?.enabled).toBe(false)
+        ctrl4.saveAsGlobalDefault("build")
+        expect(savedGlobal).toEqual({ mode: "build", count: 1 })
+        expect(ctrl4.hasGlobalDefault()).toBe(true)
       } finally {
         dispose()
       }

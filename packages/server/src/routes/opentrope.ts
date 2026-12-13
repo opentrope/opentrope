@@ -21,6 +21,17 @@ import {
   mergeStoryBranch,
   getStorySwitches,
   updateStorySwitchOverlay,
+  listConfiguredProviders,
+  upsertConfiguredProvider,
+  deleteConfiguredProvider,
+  probeProviderEndpoint,
+  getConfiguredSlots,
+  updateConfiguredSlots,
+  listConfiguredPresetBindings,
+  upsertConfiguredPresetBinding,
+  deleteConfiguredPresetBinding,
+  getOpenTropeSettings,
+  updateOpenTropeSettings,
   type DistillFloorsRequest,
   type ExportCardRequest,
   type ForkBranchRequest,
@@ -36,6 +47,13 @@ import {
   type SwipeFloorRequest,
   type SwitchBranchRequest,
   type UpdateSwitchOverlayRequest,
+  type UpsertConfigProviderRequest,
+  type DeleteConfigProviderRequest,
+  type ProbeProviderRequest,
+  type UpdateConfigSlotsRequest,
+  type UpsertPresetBindingRequest,
+  type DeletePresetBindingRequest,
+  type UpdateConfigSettingsRequest,
 } from "@opencode/core/opentrope"
 import { Effect, Queue, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -73,6 +91,17 @@ export {
   mergeStoryBranch,
   getStorySwitches,
   updateStorySwitchOverlay,
+  listConfiguredProviders,
+  upsertConfiguredProvider,
+  deleteConfiguredProvider,
+  probeProviderEndpoint,
+  getConfiguredSlots,
+  updateConfiguredSlots,
+  listConfiguredPresetBindings,
+  upsertConfiguredPresetBinding,
+  deleteConfiguredPresetBinding,
+  getOpenTropeSettings,
+  updateOpenTropeSettings,
   type OpenTropeBookFormat,
   type OverlayProfileMode,
   type JsonPatchOperationDto,
@@ -128,6 +157,30 @@ export {
   type MergeBranchResponse,
   type SwitchesStateResponse,
   type UpdateSwitchOverlayRequest,
+  type ConfigWriteScope,
+  type GatewayProtocolDto,
+  type BuildPresetModeDto,
+  type LocaleDto,
+  type ConfiguredProviderModelDto,
+  type ConfiguredProviderEntryDto,
+  type GatewayTemplateSummaryDto,
+  type ConfigProvidersResponse,
+  type UpsertConfigProviderRequest,
+  type DeleteConfigProviderRequest,
+  type ProbeProviderRequest,
+  type ProbeProviderResponse,
+  type ModelSlotsDto,
+  type ResolvedAgentSlotPreviewDto,
+  type ConfigSlotsResponse,
+  type UpdateConfigSlotsRequest,
+  type PresetBindingConfigDto,
+  type ScopedPresetBindingEntryDto,
+  type ConfigPresetBindingsResponse,
+  type UpsertPresetBindingRequest,
+  type DeletePresetBindingRequest,
+  type OpenTropeSettingsDto,
+  type ConfigSettingsResponse,
+  type UpdateConfigSettingsRequest,
   type OpenTropeSseEventType,
   type OpenTropeSseEvent,
   type OpenTropeErrorBody,
@@ -192,9 +245,9 @@ function withAuth(
   })
 }
 
-function jsonPostRoute<Req extends { readonly dir?: string }, Res>(
+function jsonBodyRoute<Req extends { readonly dir?: string }, Res>(
   auth: ServerAuth.Info,
-  fn: (req: Req) => Promise<Res>,
+  fn: (req: Req, params: URLSearchParams) => Promise<Res>,
 ) {
   return withAuth(auth, (request) =>
     Effect.gen(function* () {
@@ -209,7 +262,7 @@ function jsonPostRoute<Req extends { readonly dir?: string }, Res>(
         parsed.body.dir === undefined && fallbackDir ? { ...parsed.body, dir: fallbackDir } : parsed.body
       ) as unknown as Req
       const result = yield* Effect.tryPromise({
-        try: () => fn(payload),
+        try: () => fn(payload, params),
         catch: (err) => (err instanceof Error ? err : new Error(String(err))),
       }).pipe(
         Effect.map((data) => ({ ok: true as const, data })),
@@ -219,6 +272,13 @@ function jsonPostRoute<Req extends { readonly dir?: string }, Res>(
       return HttpServerResponse.jsonUnsafe(result.data)
     }),
   )
+}
+
+function jsonPostRoute<Req extends { readonly dir?: string }, Res>(
+  auth: ServerAuth.Info,
+  fn: (req: Req) => Promise<Res>,
+) {
+  return jsonBodyRoute<Req, Res>(auth, (req) => fn(req))
 }
 
 function jsonGetRoute<Res>(
@@ -340,6 +400,78 @@ export const layer = HttpRouter.use((router) =>
       "POST",
       OPENTROPE_ENDPOINTS.switchesOverlay,
       jsonPostRoute<UpdateSwitchOverlayRequest, unknown>(auth, updateStorySwitchOverlay),
+    )
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.configProviders,
+      jsonGetRoute(auth, (params) => listConfiguredProviders({ dir: queryDir(params) })),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.configProviders,
+      jsonPostRoute<UpsertConfigProviderRequest, unknown>(auth, upsertConfiguredProvider),
+    )
+    yield* router.add(
+      "DELETE",
+      OPENTROPE_ENDPOINTS.configProviders,
+      jsonBodyRoute<Partial<DeleteConfigProviderRequest> & { readonly dir?: string }, unknown>(auth, (body, params) =>
+        deleteConfiguredProvider({
+          dir: body.dir ?? queryDir(params),
+          scope: body.scope ?? (params.get("scope") === "project" ? "project" : "global"),
+          id: body.id ?? params.get("id") ?? "",
+        }),
+      ),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.configProvidersProbe,
+      jsonPostRoute<ProbeProviderRequest, unknown>(auth, (req) => probeProviderEndpoint(req)),
+    )
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.configSlots,
+      jsonGetRoute(auth, (params) => getConfiguredSlots({ dir: queryDir(params) })),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.configSlots,
+      jsonPostRoute<UpdateConfigSlotsRequest, unknown>(auth, updateConfiguredSlots),
+    )
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.configPresetBindings,
+      jsonGetRoute(auth, (params) => listConfiguredPresetBindings({ dir: queryDir(params) })),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.configPresetBindings,
+      jsonPostRoute<UpsertPresetBindingRequest, unknown>(auth, upsertConfiguredPresetBinding),
+    )
+    yield* router.add(
+      "DELETE",
+      OPENTROPE_ENDPOINTS.configPresetBindings,
+      jsonBodyRoute<Partial<DeletePresetBindingRequest> & { readonly dir?: string }, unknown>(auth, (body, params) => {
+        const rawIndex = body.index ?? (params.get("index") !== null ? Number(params.get("index")) : Number.NaN)
+        return deleteConfiguredPresetBinding({
+          dir: body.dir ?? queryDir(params),
+          scope: body.scope ?? (params.get("scope") === "global" ? "global" : "project"),
+          index: rawIndex,
+        })
+      }),
+    )
+
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.configSettings,
+      jsonGetRoute(auth, (params) => getOpenTropeSettings({ dir: queryDir(params) })),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.configSettings,
+      jsonPostRoute<UpdateConfigSettingsRequest, unknown>(auth, updateOpenTropeSettings),
     )
 
     yield* router.add("GET", OPENTROPE_ENDPOINTS.events, sseEventsRoute(auth))

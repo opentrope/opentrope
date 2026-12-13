@@ -13,14 +13,17 @@ import type {
   ModeSwitchOverlay,
   OverlayProfile,
   PresetDefinition,
+  PresetFileOption,
   PresetOverlayBundle,
   PresetPromptBlock,
   PresetRegexScript,
+  StyleGuideSectionItem,
   WorldbookSwitchGroup,
 } from "./types"
 
-export type SwitchSubTab = "prompts" | "regex" | "worldbook"
+export type SwitchSubTab = "prompts" | "regex" | "style" | "worldbook"
 export type PromptFilterMode = "all" | "enabled" | "overridden" | "rp_conflict"
+export const OVERLAY_PROFILE_ORDER: readonly OverlayProfile[] = ["plan", "write", "tavern", "build"] as const
 
 export interface EffectivePromptRow {
   readonly block: PresetPromptBlock
@@ -100,37 +103,40 @@ export function inferPromptCategory(block: PresetPromptBlock): string {
   return "general"
 }
 
+function cloneOverlayProfile(mode: OverlayProfile, source?: ModeSwitchOverlay): ModeSwitchOverlay {
+  if (!source) return createEmptyOverlay(mode)
+  return {
+    mode,
+    promptOverrides: { ...source.promptOverrides },
+    regexOverrides: { ...source.regexOverrides },
+    ...(source.worldbookOverrides ? { worldbookOverrides: { ...source.worldbookOverrides } } : {}),
+    ...(source.styleSectionOverrides ? { styleSectionOverrides: { ...source.styleSectionOverrides } } : {}),
+    updatedAt: source.updatedAt,
+  }
+}
+
 export function createEmptyOverlay(mode: OverlayProfile): ModeSwitchOverlay {
   return {
     mode,
     promptOverrides: {},
     regexOverrides: {},
+    worldbookOverrides: {},
+    styleSectionOverrides: {},
   }
 }
 
 export function createInitialOverlayBundle(
   preset: PresetDefinition,
-  initial?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>,
+  initial?: Partial<PresetOverlayBundle>,
 ): PresetOverlayBundle {
+  const write = cloneOverlayProfile("write", initial?.write)
   return {
     presetId: preset.id,
     presetName: preset.name,
-    tavern: initial?.tavern
-      ? {
-          mode: "tavern",
-          promptOverrides: { ...initial.tavern.promptOverrides },
-          regexOverrides: { ...initial.tavern.regexOverrides },
-          updatedAt: initial.tavern.updatedAt,
-        }
-      : createEmptyOverlay("tavern"),
-    write: initial?.write
-      ? {
-          mode: "write",
-          promptOverrides: { ...initial.write.promptOverrides },
-          regexOverrides: { ...initial.write.regexOverrides },
-          updatedAt: initial.write.updatedAt,
-        }
-      : createEmptyOverlay("write"),
+    plan: cloneOverlayProfile("plan", initial?.plan ?? initial?.write),
+    write,
+    tavern: cloneOverlayProfile("tavern", initial?.tavern),
+    build: cloneOverlayProfile("build", initial?.build ?? initial?.write),
   }
 }
 
@@ -140,7 +146,7 @@ export function resolveEffectivePromptRow(
   overlay: ModeSwitchOverlay,
 ): EffectivePromptRow {
   const rpConflictReason = detectRpConflictReason(block)
-  const autoDisabledInWrite = mode === "write" && rpConflictReason !== null
+  const autoDisabledInWrite = mode !== "tavern" && rpConflictReason !== null
   const hasOverride = Object.prototype.hasOwnProperty.call(overlay.promptOverrides, block.identifier)
   const overrideValue = hasOverride ? overlay.promptOverrides[block.identifier] : undefined
   const defaultEffective = autoDisabledInWrite ? false : block.enabled
@@ -189,7 +195,7 @@ export function togglePromptInOverlay(
   const block = preset.prompts.find((p) => p.identifier === identifier)
   if (!block) return bundle
 
-  const currentModeOverlay = bundle[mode]
+  const currentModeOverlay = bundle[mode] ?? createEmptyOverlay(mode)
   const resolved = resolveEffectivePromptRow(block, mode, currentModeOverlay)
   const nextEffective = !resolved.effectiveEnabled
   const defaultEffective = resolved.autoDisabledInWrite ? false : resolved.baseEnabled
@@ -220,7 +226,7 @@ export function toggleRegexInOverlay(
   const script = preset.regexScripts.find((s) => s.id === scriptId)
   if (!script) return bundle
 
-  const currentModeOverlay = bundle[mode]
+  const currentModeOverlay = bundle[mode] ?? createEmptyOverlay(mode)
   const resolved = resolveEffectiveRegexRow(script, currentModeOverlay)
   const nextEffective = !resolved.effectiveEnabled
 
@@ -272,9 +278,31 @@ export function toggleWorldbookGroupOption(
   })
 }
 
+export function toggleStyleSectionInOverlay(
+  bundle: PresetOverlayBundle,
+  mode: OverlayProfile,
+  sectionId: string,
+  nextEnabled: boolean,
+): PresetOverlayBundle {
+  const currentModeOverlay = bundle[mode] ?? createEmptyOverlay(mode)
+  const nextStyleOverrides = {
+    ...(currentModeOverlay.styleSectionOverrides ?? {}),
+    [sectionId]: nextEnabled,
+  }
+  return {
+    ...bundle,
+    [mode]: {
+      ...currentModeOverlay,
+      styleSectionOverrides: nextStyleOverrides,
+      updatedAt: Date.now(),
+    },
+  }
+}
+
 export type SwitchOverlayChangeDetail =
   | { readonly kind: "prompt"; readonly mode: OverlayProfile; readonly identifier: string; readonly enabled: boolean }
   | { readonly kind: "regex"; readonly mode: OverlayProfile; readonly scriptId: string; readonly enabled: boolean }
+  | { readonly kind: "style"; readonly mode: OverlayProfile; readonly sectionId: string; readonly enabled: boolean }
   | { readonly kind: "reset"; readonly mode: OverlayProfile }
 
 export interface WorldbookChangeDetail {
@@ -286,18 +314,24 @@ export interface WorldbookChangeDetail {
 
 export interface SwitchPanelSyncInput {
   readonly preset?: PresetDefinition
-  readonly overlay?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>
+  readonly overlay?: Partial<PresetOverlayBundle>
   readonly activeOverlayMode?: OverlayProfile
   readonly worldbookGroups?: readonly WorldbookSwitchGroup[]
+  readonly styleSections?: readonly StyleGuideSectionItem[]
+  readonly availablePresets?: readonly PresetFileOption[]
+  readonly hasGlobalDefault?: boolean
   readonly greetings?: readonly GreetingOption[]
   readonly selectedGreetingIndex?: number
 }
 
 export interface SwitchPanelControllerOptions {
   readonly preset: PresetDefinition
-  readonly initialOverlay?: Partial<Pick<PresetOverlayBundle, "tavern" | "write">>
+  readonly initialOverlay?: Partial<PresetOverlayBundle>
   readonly initialMode?: OverlayProfile
   readonly initialWorldbookGroups?: readonly WorldbookSwitchGroup[]
+  readonly initialStyleSections?: readonly StyleGuideSectionItem[]
+  readonly initialAvailablePresets?: readonly PresetFileOption[]
+  readonly initialHasGlobalDefault?: boolean
   readonly initialGreetings?: readonly GreetingOption[]
   readonly initialGreetingIndex?: number
   readonly pageSize?: number
@@ -305,6 +339,10 @@ export interface SwitchPanelControllerOptions {
   readonly onWorldbookChange?: (groups: readonly WorldbookSwitchGroup[], detail?: WorldbookChangeDetail) => void
   readonly onSelectGreeting?: (greeting: GreetingOption) => void
   readonly onConvertGreetingToSeed?: (payload: Chapter1SeedPayload) => void
+  readonly onSaveAsGlobalDefault?: (bundle: PresetOverlayBundle, mode: OverlayProfile) => void
+  readonly onResetDefaults?: (mode: OverlayProfile) => void
+  readonly onSelectPreset?: (presetId: string) => void
+  readonly onOpenStudio?: () => void
 }
 
 export interface SwitchPanelController {
@@ -322,6 +360,10 @@ export interface SwitchPanelController {
   readonly pageIndex: () => number
   readonly totalPages: () => number
   readonly regexRows: () => readonly EffectiveRegexRow[]
+  readonly styleSections: () => readonly StyleGuideSectionItem[]
+  readonly availablePresets: () => readonly PresetFileOption[]
+  readonly hasGlobalDefault: () => boolean
+  readonly canOpenStudio: () => boolean
   readonly worldbookGroups: () => readonly WorldbookSwitchGroup[]
   readonly greetings: () => readonly RenderedGreetingItem[]
   readonly selectedGreetingIndex: () => number
@@ -335,6 +377,8 @@ export interface SwitchPanelController {
     readonly totalRegex: number
     readonly enabledRegex: number
     readonly overriddenRegex: number
+    readonly totalStyleSections: number
+    readonly enabledStyleSections: number
   }
   readonly syncState: (input: SwitchPanelSyncInput) => void
   readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
@@ -348,7 +392,11 @@ export interface SwitchPanelController {
   readonly prevPage: () => void
   readonly togglePrompt: (identifier: string) => void
   readonly toggleRegex: (scriptId: string) => void
+  readonly toggleStyleSection: (sectionId: string) => void
   readonly resetModeOverlay: (mode?: OverlayProfile) => void
+  readonly saveAsGlobalDefault: (mode?: OverlayProfile) => void
+  readonly selectPreset: (presetId: string) => void
+  readonly openStudio: () => void
   readonly exportOverlayJson: () => string
   readonly toggleWorldbookOption: (groupId: string, optionUid: string | number) => void
   readonly selectGreeting: (index: number) => void
@@ -373,6 +421,13 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const [worldbookGroups, setWorldbookGroups] = createSignal<readonly WorldbookSwitchGroup[]>(
     options.initialWorldbookGroups ?? [],
   )
+  const [styleSectionsRaw, setStyleSectionsRaw] = createSignal<readonly StyleGuideSectionItem[]>(
+    options.initialStyleSections ?? [],
+  )
+  const [availablePresets, setAvailablePresets] = createSignal<readonly PresetFileOption[]>(
+    options.initialAvailablePresets ?? [],
+  )
+  const [hasGlobalDefault, setHasGlobalDefault] = createSignal<boolean>(options.initialHasGlobalDefault ?? false)
   const [greetingOptions, setGreetingOptions] = createSignal<readonly GreetingOption[]>(options.initialGreetings ?? [])
   const [selectedGreetingIndex, setSelectedGreetingIndex] = createSignal<number>(
     Math.max(0, Math.min(options.initialGreetingIndex ?? 0, Math.max(0, (options.initialGreetings?.length ?? 1) - 1))),
@@ -380,7 +435,18 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const [busyAction, setBusyAction] = createSignal<string | null>(null)
   const [actionError, setActionError] = createSignal<string | null>(null)
 
-  const activeOverlay = createMemo(() => overlayBundle()[activeOverlayMode()])
+  const activeOverlay = createMemo(() => {
+    const mode = activeOverlayMode()
+    return overlayBundle()[mode] ?? createEmptyOverlay(mode)
+  })
+
+  const styleSections = createMemo<readonly StyleGuideSectionItem[]>(() => {
+    const overrides = activeOverlay().styleSectionOverrides ?? {}
+    return styleSectionsRaw().map((sec) => ({
+      ...sec,
+      enabled: Object.prototype.hasOwnProperty.call(overrides, sec.id) ? Boolean(overrides[sec.id]) : sec.enabled,
+    }))
+  })
 
   const allPromptRows = createMemo(() => {
     const mode = activeOverlayMode()
@@ -446,6 +512,7 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const stats = createMemo(() => {
     const prompts = allPromptRows()
     const regexes = preset().regexScripts.map((s) => resolveEffectiveRegexRow(s, activeOverlay()))
+    const styles = styleSections()
     return {
       totalPrompts: prompts.length,
       enabledPrompts: prompts.filter((r) => r.effectiveEnabled).length,
@@ -454,6 +521,8 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
       totalRegex: regexes.length,
       enabledRegex: regexes.filter((r) => r.effectiveEnabled).length,
       overriddenRegex: regexes.filter((r) => r.hasOverride).length,
+      totalStyleSections: styles.length,
+      enabledStyleSections: styles.filter((s) => s.enabled).length,
     }
   })
 
@@ -494,8 +563,10 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
         const current = overlayBundle()
         setOverlayBundle(
           createInitialOverlayBundle(nextPreset, {
-            tavern: input.overlay.tavern ?? current.tavern,
+            plan: input.overlay.plan ?? current.plan,
             write: input.overlay.write ?? current.write,
+            tavern: input.overlay.tavern ?? current.tavern,
+            build: input.overlay.build ?? current.build,
           }),
         )
       } else if (input.preset !== undefined) {
@@ -511,6 +582,15 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
       }
       if (input.worldbookGroups !== undefined) {
         setWorldbookGroups(input.worldbookGroups)
+      }
+      if (input.styleSections !== undefined) {
+        setStyleSectionsRaw(input.styleSections)
+      }
+      if (input.availablePresets !== undefined) {
+        setAvailablePresets(input.availablePresets)
+      }
+      if (input.hasGlobalDefault !== undefined) {
+        setHasGlobalDefault(input.hasGlobalDefault)
       }
       if (input.greetings !== undefined) {
         setGreetingOptions(input.greetings)
@@ -539,7 +619,7 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     const next = togglePromptInOverlay(preset(), overlayBundle(), mode, identifier)
     setOverlayBundle(next)
     const block = preset().prompts.find((p) => p.identifier === identifier)
-    const resolved = block ? resolveEffectivePromptRow(block, mode, next[mode]) : undefined
+    const resolved = block ? resolveEffectivePromptRow(block, mode, next[mode] ?? createEmptyOverlay(mode)) : undefined
     options.onOverlayChange?.(
       next,
       resolved ? { kind: "prompt", mode, identifier, enabled: resolved.effectiveEnabled } : undefined,
@@ -551,11 +631,22 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     const next = toggleRegexInOverlay(preset(), overlayBundle(), mode, scriptId)
     setOverlayBundle(next)
     const script = preset().regexScripts.find((s) => s.id === scriptId)
-    const resolved = script ? resolveEffectiveRegexRow(script, next[mode]) : undefined
+    const resolved = script ? resolveEffectiveRegexRow(script, next[mode] ?? createEmptyOverlay(mode)) : undefined
     options.onOverlayChange?.(
       next,
       resolved ? { kind: "regex", mode, scriptId, enabled: resolved.effectiveEnabled } : undefined,
     )
+  }
+
+  const toggleStyleSection = (sectionId: string) => {
+    const mode = activeOverlayMode()
+    const currentItem = styleSections().find((s) => s.id === sectionId)
+    if (!currentItem) return
+    const nextEnabled = !currentItem.enabled
+    setStyleSectionsRaw((prev) => prev.map((s) => (s.id === sectionId ? { ...s, enabled: nextEnabled } : s)))
+    const next = toggleStyleSectionInOverlay(overlayBundle(), mode, sectionId, nextEnabled)
+    setOverlayBundle(next)
+    options.onOverlayChange?.(next, { kind: "style", mode, sectionId, enabled: nextEnabled })
   }
 
   const resetModeOverlay = (mode?: OverlayProfile) => {
@@ -565,7 +656,25 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
       [targetMode]: createEmptyOverlay(targetMode),
     }
     setOverlayBundle(next)
+    if (options.onResetDefaults) {
+      options.onResetDefaults(targetMode)
+      return
+    }
     options.onOverlayChange?.(next, { kind: "reset", mode: targetMode })
+  }
+
+  const saveAsGlobalDefault = (mode?: OverlayProfile) => {
+    const targetMode = mode ?? activeOverlayMode()
+    setHasGlobalDefault(true)
+    options.onSaveAsGlobalDefault?.(overlayBundle(), targetMode)
+  }
+
+  const selectPreset = (presetId: string) => {
+    options.onSelectPreset?.(presetId)
+  }
+
+  const openStudio = () => {
+    options.onOpenStudio?.()
   }
 
   const exportOverlayJson = () => JSON.stringify(overlayBundle(), null, 2)
@@ -624,6 +733,10 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     pageIndex,
     totalPages,
     regexRows,
+    styleSections,
+    availablePresets,
+    hasGlobalDefault,
+    canOpenStudio: () => options.onOpenStudio !== undefined,
     worldbookGroups,
     greetings,
     selectedGreetingIndex,
@@ -642,7 +755,11 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     prevPage,
     togglePrompt,
     toggleRegex,
+    toggleStyleSection,
     resetModeOverlay,
+    saveAsGlobalDefault,
+    selectPreset,
+    openStudio,
     exportOverlayJson,
     toggleWorldbookOption,
     selectGreeting,

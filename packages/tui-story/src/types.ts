@@ -6,7 +6,7 @@ export type PrimaryMode = "plan" | "write" | "tavern"
 
 export type StoryPanelTab = "variables" | "outline" | "branches" | "switches"
 
-export type OverlayProfile = "write" | "tavern"
+export type OverlayProfile = "plan" | "write" | "tavern" | "build"
 
 export type StorySyncStatus = "idle" | "connecting" | "connected" | "reconnecting" | "offline"
 
@@ -25,6 +25,7 @@ export interface PresetBindingSpec {
         readonly plan?: Readonly<Record<string, boolean>>
         readonly write?: Readonly<Record<string, boolean>>
         readonly tavern?: Readonly<Record<string, boolean>>
+        readonly build?: Readonly<Record<string, boolean>>
       }
   readonly priority?: number
   readonly enabled?: boolean
@@ -294,18 +295,37 @@ export interface PresetDefinition {
   readonly regexScripts: readonly PresetRegexScript[]
 }
 
+export interface StyleGuideSectionItem {
+  readonly id: string
+  readonly heading: string
+  readonly isPreamble: boolean
+  readonly content: string
+  readonly enabled: boolean
+}
+
+export interface PresetFileOption {
+  readonly id: string
+  readonly name: string
+  readonly path: string
+  readonly scope: "project" | "global"
+}
+
 export interface ModeSwitchOverlay {
   readonly mode: OverlayProfile
   readonly promptOverrides: Readonly<Record<string, boolean>>
   readonly regexOverrides: Readonly<Record<string, boolean>>
+  readonly worldbookOverrides?: Readonly<Record<string, boolean>>
+  readonly styleSectionOverrides?: Readonly<Record<string, boolean>>
   readonly updatedAt?: number
 }
 
 export interface PresetOverlayBundle {
   readonly presetId: string
   readonly presetName: string
-  readonly tavern: ModeSwitchOverlay
+  readonly plan?: ModeSwitchOverlay
   readonly write: ModeSwitchOverlay
+  readonly tavern: ModeSwitchOverlay
+  readonly build?: ModeSwitchOverlay
 }
 
 export interface WorldbookSwitchOption {

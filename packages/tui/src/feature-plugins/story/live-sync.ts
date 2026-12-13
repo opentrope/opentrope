@@ -20,6 +20,7 @@ import type {
   GreetingOption,
   ModeController,
   OutlineTreeController,
+  OverlayProfile,
   PresetDefinition,
   PresetOverlayBundle,
   PrimaryMode,
@@ -97,6 +98,15 @@ export interface StoryLiveBridge {
     bundle: PresetOverlayBundle,
     detail?: SwitchOverlayChangeDetail,
   ) => Promise<boolean>
+  readonly saveOverlayAsGlobalOnServer: (
+    bundle: PresetOverlayBundle,
+    mode: OverlayProfile,
+  ) => Promise<boolean>
+  readonly resetOverlayDefaultsOnServer: (
+    presetId: string,
+    mode: OverlayProfile,
+  ) => Promise<boolean>
+  readonly selectPresetOnServer: (presetId: string) => Promise<boolean>
   readonly persistWorldbookOnServer: (
     groups: readonly WorldbookSwitchGroup[],
     detail?: WorldbookChangeDetail,
@@ -179,7 +189,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       }
       const sw = options.getSwitches()
       if (sw) {
-        sw.syncState({ activeOverlayMode: state.mode === "tavern" ? "tavern" : "write" })
+        sw.syncState({ activeOverlayMode: state.mode })
       }
     })
   }
@@ -363,6 +373,11 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       }
       case "opentrope.switches.updated": {
         void refreshSlice("switches", dir)
+        break
+      }
+      case "opentrope.config.updated": {
+        void refreshSlice("switches", dir)
+        void refreshSlice("state", dir)
         break
       }
     }
@@ -813,9 +828,9 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       return false
     }
 
-    const rawMode = detail?.mode ?? sw?.activeOverlayMode() ?? "tavern"
-    const mode: "tavern" | "write" = rawMode === "tavern" ? "tavern" : "write"
+    const mode: OverlayProfile = detail?.mode ?? sw?.activeOverlayMode() ?? "tavern"
     const modeOverlay = bundle[mode]
+    if (!modeOverlay) return false
     sw?.setActionState({ busy: `正在保存 ${mode} 档无损 Overlay…`, error: null })
 
     try {
@@ -825,6 +840,9 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
         mode,
         promptOverrides: modeOverlay.promptOverrides,
         regexOverrides: modeOverlay.regexOverrides,
+        ...(modeOverlay.styleSectionOverrides
+          ? { styleSectionOverrides: modeOverlay.styleSectionOverrides }
+          : {}),
         replace: true,
       })
       applySwitchesResponse(res)
@@ -835,6 +853,86 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       restoreSwitchesFallback()
       sw?.setActionState({ busy: null, error: `保存 Overlay 失败: ${msg}` })
       options.showToast({ variant: "error", message: `保存预设 Overlay 失败: ${msg}`, duration: 3400 })
+      return false
+    }
+  }
+
+  const saveOverlayAsGlobalOnServer = async (
+    bundle: PresetOverlayBundle,
+    mode: OverlayProfile,
+  ): Promise<boolean> => {
+    const sw = options.getSwitches()
+    const resolved = requireClientForAction("保存全局默认 Overlay", (msg) =>
+      sw?.setActionState({ busy: null, error: msg }),
+    )
+    if (!resolved) return false
+    const modeOverlay = bundle[mode]
+    if (!modeOverlay) return false
+    sw?.setActionState({ busy: `Saving ${mode} global default…`, error: null })
+    try {
+      const res = await resolved.client.updateSwitchOverlay({
+        dir: resolved.dir,
+        presetId: bundle.presetId,
+        mode,
+        scope: "global",
+        promptOverrides: modeOverlay.promptOverrides,
+        regexOverrides: modeOverlay.regexOverrides,
+        ...(modeOverlay.styleSectionOverrides
+          ? { styleSectionOverrides: modeOverlay.styleSectionOverrides }
+          : {}),
+        replace: true,
+      })
+      applySwitchesResponse(res)
+      sw?.setActionState({ busy: null, error: null })
+      options.showToast({ variant: "success", message: `Saved ${bundle.presetName} (${mode}) as global default`, duration: 2800 })
+      return true
+    } catch (error) {
+      const msg = formatErrorMessage(error)
+      sw?.setActionState({ busy: null, error: msg })
+      options.showToast({ variant: "error", message: msg, duration: 3400 })
+      return false
+    }
+  }
+
+  const resetOverlayDefaultsOnServer = async (
+    presetId: string,
+    mode: OverlayProfile,
+  ): Promise<boolean> => {
+    const sw = options.getSwitches()
+    const resolved = requireClientForAction("Reset Overlay", (msg) =>
+      sw?.setActionState({ busy: null, error: msg }),
+    )
+    if (!resolved) return false
+    sw?.setActionState({ busy: `Resetting ${mode} overlay…`, error: null })
+    try {
+      const res = await resolved.client.updateSwitchOverlay({
+        dir: resolved.dir,
+        presetId,
+        mode,
+        resetToDefaults: true,
+      })
+      applySwitchesResponse(res)
+      sw?.setActionState({ busy: null, error: null })
+      return true
+    } catch (error) {
+      const msg = formatErrorMessage(error)
+      restoreSwitchesFallback()
+      sw?.setActionState({ busy: null, error: msg })
+      options.showToast({ variant: "error", message: msg, duration: 3400 })
+      return false
+    }
+  }
+
+  const selectPresetOnServer = async (presetId: string): Promise<boolean> => {
+    const resolved = getClient()
+    if (!resolved) return false
+    try {
+      const res = await resolved.client.getSwitches({ dir: resolved.dir, presetId })
+      applySwitchesResponse(res)
+      return true
+    } catch (error) {
+      const msg = formatErrorMessage(error)
+      options.showToast({ variant: "error", message: msg, duration: 3000 })
       return false
     }
   }
@@ -914,6 +1012,9 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     rollbackBranchOnServer,
     convertFloorsOnServer,
     persistPresetOverlayOnServer,
+    saveOverlayAsGlobalOnServer,
+    resetOverlayDefaultsOnServer,
+    selectPresetOnServer,
     persistWorldbookOnServer,
     persistGreetingOnServer,
   }

@@ -46,7 +46,14 @@ async function startTestServer(password?: string): Promise<{ readonly url: strin
   return entry
 }
 
+const ORIGINAL_OPENTROPE_CONFIG_DIR = process.env.OPENTROPE_CONFIG_DIR
+
 afterEach(async () => {
+  if (ORIGINAL_OPENTROPE_CONFIG_DIR === undefined) {
+    delete process.env.OPENTROPE_CONFIG_DIR
+  } else {
+    process.env.OPENTROPE_CONFIG_DIR = ORIGINAL_OPENTROPE_CONFIG_DIR
+  }
   while (runningServers.length > 0) {
     await runningServers.pop()!.stop()
   }
@@ -408,6 +415,136 @@ describe("OpenTrope HTTP + SSE Routes (/api/experimental/opentrope/*)", () => {
     } finally {
       sub.close()
       await sub.closed
+    }
+  })
+
+  test("serves /config/* CRUD routes, project secret guard, and /config/providers/probe", async () => {
+    const dir = makeTempDir("ot-srv-cfg-proj-")
+    const configDir = makeTempDir("ot-srv-cfg-global-")
+    process.env.OPENTROPE_CONFIG_DIR = configDir
+
+    const upstream = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === "/v1/models" && req.headers.get("authorization") === "Bearer mock-probe-secret") {
+          return Response.json({
+            data: [{ id: "mock-model-a" }, { id: "mock-model-b" }],
+          })
+        }
+        return new Response("Unauthorized or Not Found", { status: 401 })
+      },
+    })
+
+    try {
+      const server = await startTestServer()
+      const client = createOpenTropeClient({ baseUrl: server.url, defaultDir: dir })
+
+      // 1. Initial GET /config/providers
+      const initialProviders = await client.getConfigProviders({ dir })
+      expect(initialProviders.globalPath.startsWith(path.resolve(configDir))).toBe(true)
+      expect(initialProviders.providers).toHaveLength(0)
+      expect(initialProviders.templates.length).toBeGreaterThan(0)
+
+      // 2. Reject plaintext secret on project scope (HTTP 400)
+      let rejectedError: unknown
+      try {
+        await client.upsertConfigProvider({
+          dir,
+          scope: "project",
+          id: "unsafe-proj",
+          protocol: "openai-compatible",
+          baseURL: `http://127.0.0.1:${upstream.port}/v1`,
+          apiKey: "sk-plaintext-disallowed",
+        })
+      } catch (err) {
+        rejectedError = err
+      }
+      expect(rejectedError).toBeInstanceOf(OpenTropeApiError)
+      expect((rejectedError as OpenTropeApiError).status).toBe(400)
+
+      // 3. Upsert provider into global scope & probe discovered models using saved key
+      const afterUpsert = await client.upsertConfigProvider({
+        dir,
+        scope: "global",
+        id: "mock-gw",
+        protocol: "openai-compatible",
+        baseURL: `http://127.0.0.1:${upstream.port}/v1`,
+        apiKey: "mock-probe-secret",
+      })
+      expect(afterUpsert.providers.some((p) => p.id === "mock-gw" && p.scope === "global" && p.hasApiKey)).toBe(true)
+
+      const probe = await client.probeConfigProvider({
+        dir,
+        providerId: "mock-gw",
+        protocol: "openai-compatible",
+        baseURL: `http://127.0.0.1:${upstream.port}/v1`,
+      })
+      expect(probe.ok).toBe(true)
+      expect(probe.models.map((m) => m.id)).toEqual(["mock-model-a", "mock-model-b"])
+
+      // 4. Slots CRUD
+      const initialSlots = await client.getConfigSlots({ dir })
+      expect(initialSlots.preview.length).toBeGreaterThan(0)
+      const updatedSlots = await client.updateConfigSlots({
+        dir,
+        scope: "project",
+        models: {
+          main: "mock-gw/mock-model-a",
+          planner: "mock-gw/mock-model-b",
+        },
+      })
+      expect(updatedSlots.effectiveSlots.main).toBe("mock-gw/mock-model-a")
+      expect(updatedSlots.effectiveSlots.planner).toBe("mock-gw/mock-model-b")
+
+      // 5. Preset bindings CRUD
+      const afterBinding = await client.upsertConfigPresetBinding({
+        dir,
+        scope: "project",
+        binding: {
+          provider_id: "mock-gw",
+          model_glob: "mock-*",
+          preset: "default.json",
+          priority: 10,
+          enabled: true,
+        },
+      })
+      expect(afterBinding.bindings).toHaveLength(1)
+      expect(afterBinding.bindings[0]!.binding.provider_id).toBe("mock-gw")
+
+      const listedBindings = await client.getConfigPresetBindings({ dir })
+      expect(listedBindings.bindings).toHaveLength(1)
+
+      const afterDeleteBinding = await client.deleteConfigPresetBinding({
+        dir,
+        scope: "project",
+        index: 0,
+      })
+      expect(afterDeleteBinding.bindings).toHaveLength(0)
+
+      // 6. Settings CRUD
+      const initialSettings = await client.getConfigSettings({ dir })
+      expect(initialSettings.effective.locale).toBe("en")
+      const updatedSettings = await client.updateConfigSettings({
+        dir,
+        scope: "global",
+        build_preset: "light",
+        locale: "zh",
+        experimental: { subscription_logins: true },
+      })
+      expect(updatedSettings.effective.build_preset).toBe("light")
+      expect(updatedSettings.effective.locale).toBe("zh")
+      expect(updatedSettings.effective.experimental.subscription_logins).toBe(true)
+
+      // 7. Delete provider
+      const afterDeleteProvider = await client.deleteConfigProvider({
+        dir,
+        scope: "global",
+        id: "mock-gw",
+      })
+      expect(afterDeleteProvider.providers.some((p) => p.id === "mock-gw")).toBe(false)
+    } finally {
+      upstream.stop(true)
     }
   })
 })

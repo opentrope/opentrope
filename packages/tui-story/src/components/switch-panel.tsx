@@ -8,17 +8,20 @@
 
 import { For, Match, Show, Switch, createMemo } from "solid-js"
 import { TextAttributes } from "@opentui/core"
-import type {
-  PromptFilterMode,
-  SwitchPanelController,
-  SwitchSubTab,
+import {
+  OVERLAY_PROFILE_ORDER,
+  type PromptFilterMode,
+  type SwitchPanelController,
+  type SwitchSubTab,
 } from "../switch-panel-model"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
+import type { OverlayProfile } from "../types"
 
 export interface SwitchPanelProps {
   readonly controller: SwitchPanelController
   readonly theme?: Partial<StoryThemePalette>
   readonly compact?: boolean
+  readonly onOpenStudio?: () => void
 }
 
 const PROMPT_FILTERS: ReadonlyArray<{ readonly id: PromptFilterMode; readonly label: string }> = [
@@ -35,8 +38,22 @@ export function SwitchPanel(props: SwitchPanelProps) {
   const subTabs = createMemo<ReadonlyArray<{ readonly id: SwitchSubTab; readonly label: string }>>(() => [
     { id: "prompts", label: `预设模块(${stats().enabledPrompts}/${stats().totalPrompts})` },
     { id: "regex", label: `正则(${stats().enabledRegex}/${stats().totalRegex})` },
+    { id: "style", label: `文风(${stats().enabledStyleSections}/${stats().totalStyleSections})` },
     { id: "worldbook", label: `世界书/开场白` },
   ])
+
+  const modeAccent = (mode: OverlayProfile) => {
+    if (mode === "tavern") return palette().accentTavern
+    if (mode === "write") return palette().accentWrite
+    if (mode === "plan") return palette().accentPlan
+    return palette().accentInfo
+  }
+
+  const modeLabel = (mode: OverlayProfile) => {
+    if (mode === "tavern") return "tavern 档"
+    if (mode === "write") return "write 写书档"
+    return mode
+  }
 
   return (
     <box id="opentrope-switch-panel" flexDirection="column" gap={1}>
@@ -45,47 +62,50 @@ export function SwitchPanel(props: SwitchPanelProps) {
         <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
           {`开关面板 · ${props.controller.preset().name}`}
         </text>
-        <text fg={palette().textMuted} wrapMode="none">
-          无损 Overlay · 原预设只读
-        </text>
+        <box flexDirection="row" gap={1}>
+          <Show when={props.onOpenStudio || props.controller.canOpenStudio()}>
+            <box
+              id="opentrope-open-preset-studio"
+              backgroundColor={palette().accentInfo}
+              paddingLeft={1}
+              paddingRight={1}
+              onMouseUp={() => (props.onOpenStudio ? props.onOpenStudio() : props.controller.openStudio())}
+            >
+              <text fg={palette().textInverted} attributes={TextAttributes.BOLD} wrapMode="none">
+                [Open Preset Studio]
+              </text>
+            </box>
+          </Show>
+          <text fg={palette().textMuted} wrapMode="none">
+            无损 Overlay · 原预设只读
+          </text>
+        </box>
       </box>
 
       <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
         <box flexDirection="row" gap={1}>
-          <box
-            id="opentrope-overlay-mode-tavern"
-            backgroundColor={
-              props.controller.activeOverlayMode() === "tavern" ? palette().accentTavern : palette().bgBadge
-            }
-            paddingLeft={1}
-            paddingRight={1}
-            onMouseUp={() => props.controller.setActiveOverlayMode("tavern")}
-          >
-            <text
-              fg={props.controller.activeOverlayMode() === "tavern" ? palette().textInverted : palette().textMuted}
-              attributes={props.controller.activeOverlayMode() === "tavern" ? TextAttributes.BOLD : 0}
-              wrapMode="none"
-            >
-              tavern 档
-            </text>
-          </box>
-          <box
-            id="opentrope-overlay-mode-write"
-            backgroundColor={
-              props.controller.activeOverlayMode() === "write" ? palette().accentWrite : palette().bgBadge
-            }
-            paddingLeft={1}
-            paddingRight={1}
-            onMouseUp={() => props.controller.setActiveOverlayMode("write")}
-          >
-            <text
-              fg={props.controller.activeOverlayMode() === "write" ? palette().textInverted : palette().textMuted}
-              attributes={props.controller.activeOverlayMode() === "write" ? TextAttributes.BOLD : 0}
-              wrapMode="none"
-            >
-              write 写书档
-            </text>
-          </box>
+          <For each={OVERLAY_PROFILE_ORDER}>
+            {(mode) => {
+              const active = () => props.controller.activeOverlayMode() === mode
+              return (
+                <box
+                  id={`opentrope-overlay-mode-${mode}`}
+                  backgroundColor={active() ? modeAccent(mode) : palette().bgBadge}
+                  paddingLeft={1}
+                  paddingRight={1}
+                  onMouseUp={() => props.controller.setActiveOverlayMode(mode)}
+                >
+                  <text
+                    fg={active() ? palette().textInverted : palette().textMuted}
+                    attributes={active() ? TextAttributes.BOLD : 0}
+                    wrapMode="none"
+                  >
+                    {modeLabel(mode)}
+                  </text>
+                </box>
+              )
+            }}
+          </For>
         </box>
 
         <box
@@ -259,6 +279,37 @@ export function SwitchPanel(props: SwitchPanelProps) {
                     <Show when={!props.compact}>
                       <text fg={palette().textMuted} wrapMode="none" flexShrink={0}>
                         {row.script.findRegex.slice(0, 28)}
+                      </text>
+                    </Show>
+                  </box>
+                )}
+              </For>
+            </box>
+          </Show>
+        </Match>
+
+        {/* Style Guide Sections (文风.md H2 blocks) */}
+        <Match when={props.controller.subTab() === "style"}>
+          <Show
+            when={props.controller.styleSections().length > 0}
+            fallback={<text fg={palette().textMuted}>当前项目未找到设定/文风.md</text>}
+          >
+            <box flexDirection="column" gap={0}>
+              <For each={props.controller.styleSections()}>
+                {(section) => (
+                  <box
+                    id={`opentrope-style-toggle-${section.id}`}
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    gap={1}
+                    onMouseUp={() => props.controller.toggleStyleSection(section.id)}
+                  >
+                    <text fg={section.enabled ? palette().textPrimary : palette().textMuted} wrapMode="none">
+                      {`${section.enabled ? "[✓]" : "[ ]"} ${section.heading}`}
+                    </text>
+                    <Show when={!props.compact}>
+                      <text fg={palette().textMuted} wrapMode="none" flexShrink={0}>
+                        {section.id}
                       </text>
                     </Show>
                   </box>

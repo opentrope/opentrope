@@ -12,6 +12,7 @@ import {
   FloorBranchPanel,
   ModeTabBar,
   OutlineTreePanel,
+  PresetStudio,
   StorySidebar,
   StoryWorkbench,
   SwitchPanel,
@@ -268,6 +269,42 @@ describe("OpenTUI Solid components rendering", () => {
       expect(frame).toContain("⏳ 正在提炼为细纲…")
     } finally {
       wbApp.renderer.destroy()
+    }
+  })
+
+  test("renders PresetStudio with 4 overlay modes, style guide sections, and save/reset buttons", async () => {
+    const bundle = createDemoBundle()
+    bundle.switches!.syncState({
+      styleSections: [
+        { id: "h2:叙事节奏", heading: "叙事节奏", isPreamble: false, content: "## 叙事节奏\n紧凑", enabled: true },
+      ],
+      availablePresets: [
+        { id: "demo-preset", name: "默认长篇预设", path: "设定/预设/demo.preset.json", scope: "project" },
+        { id: "global-preset", name: "全局精简预设", path: "presets/global.preset.json", scope: "global" },
+      ],
+      hasGlobalDefault: true,
+    })
+
+    const studioApp = await testRender(() => <PresetStudio controller={bundle.switches!} onClose={() => {}} />, {
+      width: 116,
+      height: 30,
+    })
+    try {
+      await studioApp.renderOnce()
+      const frame = studioApp.captureCharFrame()
+      expect(frame).toContain("Preset Studio")
+      expect(frame).toContain("Save as Global Default")
+      expect(frame).toContain("plan")
+      expect(frame).toContain("write")
+      expect(frame).toContain("tavern")
+      expect(frame).toContain("build")
+
+      bundle.switches!.setSubTab("style")
+      await studioApp.renderOnce()
+      const styleFrame = studioApp.captureCharFrame()
+      expect(styleFrame).toContain("叙事节奏")
+    } finally {
+      studioApp.renderer.destroy()
     }
   })
 })

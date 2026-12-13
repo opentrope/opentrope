@@ -550,25 +550,39 @@ function createLiveStoryTestServer(storyDir: string, opts?: { readonly requiredA
 
       if (req.method === "POST" && url.pathname === OPENTROPE_ENDPOINTS.switchesOverlay) {
         const payload = body as UpdateSwitchOverlayRequest
-        const mode = (payload.mode ?? switches.activeOverlayMode) === "tavern" ? "tavern" : "write"
+        const mode =
+          payload.mode === "tavern" || payload.mode === "plan" || payload.mode === "build" || payload.mode === "write"
+            ? payload.mode
+            : switches.activeOverlayMode === "tavern" ||
+                switches.activeOverlayMode === "plan" ||
+                switches.activeOverlayMode === "build"
+              ? switches.activeOverlayMode
+              : "write"
         const prevModeOverlay = switches.overlay?.[mode] ?? { mode, promptOverrides: {}, regexOverrides: {} }
         const nextOverlay = switches.overlay
           ? {
               ...switches.overlay,
-              [mode]: {
-                mode,
-                promptOverrides: payload.promptOverrides
-                  ? payload.replace
-                    ? { ...payload.promptOverrides }
-                    : { ...prevModeOverlay.promptOverrides, ...payload.promptOverrides }
-                  : prevModeOverlay.promptOverrides,
-                regexOverrides: payload.regexOverrides
-                  ? payload.replace
-                    ? { ...payload.regexOverrides }
-                    : { ...prevModeOverlay.regexOverrides, ...payload.regexOverrides }
-                  : prevModeOverlay.regexOverrides,
-                updatedAt: Date.now(),
-              },
+              [mode]: payload.resetToDefaults
+                ? {
+                    mode,
+                    promptOverrides: {},
+                    regexOverrides: {},
+                    updatedAt: Date.now(),
+                  }
+                : {
+                    mode,
+                    promptOverrides: payload.promptOverrides
+                      ? payload.replace
+                        ? { ...payload.promptOverrides }
+                        : { ...prevModeOverlay.promptOverrides, ...payload.promptOverrides }
+                      : prevModeOverlay.promptOverrides,
+                    regexOverrides: payload.regexOverrides
+                      ? payload.replace
+                        ? { ...payload.regexOverrides }
+                        : { ...prevModeOverlay.regexOverrides, ...payload.regexOverrides }
+                      : prevModeOverlay.regexOverrides,
+                    updatedAt: Date.now(),
+                  },
             }
           : null
 
@@ -1121,15 +1135,36 @@ describe("packages/tui thin OpenTrope story integration", () => {
     const authHeader = `Basic ${Buffer.from("opencode:connector-pass", "utf8").toString("base64")}`
     const srv = createLiveStoryTestServer(storyDir, { requiredAuth: authHeader })
     const registeredSlots: Array<{ readonly append?: string; readonly prepend?: string; readonly render: (arg: any) => any }> = []
+    const registeredCommands: Array<{ readonly id: string; readonly title: string; readonly run: () => unknown }> = []
+    const dialogCalls: Array<{ readonly kind: "show" | "set"; readonly arg: unknown }> = []
     const { context } = createMockPluginContext({ directory: storyDir })
     ;(context.ui as any).slot = (claim: any) => {
       registeredSlots.push(claim)
       return () => {}
     }
+    ;(context.ui as any).dialog = {
+      show(renderFn: unknown) {
+        dialogCalls.push({ kind: "show", arg: renderFn })
+      },
+      set(opts: unknown) {
+        dialogCalls.push({ kind: "set", arg: opts })
+      },
+      clear() {},
+    }
+    ;(context.keymap as any).layer = (factory: () => { readonly commands: typeof registeredCommands }) => {
+      registeredCommands.push(...factory().commands)
+    }
 
     const cleanupPlugin = await OpenTropeStory.setup(context)
     const appSlot = registeredSlots.find((s) => s.append === "app")
     expect(appSlot).toBeDefined()
+    const configCmd = registeredCommands.find((c) => c.id === "opentrope.config.open")
+    const studioCmd = registeredCommands.find((c) => c.id === "opentrope.studio.open")
+    expect(configCmd).toBeDefined()
+    expect(studioCmd).toBeDefined()
+    configCmd!.run()
+    studioCmd!.run()
+    expect(dialogCalls.filter((d) => d.kind === "show").length).toBe(2)
 
     const mockClientCtx = {
       url: srv.baseUrl,

@@ -54,6 +54,7 @@ export interface StorySidebarProps {
   readonly activeTab?: StoryPanelTab
   readonly onTabChange?: (tab: StoryPanelTab) => void
   readonly onExpandWorkbench?: (tab: StoryPanelTab) => void
+  readonly onOpenStudio?: () => void
   readonly theme?: Partial<StoryThemePalette>
 }
 
@@ -152,7 +153,7 @@ export function StorySidebar(props: StorySidebarProps) {
             when={props.bundle.switches}
             fallback={<text fg={palette().textMuted}>当前项目尚未挂载酒馆预设与世界书</text>}
           >
-            {(sw) => <SwitchPanel controller={sw()} theme={props.theme} compact />}
+            {(sw) => <SwitchPanel controller={sw()} theme={props.theme} compact onOpenStudio={props.onOpenStudio} />}
           </Show>
         </Match>
       </Switch>
@@ -166,6 +167,7 @@ export interface StoryWorkbenchProps {
   readonly onTabChange?: (tab: StoryPanelTab) => void
   readonly onClose?: () => void
   readonly onToggleFullscreen?: () => void
+  readonly onOpenStudio?: () => void
   readonly theme?: Partial<StoryThemePalette>
 }
 
@@ -289,7 +291,7 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
               when={props.bundle.switches}
               fallback={<text fg={palette().textMuted}>当前项目尚未加载预设或世界书配置</text>}
             >
-              {(sw) => <SwitchPanel controller={sw()} theme={props.theme} />}
+              {(sw) => <SwitchPanel controller={sw()} theme={props.theme} onOpenStudio={props.onOpenStudio} />}
             </Show>
           </Match>
         </Switch>

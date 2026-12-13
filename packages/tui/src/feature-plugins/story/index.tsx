@@ -17,16 +17,22 @@ import {
   StorySidebar,
   StoryWorkbench,
   type GreetingOption,
+  type OverlayProfile,
   type PresetDefinition,
+  type PresetFileOption,
+  type PresetOverlayBundle,
   type PrimaryMode,
   type StoryPanelTab,
   type StoryPanelsBundle,
   type StorySyncStatus,
+  type StyleGuideSectionItem,
   type WorldbookSwitchGroup,
 } from "@opentrope/tui-story"
 import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
 import { useLocal } from "../../context/local"
+import { DialogOpenTropeConfig, type OpenTropeConfigTab } from "./dialog-opentrope-config"
+import { DialogPresetStudio } from "./dialog-preset-studio"
 import {
   createStoryLiveBridge,
   type StoryLiveBridge,
@@ -44,6 +50,7 @@ const STORY_PANEL_NAME = "story-workbench"
 
 export interface StoryRuntimeOptions {
   readonly getConnection?: () => StoryServerConnection | undefined
+  readonly onOpenStudio?: () => void
   readonly reconnect?: {
     readonly initialDelayMs?: number
     readonly maxDelayMs?: number
@@ -199,9 +206,12 @@ export function createStoryRuntime(
 
   const createWiredSwitchController = (input: {
     readonly preset: PresetDefinition
-    readonly initialOverlay?: Parameters<typeof createSwitchPanelController>[0]["initialOverlay"]
-    readonly initialMode: "tavern" | "write"
+    readonly initialOverlay?: Partial<PresetOverlayBundle>
+    readonly initialMode: OverlayProfile
     readonly initialWorldbookGroups: readonly WorldbookSwitchGroup[]
+    readonly initialStyleSections?: readonly StyleGuideSectionItem[]
+    readonly initialAvailablePresets?: readonly PresetFileOption[]
+    readonly initialHasGlobalDefault?: boolean
     readonly initialGreetings: readonly GreetingOption[]
     readonly initialGreetingIndex?: number
   }) =>
@@ -210,6 +220,9 @@ export function createStoryRuntime(
       initialOverlay: input.initialOverlay,
       initialMode: input.initialMode,
       initialWorldbookGroups: input.initialWorldbookGroups,
+      initialStyleSections: input.initialStyleSections,
+      initialAvailablePresets: input.initialAvailablePresets,
+      initialHasGlobalDefault: input.initialHasGlobalDefault,
       initialGreetings: input.initialGreetings,
       initialGreetingIndex: input.initialGreetingIndex,
       onOverlayChange(bundle, detail) {
@@ -221,6 +234,16 @@ export function createStoryRuntime(
       onSelectGreeting(greeting) {
         void live.persistGreetingOnServer(greeting)
       },
+      onSaveAsGlobalDefault(bundle, mode) {
+        void live.saveOverlayAsGlobalOnServer(bundle, mode)
+      },
+      onResetDefaults(mode) {
+        void live.resetOverlayDefaultsOnServer(input.preset.id, mode)
+      },
+      onSelectPreset(presetId) {
+        void live.selectPresetOnServer(presetId)
+      },
+      onOpenStudio: options?.onOpenStudio,
       onConvertGreetingToSeed(payload) {
         void live.persistGreetingOnServer({
           index: payload.greetingIndex,
@@ -238,7 +261,10 @@ export function createStoryRuntime(
 
   const syncSwitches = (res: SwitchesStateResponse) => {
     const hasSwitchAssets =
-      Boolean(res.preset) || res.worldbookGroups.length > 0 || res.greetings.length > 0
+      Boolean(res.preset) ||
+      res.worldbookGroups.length > 0 ||
+      res.greetings.length > 0 ||
+      (res.styleSections?.length ?? 0) > 0
     if (!hasSwitchAssets) return
 
     const preset: PresetDefinition = res.preset ?? {
@@ -249,20 +275,26 @@ export function createStoryRuntime(
     }
     const overlay = res.overlay
       ? {
-          tavern: { ...res.overlay.tavern, mode: "tavern" as const },
-          write: { ...res.overlay.write, mode: "write" as const },
+          presetId: res.overlay.presetId,
+          presetName: res.overlay.presetName,
+          tavern: res.overlay.tavern,
+          write: res.overlay.write,
+          ...(res.overlay.plan ? { plan: res.overlay.plan } : {}),
+          ...(res.overlay.build ? { build: res.overlay.build } : {}),
         }
       : undefined
 
-    const initialOverlayMode = res.activeOverlayMode === "tavern" ? "tavern" : "write"
     const existing = switchController()
     if (!existing) {
       setSwitchController(
         createWiredSwitchController({
           preset,
           initialOverlay: overlay,
-          initialMode: initialOverlayMode,
+          initialMode: res.activeOverlayMode,
           initialWorldbookGroups: res.worldbookGroups,
+          initialStyleSections: res.styleSections ?? [],
+          initialAvailablePresets: res.availablePresets ?? [],
+          initialHasGlobalDefault: res.hasGlobalDefault ?? false,
           initialGreetings: res.greetings,
           initialGreetingIndex: res.selectedGreetingIndex,
         }),
@@ -273,8 +305,11 @@ export function createStoryRuntime(
     existing.syncState({
       preset: res.preset,
       overlay,
-      activeOverlayMode: initialOverlayMode,
+      activeOverlayMode: res.activeOverlayMode,
       worldbookGroups: res.worldbookGroups,
+      styleSections: res.styleSections ?? [],
+      availablePresets: res.availablePresets ?? [],
+      hasGlobalDefault: res.hasGlobalDefault ?? false,
       greetings: res.greetings,
       selectedGreetingIndex: res.selectedGreetingIndex,
     })
@@ -531,6 +566,7 @@ export function StorySidebarSlot(props: {
   readonly context: Plugin.Context
   readonly runtime: StorySessionRuntime
   readonly sessionID: string
+  readonly onOpenStudio?: () => void
 }) {
   const local = useLocal()
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
@@ -563,6 +599,7 @@ export function StorySidebarSlot(props: {
           props.runtime.setActiveTab(tab)
           props.context.ui.panel.open(STORY_PANEL_NAME)
         }}
+        onOpenStudio={props.onOpenStudio}
         theme={theme()}
       />
     </Show>
@@ -573,9 +610,29 @@ export default Plugin.define({
   id: "opentrope.story",
   setup(context) {
     let disposeRoot: (() => void) | undefined
+    const openPresetStudio = () => {
+      const dir = context.location?.directory ?? context.data.location.default().directory
+      context.ui.dialog.show(() => <DialogPresetStudio controller={runtime.bundle.switches} dir={dir} />)
+      context.ui.dialog.set({ size: "xlarge", centered: true })
+    }
+
+    const openConfigHub = (initialTab?: OpenTropeConfigTab) => {
+      const dir = context.location?.directory ?? context.data.location.default().directory
+      context.ui.dialog.show(() => (
+        <DialogOpenTropeConfig
+          initialTab={initialTab}
+          dir={dir}
+          onUpdated={() => {
+            if (dir) void runtime.refreshWorkspace(dir)
+          }}
+        />
+      ))
+      context.ui.dialog.set({ size: "xlarge", centered: true })
+    }
+
     const runtime = createRoot((dispose) => {
       disposeRoot = dispose
-      return createStoryRuntime(context)
+      return createStoryRuntime(context, { onOpenStudio: openPresetStudio })
     })
 
     const openWorkbench = (tab?: StoryPanelTab) => {
@@ -598,7 +655,9 @@ export default Plugin.define({
 
     context.ui.slot({
       prepend: "sidebar.content",
-      render: (props) => <StorySidebarSlot context={context} runtime={runtime} sessionID={props.sessionID} />,
+      render: (props) => (
+        <StorySidebarSlot context={context} runtime={runtime} sessionID={props.sessionID} onOpenStudio={openPresetStudio} />
+      ),
     })
 
     context.ui.slot({
@@ -611,6 +670,7 @@ export default Plugin.define({
             onTabChange={runtime.setActiveTab}
             onClose={panel.close}
             onToggleFullscreen={panel.toggleFullscreen}
+            onOpenStudio={openPresetStudio}
             theme={adaptHostThemeToStoryPalette(context.theme)}
           />
         </Show>
@@ -715,6 +775,22 @@ export default Plugin.define({
           palette: true,
           bind: false,
           run: () => openWorkbench("switches"),
+        },
+        {
+          id: "opentrope.config.open",
+          title: "OpenTrope: Open Config Hub (Providers / Slots / Presets)",
+          group: "OpenTrope",
+          palette: true,
+          bind: false,
+          run: () => openConfigHub("providers"),
+        },
+        {
+          id: "opentrope.studio.open",
+          title: "OpenTrope: Open Preset Studio",
+          group: "OpenTrope",
+          palette: true,
+          bind: false,
+          run: () => openPresetStudio(),
         },
       ],
     }))
