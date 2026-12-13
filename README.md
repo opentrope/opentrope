@@ -132,7 +132,7 @@ OpenTrope uses its own config files (`opentrope.json` / `opentrope.jsonc`, `.ope
 ## Links
 
 - Source and issues: https://github.com/opentrope/opentrope
-- Website and documentation: `opentrope.com` (coming soon)
+- Website and documentation: https://opentrope.com
 
 ## Contributing
 

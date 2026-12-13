@@ -5,6 +5,19 @@ All notable changes to OpenTrope will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Interactive TUI Config Hub & Preset Studio (`/opentrope-config`, `/opentrope-studio`)**: Manage JSONC-preserving gateway providers (`{env:VAR}` enforcement on project configs), live `/models` and `/v1beta/models` probing, `main` / `planner` / `logistics` slot routing with agent resolution preview, `(provider_id, model_glob)` preset bindings, 4-mode non-destructive overlays (`write` / `plan` / `tavern` / `build`), `设定/文风.md` H2 section toggles, Save as Global Default, and per-mode resets via new `/api/experimental/opentrope/config/*` routes.
+- **TUI English default & Simplified Chinese localization (`locale`: `en` | `zh`)**: Replaced mixed CJK/English TUI chrome with pure English defaults (`Settings -> Language` switches all story panels and OpenTrope dialogs live while mirroring global `opentrope.locale`).
+- **2-level subagent lineage & Build preset setting (`opentrope.build_preset`)**: `/story-*` workflows and creative modes propagate preset eligibility two subagent hops cleanly while engineering `build` mode isolates style presets (`off` by default; configurable `off` / `light` / `full`).
+- **OpenCode Go integration & upstream ports**: Supported official OpenCode Go API key and opt-in OAuth behind `opentrope.experimental.subscription_logins`, plus curated upstream stability/session fixes and static JSON schema generation (`https://opentrope.com/schema/opentrope.json`).
+
+### Changed
+
+- **Provider compliance**: Removed proprietary upstream `google-ai-plan`, stripped free upstream hosted `opencode` / `opencode-zen` models, stamped `OpenTrope` client identity headers safely, and moved Chinese provider aliases out of core gateway template names into localized TUI display helpers.
+
 ## [0.1.0-alpha.0] - 2026-12-13
 
 Initial public alpha release of OpenTrope (`AGPL-3.0-only`), an open-source AI writing and interactive-roleplay agent built on the OpenCode runtime foundation.

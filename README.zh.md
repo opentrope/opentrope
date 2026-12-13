@@ -132,7 +132,7 @@ OpenTrope 使用自己的配置文件（`opentrope.json` / `opentrope.jsonc`、`
 ## 链接
 
 - 源码与问题反馈：https://github.com/opentrope/opentrope
-- 官网与文档：`opentrope.com`（即将上线）
+- 官网与文档：https://opentrope.com/zh/
 
 ## 参与贡献
 
