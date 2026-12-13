@@ -52,6 +52,7 @@ import {
   loadCoreAgent,
   loadCoreOpenTrope,
   loadCoreSkillPlugin,
+  loadCoreSubagentCompletion,
   runOpenTropeCli,
   startRealOpenTropeHttpServer,
   type OpenTropeSseEventDto,
@@ -952,4 +953,190 @@ describe("OpenTrope W6 Full-Chain E2E (Wired Runtime + HTTP/SSE + CLI + Mock Pro
     expect(scrubbed).not.toContain(fakeKey)
     expect(scrubbed).toContain("[REDACTED]")
   })
+
+  test(
+    "narrative-writer subagent completion auto-saves cleaned chapter, backs up revisions to 正文/.history/, and reports summary in <background-result>",
+    async () => {
+      const coreOpenTrope = await loadCoreOpenTrope()
+      const { SubagentCompletion } = await loadCoreSubagentCompletion()
+      const effectPath = Bun.resolveSync("effect", path.join(path.resolve(import.meta.dir, "../../../.."), "packages/core"))
+      const { Effect } = (await import(effectPath)) as {
+        Effect: {
+          readonly sync: <A>(fn: () => A) => unknown
+          readonly void: unknown
+          readonly runPromise: <A>(effect: unknown) => Promise<A>
+        }
+      }
+
+      const workspace = makeTempDir("opentrope-e2e-writer-autosave-")
+      fs.mkdirSync(path.join(workspace, "设定", "预设"), { recursive: true })
+      fs.mkdirSync(path.join(workspace, "设定", "角色"), { recursive: true })
+      fs.mkdirSync(path.join(workspace, "正文"), { recursive: true })
+
+      const preset = buildSyntheticPreset()
+      const card = buildSyntheticCardDocument()
+      fs.writeFileSync(path.join(workspace, "设定", "预设", "主文风.preset.json"), JSON.stringify(preset, null, 2))
+      fs.writeFileSync(path.join(workspace, "设定", "角色", "主角.card.json"), JSON.stringify(card, null, 2))
+
+      const gateway = startMockThreeProtocolGateway()
+      runningGateways.push(gateway)
+
+      const adapter = coreOpenTrope.createOpenCodeLlmAdapter({
+        providers: {
+          "test-openai": {
+            protocol: "openai-compatible",
+            baseURL: `${gateway.baseUrl}/v1`,
+            apiKey: "synthetic-local-mock-key",
+          },
+        },
+        slots: {
+          main: "test-openai/glm-5",
+        },
+        timeoutMs: 10_000,
+      })
+
+      const otConfig = {
+        ...coreOpenTrope.mergeOpenTropeConfig([]),
+        preset_bindings: [
+          {
+            provider_id: "test-openai",
+            model_glob: "glm-*",
+            preset: "设定/预设/主文风.preset.json",
+            enabled: true,
+          },
+        ],
+      }
+
+      const unregister = coreOpenTrope.OpenTropeHooks.register(
+        `e2e.autosave:${workspace}`,
+        coreOpenTrope.createOpenTropeStoryHookHandlers({
+          getDirectory: () => workspace,
+          getConfig: () => otConfig,
+        }),
+      )
+
+      try {
+        // Turn 1: stream prose through the real HTTP mock gateway, prepend chapter heading, then run real subagent completion path
+        let streamedTurn1 = ""
+        for await (const chunk of adapter.stream({
+          providerId: "test-openai",
+          modelId: "glm-5",
+          messages: [{ role: "user", content: "请写第1章《霜桥夜叩》" }],
+          sampling: { temperature: 0.9 },
+          hostTools: [],
+        })) {
+          streamedTurn1 += chunk.delta
+        }
+        const rawTurn1 = `<think>先铺垫雨夜氛围</think>\n## 第1章 霜桥夜叩\n\n${streamedTurn1}`
+
+        const childSession = {
+          agent: "narrative-writer",
+          location: { directory: workspace },
+          model: { providerID: "test-openai", id: "glm-5" },
+        }
+
+        const report1 = await coreOpenTrope.enrichSubagentCompletionReport(
+          {
+            notificationID: "msg_notif_1",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: "ses_parent_e2e",
+              childSessionID: "ses_child_e2e_1",
+              agent: "Narrative Writer",
+              description: "Draft chapter 1",
+            },
+            status: "completed",
+            output: rawTurn1,
+          },
+          childSession,
+        )
+
+        const deliveredNotices: string[] = []
+        await Effect.runPromise(
+          SubagentCompletion.deliver(
+            {
+              synthetic: (notice) =>
+                Effect.sync(() => {
+                  deliveredNotices.push(notice.text)
+                }),
+            },
+            { completeBackground: () => Effect.void },
+            report1,
+          ),
+        )
+
+        const targetPath = path.join(workspace, "正文", "第001章_霜桥夜叩.md")
+        expect(fs.existsSync(targetPath)).toBe(true)
+        const saved1 = fs.readFileSync(targetPath, "utf-8")
+        expect(saved1).toContain("## 第1章 霜桥夜叩")
+        expect(saved1).toContain("陆知秋收紧袖中铜钥")
+        expect(saved1).not.toContain("<think>")
+        expect(saved1).not.toContain("<thinking>")
+        expect(saved1).not.toContain("[PRESET_WATERMARK]")
+        expect(saved1).not.toContain("[CARD_DEBUG_TAG]")
+        expect(saved1).not.toContain("状态面板")
+
+        expect(deliveredNotices.length).toBe(1)
+        expect(deliveredNotices[0]).toContain('<background-result kind="subagent"')
+        expect(deliveredNotices[0]).toContain("正文/第001章_霜桥夜叩.md")
+        expect(deliveredNotices[0]).toContain("chars)")
+
+        // Turn 2: rewrite chapter 1 -> must back up Turn 1 to 正文/.history/ and report backup path
+        const rawTurn2 = [
+          "<think>二稿加强悬疑收尾</think>",
+          "## 第1章 霜桥夜叩",
+          "",
+          "二稿修订：钟表行门扉轻启，温南枝提灯迎出，铜钥在灯火下泛出冷光。[PRESET_WATERMARK][CARD_DEBUG_TAG]",
+        ].join("\n")
+
+        const report2 = await coreOpenTrope.enrichSubagentCompletionReport(
+          {
+            notificationID: "msg_notif_2",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: "ses_parent_e2e",
+              childSessionID: "ses_child_e2e_2",
+              agent: "Narrative Writer",
+              description: "Revise chapter 1",
+            },
+            status: "completed",
+            output: rawTurn2,
+          },
+          childSession,
+        )
+
+        await Effect.runPromise(
+          SubagentCompletion.deliver(
+            {
+              synthetic: (notice) =>
+                Effect.sync(() => {
+                  deliveredNotices.push(notice.text)
+                }),
+            },
+            { completeBackground: () => Effect.void },
+            report2,
+          ),
+        )
+
+        const historyDir = path.join(workspace, "正文", ".history")
+        expect(fs.existsSync(historyDir)).toBe(true)
+        const backupFiles = fs.readdirSync(historyDir).filter((name) => name.startsWith("第001章_霜桥夜叩."))
+        expect(backupFiles.length).toBe(1)
+        expect(fs.readFileSync(path.join(historyDir, backupFiles[0]!), "utf-8")).toBe(saved1)
+
+        const saved2 = fs.readFileSync(targetPath, "utf-8")
+        expect(saved2).toContain("二稿修订：钟表行门扉轻启")
+        expect(saved2).not.toContain("[PRESET_WATERMARK]")
+        expect(saved2).not.toContain("[CARD_DEBUG_TAG]")
+
+        expect(deliveredNotices.length).toBe(2)
+        expect(deliveredNotices[1]).toContain("正文/第001章_霜桥夜叩.md")
+        expect(deliveredNotices[1]).toContain(`正文/.history/${backupFiles[0]}`)
+      } finally {
+        unregister()
+        await adapter.dispose()
+      }
+    },
+    30_000,
+  )
 })

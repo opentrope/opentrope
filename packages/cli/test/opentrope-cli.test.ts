@@ -9,6 +9,7 @@ import {
   inspectOtAvailability,
 } from "../src/util/alias-ot"
 import { loginChoices } from "../src/commands/handlers/auth/login"
+import { buildBundledOpenTropeTemplates } from "../script/opentrope-templates"
 import type { IntegrationInfo } from "@opencode/client"
 import { renderHelp } from "./fixture/help"
 
@@ -54,6 +55,25 @@ describe("OpenTrope --version / --help branding", () => {
     const build = await Bun.file(path.join(cliRoot, "script/build.ts")).text()
     expect(build).toContain(`OPENCODE_CLI_NAME: "'opentrope'"`)
     expect(build).not.toContain(`OPENCODE_CLI_NAME: "'opencode'"`)
+  })
+
+  test("upgrade and uninstall CLI handlers use OpenTrope user-facing branding", async () => {
+    const upgrade = await Bun.file(path.join(cliRoot, "src/commands/handlers/upgrade.ts")).text()
+    const uninstall = await Bun.file(path.join(cliRoot, "src/commands/handlers/uninstall.ts")).text()
+    expect(upgrade).toContain("upgrade OpenTrope")
+    expect(upgrade).toContain("OpenTrope upgrade skipped")
+    expect(upgrade).not.toContain("OpenCode")
+    expect(uninstall).toContain('intro("Uninstall OpenTrope")')
+    expect(uninstall).toContain("OpenTrope versions and channels")
+  })
+
+  test("buildBundledOpenTropeTemplates packages and validates all 14 skills and 7 subagents", () => {
+    const bundled = buildBundledOpenTropeTemplates()
+    expect(bundled.skillCount).toBe(14)
+    expect(bundled.subagentCount).toBe(7)
+    expect(bundled.longGenreCount).toBeGreaterThan(0)
+    expect(bundled.shortGenreCount).toBeGreaterThan(0)
+    expect(bundled.referenceCount).toBeGreaterThan(0)
   })
 })
 

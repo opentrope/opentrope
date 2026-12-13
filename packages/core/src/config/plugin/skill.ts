@@ -290,22 +290,33 @@ function isCompatibilitySource(
   )
 }
 
+export interface LoadedOpenTropeSkillEntry {
+  readonly info: Skill.Info
+  readonly files?: Readonly<Record<string, string>>
+}
+
 /**
  * Loads OpenTrope's 14 built-in writing skills (`/story`, `/story-long-write`, ..., `/browser-cdp`)
- * from `@opentrope/story-core`'s overlay-composed `oh-story` templates for native skill discovery.
+ * from `@opentrope/story-core`'s overlay-composed `oh-story` templates, preserving virtual skill
+ * reference files when loaded from a compiled binary's bundled template archive.
  */
-export function loadOpenTropeBuiltinSkills(templateRoot?: string): Skill.Info[] {
+export function loadOpenTropeBuiltinSkillEntries(templateRoot?: string): LoadedOpenTropeSkillEntry[] {
   try {
-    return listBuiltinSkillFiles(templateRoot).map((entry) =>
-      Skill.Info.make({
+    return listBuiltinSkillFiles(templateRoot).map((entry) => ({
+      info: Skill.Info.make({
         id: Skill.ID.make(entry.id),
         name: Skill.Name.make(entry.name),
         description: entry.description,
         path: AbsolutePath.make(entry.filePath),
         content: entry.body,
       }),
-    )
+      ...(entry.virtualFiles ? { files: entry.virtualFiles } : {}),
+    }))
   } catch {
     return []
   }
+}
+
+export function loadOpenTropeBuiltinSkills(templateRoot?: string): Skill.Info[] {
+  return loadOpenTropeBuiltinSkillEntries(templateRoot).map((entry) => entry.info)
 }

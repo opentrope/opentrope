@@ -8,9 +8,11 @@
  * Also exposes `listBuiltinSkillFiles()` for OpenCode/OpenTrope skill discovery.
  */
 
-import * as fs from "node:fs"
-import * as path from "node:path"
+import fs from "node:fs"
+import path from "node:path"
+import { gunzipSync } from "node:zlib"
 import type { BookFormat, SkillName, SubagentName } from "../types.ts"
+import { bundledTemplates, type BundledTemplatesArchive } from "./bundled-templates.ts"
 import { BUILTIN_SKILLS, listSkillDefinitions } from "./skills.ts"
 import { BUILTIN_SUBAGENTS, listSubagentDefinitions } from "./subagents.ts"
 
@@ -28,6 +30,11 @@ export interface TemplateLoadOptions {
   includeOverlay?: boolean
 }
 
+export interface TemplateLoaderOptions {
+  /** Explicit bundled template archive (used by compiled binaries and unit tests). */
+  readonly bundled?: BundledTemplatesArchive
+}
+
 export interface BuiltinSkillFileEntry {
   /** Canonical skill ID / slash command name, e.g. "story-long-write". */
   id: SkillName
@@ -35,12 +42,16 @@ export interface BuiltinSkillFileEntry {
   name: SkillName
   /** Description parsed from upstream frontmatter (falling back to registry summary). */
   description: string
-  /** Absolute path to the upstream SKILL.md file on disk. */
+  /** Absolute disk path or virtual `skill://<id>/SKILL.md` URI in compiled binaries. */
   filePath: string
-  /** Absolute path to the skill directory containing SKILL.md, references/, etc. */
+  /** Absolute skill directory path or virtual `skill://<id>` URI in compiled binaries. */
   skillDir: string
   /** Absolute path to the OpenTrope overlay file, if one exists. */
   overlayPath?: string
+  /** True when loaded from compiled-binary bundled templates instead of disk. */
+  bundled?: boolean
+  /** Additional relative files under the skill directory (e.g. `references/...`) when bundled. */
+  virtualFiles?: Record<string, string>
   /** Full composed markdown (YAML frontmatter + upstream prose + OpenTrope overlay). */
   content: string
   /** Frontmatter-stripped markdown body ready for Skill.Info.content. */
@@ -145,16 +156,126 @@ function composeUpstreamAndOverlay(
   return `${base}\n\n---\n\n${marker}${patch}\n`
 }
 
+const VIRTUAL_TEMPLATES_ROOT = "/$bunfs/opentrope-templates/oh-story"
+const decodedArchiveCache = new WeakMap<BundledTemplatesArchive, ReadonlyMap<string, string>>()
+
+export function decodeBundledTemplates(archive: BundledTemplatesArchive): ReadonlyMap<string, string> {
+  const cached = decodedArchiveCache.get(archive)
+  if (cached) return cached
+
+  const raw = gunzipSync(Buffer.from(archive.data, "base64")).toString("utf-8")
+  const parsed = JSON.parse(raw) as Record<string, string>
+  const files = new Map<string, string>()
+  for (const [relPath, content] of Object.entries(parsed)) {
+    files.set(relPath.replace(/^\/+/, "").replace(/\\/g, "/"), content)
+  }
+  decodedArchiveCache.set(archive, files)
+  return files
+}
+
 export function getBuiltinTemplatesRoot(): string {
   return path.resolve(import.meta.dir, "../../templates/oh-story")
 }
 
 export class TemplateLoader {
   private readonly templateRoot: string
+  private readonly bundledFiles: ReadonlyMap<string, string> | undefined
   private readonly cache = new Map<string, TemplateLoadResult>()
 
-  constructor(templateRoot?: string) {
-    this.templateRoot = path.resolve(templateRoot ?? getBuiltinTemplatesRoot())
+  constructor(templateRoot?: string, options?: TemplateLoaderOptions) {
+    const defaultRoot = getBuiltinTemplatesRoot()
+    const resolvedRoot = path.resolve(templateRoot ?? defaultRoot)
+    const diskExists = fs.existsSync(resolvedRoot)
+    const activeArchive =
+      options?.bundled ??
+      (!diskExists && (templateRoot === undefined || resolvedRoot === path.resolve(defaultRoot))
+        ? bundledTemplates
+        : undefined)
+
+    this.bundledFiles = activeArchive ? decodeBundledTemplates(activeArchive) : undefined
+    this.templateRoot = this.bundledFiles ? VIRTUAL_TEMPLATES_ROOT : resolvedRoot
+  }
+
+  isBundled(): boolean {
+    return this.bundledFiles !== undefined
+  }
+
+  private joinPath(...segments: string[]): string {
+    return this.bundledFiles ? path.posix.join(...segments) : path.join(...segments)
+  }
+
+  private baseName(targetPath: string): string {
+    return this.bundledFiles ? path.posix.basename(targetPath) : path.basename(targetPath)
+  }
+
+  private bundledKeyFor(absPath: string): string | null {
+    if (absPath === this.templateRoot) return ""
+    const prefix = `${this.templateRoot}/`
+    if (absPath.startsWith(prefix)) return absPath.slice(prefix.length)
+    return null
+  }
+
+  private pathExists(absPath: string): boolean {
+    if (!this.bundledFiles) return fs.existsSync(absPath)
+    const key = this.bundledKeyFor(absPath)
+    if (key === null) return false
+    if (key === "") return this.bundledFiles.size > 0
+    if (this.bundledFiles.has(key)) return true
+    const dirPrefix = `${key}/`
+    for (const candidate of this.bundledFiles.keys()) {
+      if (candidate.startsWith(dirPrefix)) return true
+    }
+    return false
+  }
+
+  private isFilePath(absPath: string): boolean {
+    if (!this.bundledFiles) return fs.existsSync(absPath) && fs.statSync(absPath).isFile()
+    const key = this.bundledKeyFor(absPath)
+    return key !== null && this.bundledFiles.has(key)
+  }
+
+  private listMarkdownFilesInDir(absDir: string): string[] {
+    if (!this.bundledFiles) {
+      if (!fs.existsSync(absDir)) return []
+      return fs
+        .readdirSync(absDir)
+        .filter((f) => f.endsWith(".md"))
+        .sort()
+    }
+    const key = this.bundledKeyFor(absDir)
+    if (key === null) return []
+    const prefix = key ? `${key}/` : ""
+    const entries: string[] = []
+    for (const candidate of this.bundledFiles.keys()) {
+      if (!candidate.startsWith(prefix)) continue
+      const rest = candidate.slice(prefix.length)
+      if (!rest.includes("/") && rest.endsWith(".md")) {
+        entries.push(rest)
+      }
+    }
+    return entries.sort()
+  }
+
+  private collectBundledSkillFiles(name: SkillName, includeOverlay: boolean): Record<string, string> | undefined {
+    if (!this.bundledFiles) return undefined
+    const prefix = `upstream/${name}/`
+    const files: Record<string, string> = {}
+    for (const [key, rawContent] of this.bundledFiles.entries()) {
+      if (!key.startsWith(prefix)) continue
+      const rel = key.slice(prefix.length)
+      if (!rel || rel === "SKILL.md") continue
+      if (includeOverlay && rel.startsWith("references/")) {
+        const refBase = path.posix.basename(rel)
+        const overlayKey = `overlay/references/${refBase}`
+        const overlayText = this.bundledFiles.get(overlayKey)
+        if (overlayText) {
+          files[rel] = composeUpstreamAndOverlay(rawContent, overlayText, overlayKey)
+          continue
+        }
+      }
+      files[rel] = rawContent
+    }
+    return Object.keys(files).length > 0 ? files : undefined
   }
 
   getRoot(): string {
@@ -162,18 +283,25 @@ export class TemplateLoader {
   }
 
   getUpstreamRoot(): string {
-    return path.join(this.templateRoot, "upstream")
+    return this.joinPath(this.templateRoot, "upstream")
   }
 
   getOverlayRoot(): string {
-    return path.join(this.templateRoot, "overlay")
+    return this.joinPath(this.templateRoot, "overlay")
   }
 
   hasUpstreamLayout(): boolean {
-    return fs.existsSync(this.getUpstreamRoot())
+    return this.pathExists(this.getUpstreamRoot())
   }
 
   private assertWithinRoot(targetPath: string, originalInput: string): string {
+    if (this.bundledFiles) {
+      const resolved = path.posix.resolve(targetPath.replace(/\\/g, "/"))
+      if (resolved !== this.templateRoot && !resolved.startsWith(`${this.templateRoot}/`)) {
+        throw new Error(`Template path escapes template root: ${originalInput}`)
+      }
+      return resolved
+    }
     const resolved = path.resolve(targetPath)
     if (resolved !== this.templateRoot && !resolved.startsWith(`${this.templateRoot}${path.sep}`)) {
       throw new Error(`Template path escapes template root: ${originalInput}`)
@@ -182,6 +310,14 @@ export class TemplateLoader {
   }
 
   private readCachedFile(absPath: string): string {
+    if (this.bundledFiles) {
+      const key = this.bundledKeyFor(absPath)
+      const content = key !== null ? this.bundledFiles.get(key) : undefined
+      if (content === undefined) {
+        throw new Error(`Template file not found: ${absPath}`)
+      }
+      return content
+    }
     if (!fs.existsSync(absPath)) {
       throw new Error(`Template file not found: ${absPath}`)
     }
@@ -200,8 +336,8 @@ export class TemplateLoader {
     if (cached) return cached
 
     const upstreamText = this.readCachedFile(upstreamAbsPath)
-    const hasOverlay = Boolean(includeOverlay && overlayAbsPath && fs.existsSync(overlayAbsPath))
-    const overlayText = hasOverlay && overlayAbsPath ? fs.readFileSync(overlayAbsPath, "utf-8") : null
+    const hasOverlay = Boolean(includeOverlay && overlayAbsPath && this.isFilePath(overlayAbsPath))
+    const overlayText = hasOverlay && overlayAbsPath ? this.readCachedFile(overlayAbsPath) : null
     const content = composeUpstreamAndOverlay(upstreamText, overlayText, hasOverlay ? overlayLabel : undefined)
 
     const result: TemplateLoadResult = {
@@ -221,7 +357,10 @@ export class TemplateLoader {
     const includeOverlay = options?.includeOverlay ?? true
 
     // Validate against path traversal upfront
-    const resolvedDirect = this.assertWithinRoot(path.resolve(this.templateRoot, safeRel), relativePath)
+    const rawTarget = this.bundledFiles
+      ? path.posix.resolve(this.templateRoot, safeRel)
+      : path.resolve(this.templateRoot, safeRel)
+    const resolvedDirect = this.assertWithinRoot(rawTarget, relativePath)
 
     if (this.hasUpstreamLayout()) {
       // Backward-compatible virtual paths mapped to upstream/ + overlay/
@@ -266,7 +405,7 @@ export class TemplateLoader {
   loadSubagentTemplate(name: SubagentName, options?: TemplateLoadOptions): TemplateLoadResult {
     const includeOverlay = options?.includeOverlay ?? true
     if (this.hasUpstreamLayout()) {
-      const upstreamPath = path.join(
+      const upstreamPath = this.joinPath(
         this.getUpstreamRoot(),
         "story-setup",
         "references",
@@ -274,7 +413,7 @@ export class TemplateLoader {
         "agents",
         `${name}.md`,
       )
-      const overlayPath = path.join(this.getOverlayRoot(), "agents", `${name}.md`)
+      const overlayPath = this.joinPath(this.getOverlayRoot(), "agents", `${name}.md`)
       return this.loadComposed(`agent::${name}`, upstreamPath, overlayPath, `overlay/agents/${name}.md`, includeOverlay)
     }
     return this.loadRelative(BUILTIN_SUBAGENTS[name].templateRelativePath, options)
@@ -283,8 +422,8 @@ export class TemplateLoader {
   loadSkillTemplate(name: SkillName, options?: TemplateLoadOptions): TemplateLoadResult {
     const includeOverlay = options?.includeOverlay ?? true
     if (this.hasUpstreamLayout()) {
-      const upstreamPath = path.join(this.getUpstreamRoot(), name, "SKILL.md")
-      const overlayPath = path.join(this.getOverlayRoot(), "skills", `${name}.md`)
+      const upstreamPath = this.joinPath(this.getUpstreamRoot(), name, "SKILL.md")
+      const overlayPath = this.joinPath(this.getOverlayRoot(), "skills", `${name}.md`)
       return this.loadComposed(`skill::${name}`, upstreamPath, overlayPath, `overlay/skills/${name}.md`, includeOverlay)
     }
     return this.loadRelative(BUILTIN_SKILLS[name].templateRelativePath, options)
@@ -297,19 +436,19 @@ export class TemplateLoader {
     if (this.hasUpstreamLayout()) {
       const baseDir =
         format === "long"
-          ? path.join(this.getUpstreamRoot(), "story-long-write", "references", "genre-styles")
-          : path.join(this.getUpstreamRoot(), "story-short-write", "references", "genre-styles")
-      const candidate = this.assertWithinRoot(path.join(baseDir, fileName), fileName)
-      const target = fs.existsSync(candidate) ? candidate : path.join(baseDir, fallback)
-      return this.loadComposed(`genre::${format}::${path.basename(target)}`, target, null, undefined, false)
+          ? this.joinPath(this.getUpstreamRoot(), "story-long-write", "references", "genre-styles")
+          : this.joinPath(this.getUpstreamRoot(), "story-short-write", "references", "genre-styles")
+      const candidate = this.assertWithinRoot(this.joinPath(baseDir, fileName), fileName)
+      const target = this.isFilePath(candidate) ? candidate : this.joinPath(baseDir, fallback)
+      return this.loadComposed(`genre::${format}::${this.baseName(target)}`, target, null, undefined, false)
     }
 
     const folder = format === "long" ? "genre-styles/long" : "genre-styles/short"
-    const candidate = this.assertWithinRoot(path.join(this.templateRoot, folder, fileName), fileName)
-    if (fs.existsSync(candidate)) {
-      return this.loadRelative(path.join(folder, fileName))
+    const candidate = this.assertWithinRoot(this.joinPath(this.templateRoot, folder, fileName), fileName)
+    if (this.isFilePath(candidate)) {
+      return this.loadRelative(this.joinPath(folder, fileName))
     }
-    return this.loadRelative(path.join(folder, fallback))
+    return this.loadRelative(this.joinPath(folder, fallback))
   }
 
   loadReference(referenceNameOrPath: string, options?: TemplateLoadOptions): TemplateLoadResult {
@@ -324,15 +463,15 @@ export class TemplateLoader {
     let resolvedUpstream: string | null = null
 
     // 1. Direct relative path under upstream/
-    const directCandidate = this.assertWithinRoot(path.join(upstreamRoot, cleanRef), referenceNameOrPath)
-    if (fs.existsSync(directCandidate) && fs.statSync(directCandidate).isFile()) {
+    const directCandidate = this.assertWithinRoot(this.joinPath(upstreamRoot, cleanRef), referenceNameOrPath)
+    if (this.isFilePath(directCandidate)) {
       resolvedUpstream = directCandidate
     } else {
       // 2. Search canonical reference directories by filename
       const baseName = cleanRef.endsWith(".md") ? cleanRef : `${cleanRef}.md`
       for (const relDir of REFERENCE_SEARCH_DIRS) {
-        const candidate = this.assertWithinRoot(path.join(upstreamRoot, relDir, baseName), referenceNameOrPath)
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        const candidate = this.assertWithinRoot(this.joinPath(upstreamRoot, relDir, baseName), referenceNameOrPath)
+        if (this.isFilePath(candidate)) {
           resolvedUpstream = candidate
           break
         }
@@ -343,8 +482,8 @@ export class TemplateLoader {
       throw new Error(`Upstream reference file not found: ${referenceNameOrPath}`)
     }
 
-    const baseName = path.basename(resolvedUpstream)
-    const overlayCandidate = path.join(this.getOverlayRoot(), "references", baseName)
+    const baseName = this.baseName(resolvedUpstream)
+    const overlayCandidate = this.joinPath(this.getOverlayRoot(), "references", baseName)
     return this.loadComposed(
       `ref::${resolvedUpstream}`,
       resolvedUpstream,
@@ -360,10 +499,28 @@ export class TemplateLoader {
    * `OpenTropeStoryPlugin`), enabling native `/story-*` slash commands out of the box.
    */
   listBuiltinSkillFiles(options?: TemplateLoadOptions): BuiltinSkillFileEntry[] {
+    const includeOverlay = options?.includeOverlay ?? true
     const entries: BuiltinSkillFileEntry[] = []
     for (const def of listSkillDefinitions()) {
       const loaded = this.loadSkillTemplate(def.name, options)
       const parsed = splitFrontmatter(loaded.content)
+      if (this.isBundled()) {
+        const virtualFiles = this.collectBundledSkillFiles(def.name, includeOverlay)
+        entries.push({
+          id: def.name,
+          name: def.name,
+          description: parsed.description || def.summary,
+          filePath: `skill://${def.name}/SKILL.md`,
+          skillDir: `skill://${def.name}`,
+          ...(loaded.overlayPath ? { overlayPath: loaded.overlayPath } : {}),
+          bundled: true,
+          ...(virtualFiles ? { virtualFiles } : {}),
+          content: loaded.content,
+          body: parsed.body,
+          attribution: loaded.attribution,
+        })
+        continue
+      }
       entries.push({
         id: def.name,
         name: def.name,
@@ -380,39 +537,37 @@ export class TemplateLoader {
   }
 
   getUpstreamManifest(): UpstreamManifestSummary | null {
-    const manifestPath = path.join(this.getUpstreamRoot(), "manifest.json")
-    if (!fs.existsSync(manifestPath)) return null
-    return JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as UpstreamManifestSummary
+    const manifestPath = this.joinPath(this.getUpstreamRoot(), "manifest.json")
+    if (!this.isFilePath(manifestPath)) return null
+    return JSON.parse(this.readCachedFile(manifestPath)) as UpstreamManifestSummary
   }
 
   getOverlayManifest(): OverlayManifestSummary | null {
-    const manifestPath = path.join(this.getOverlayRoot(), "overlay-manifest.json")
-    if (!fs.existsSync(manifestPath)) return null
-    return JSON.parse(fs.readFileSync(manifestPath, "utf-8")) as OverlayManifestSummary
+    const manifestPath = this.joinPath(this.getOverlayRoot(), "overlay-manifest.json")
+    if (!this.isFilePath(manifestPath)) return null
+    return JSON.parse(this.readCachedFile(manifestPath)) as OverlayManifestSummary
   }
 
   listAvailableTemplates(): TemplateCatalog {
-    const readDirSafe = (absDir: string): string[] => {
-      if (!fs.existsSync(absDir)) return []
-      return fs
-        .readdirSync(absDir)
-        .filter((f) => f.endsWith(".md"))
-        .sort()
-    }
-
     if (this.hasUpstreamLayout()) {
       const upstreamRoot = this.getUpstreamRoot()
-      const agents = readDirSafe(path.join(upstreamRoot, "story-setup", "references", "templates", "agents"))
+      const agents = this.listMarkdownFilesInDir(
+        this.joinPath(upstreamRoot, "story-setup", "references", "templates", "agents"),
+      )
       const skills = listSkillDefinitions()
-        .filter((def) => fs.existsSync(path.join(upstreamRoot, def.name, "SKILL.md")))
+        .filter((def) => this.isFilePath(this.joinPath(upstreamRoot, def.name, "SKILL.md")))
         .map((def) => `${def.name}.md`)
         .sort()
-      const longGenres = readDirSafe(path.join(upstreamRoot, "story-long-write", "references", "genre-styles"))
-      const shortGenres = readDirSafe(path.join(upstreamRoot, "story-short-write", "references", "genre-styles"))
+      const longGenres = this.listMarkdownFilesInDir(
+        this.joinPath(upstreamRoot, "story-long-write", "references", "genre-styles"),
+      )
+      const shortGenres = this.listMarkdownFilesInDir(
+        this.joinPath(upstreamRoot, "story-short-write", "references", "genre-styles"),
+      )
 
       const refSet = new Set<string>()
       for (const relDir of REFERENCE_SEARCH_DIRS) {
-        for (const file of readDirSafe(path.join(upstreamRoot, relDir))) {
+        for (const file of this.listMarkdownFilesInDir(this.joinPath(upstreamRoot, relDir))) {
           refSet.add(file)
         }
       }
@@ -427,10 +582,10 @@ export class TemplateLoader {
     }
 
     return {
-      agents: readDirSafe(path.join(this.templateRoot, "agents")),
-      skills: readDirSafe(path.join(this.templateRoot, "skills")),
-      longGenres: readDirSafe(path.join(this.templateRoot, "genre-styles/long")),
-      shortGenres: readDirSafe(path.join(this.templateRoot, "genre-styles/short")),
+      agents: this.listMarkdownFilesInDir(this.joinPath(this.templateRoot, "agents")),
+      skills: this.listMarkdownFilesInDir(this.joinPath(this.templateRoot, "skills")),
+      longGenres: this.listMarkdownFilesInDir(this.joinPath(this.templateRoot, "genre-styles/long")),
+      shortGenres: this.listMarkdownFilesInDir(this.joinPath(this.templateRoot, "genre-styles/short")),
       references: [],
     }
   }
@@ -447,8 +602,9 @@ export class TemplateLoader {
 export function listBuiltinSkillFiles(
   templateRoot?: string,
   options?: TemplateLoadOptions,
+  loaderOptions?: TemplateLoaderOptions,
 ): BuiltinSkillFileEntry[] {
-  return new TemplateLoader(templateRoot).listBuiltinSkillFiles(options)
+  return new TemplateLoader(templateRoot, loaderOptions).listBuiltinSkillFiles(options)
 }
 
 /**
@@ -457,8 +613,9 @@ export function listBuiltinSkillFiles(
 export function listBuiltinSubagentTemplates(
   templateRoot?: string,
   options?: TemplateLoadOptions,
+  loaderOptions?: TemplateLoaderOptions,
 ): Array<{ name: SubagentName; template: TemplateLoadResult }> {
-  const loader = new TemplateLoader(templateRoot)
+  const loader = new TemplateLoader(templateRoot, loaderOptions)
   return listSubagentDefinitions().map((def) => ({
     name: def.name,
     template: loader.loadSubagentTemplate(def.name, options),

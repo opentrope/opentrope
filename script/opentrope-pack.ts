@@ -69,6 +69,93 @@ export const PLATFORM_TARGETS: readonly PlatformTarget[] = [
 export const LIBRARY_PACKAGES = ["tavern-compat", "story-state", "story-core", "tui-story"] as const
 export type LibraryPackageId = (typeof LIBRARY_PACKAGES)[number]
 
+export const REQUIRED_OH_STORY_SKILLS = [
+  "story",
+  "story-long-write",
+  "story-short-write",
+  "story-long-analyze",
+  "story-short-analyze",
+  "story-long-scan",
+  "story-short-scan",
+  "story-import",
+  "story-review",
+  "story-deslop",
+  "story-cover",
+  "story-publish",
+  "story-setup",
+  "browser-cdp",
+] as const
+
+export const REQUIRED_OH_STORY_SUBAGENTS = [
+  "story-architect",
+  "narrative-writer",
+  "character-designer",
+  "consistency-checker",
+  "chapter-extractor",
+  "story-explorer",
+  "story-researcher",
+] as const
+
+function requiredStoryCoreTemplatePaths(): string[] {
+  const required = [
+    "templates/oh-story/LICENSE.MIT",
+    "templates/oh-story/upstream/manifest.json",
+    "templates/oh-story/overlay/overlay-manifest.json",
+    "templates/oh-story/upstream/story-long-write/references/genre-styles/通用长篇.md",
+    "templates/oh-story/upstream/story-short-write/references/genre-styles/通用短篇.md",
+  ]
+  for (const skill of REQUIRED_OH_STORY_SKILLS) {
+    required.push(`templates/oh-story/upstream/${skill}/SKILL.md`)
+    required.push(`templates/oh-story/overlay/skills/${skill}.md`)
+  }
+  for (const agent of REQUIRED_OH_STORY_SUBAGENTS) {
+    required.push(`templates/oh-story/upstream/story-setup/references/templates/agents/${agent}.md`)
+    required.push(`templates/oh-story/overlay/agents/${agent}.md`)
+  }
+  return required
+}
+
+async function validateStagedStoryCoreTemplates(stageDir: string, pkgName: string): Promise<void> {
+  const missing: string[] = []
+  for (const relPath of requiredStoryCoreTemplatePaths()) {
+    if (!(await fileExists(path.join(stageDir, relPath)))) {
+      missing.push(relPath)
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(`${pkgName}: staged templates/oh-story/ is missing required files: ${missing.join(", ")}`)
+  }
+
+  const upstreamRoot = path.join(stageDir, "templates", "oh-story", "upstream")
+  const skillEntries = await readdir(upstreamRoot, { withFileTypes: true })
+  let discoveredSkillCount = 0
+  for (const entry of skillEntries) {
+    if (!entry.isDirectory()) continue
+    if (await fileExists(path.join(upstreamRoot, entry.name, "SKILL.md"))) {
+      discoveredSkillCount++
+    }
+  }
+  if (discoveredSkillCount !== REQUIRED_OH_STORY_SKILLS.length) {
+    throw new Error(
+      `${pkgName}: expected ${REQUIRED_OH_STORY_SKILLS.length} staged SKILL.md files under templates/oh-story/upstream/, found ${discoveredSkillCount}`,
+    )
+  }
+}
+
+function validatePackedStoryCoreTemplates(packedFiles: readonly string[], pkgName: string): void {
+  const fileSet = new Set(packedFiles)
+  const missing = requiredStoryCoreTemplatePaths().filter((relPath) => !fileSet.has(relPath))
+  if (missing.length > 0) {
+    throw new Error(`${pkgName}: npm pack output is missing required templates/oh-story/ files: ${missing.join(", ")}`)
+  }
+  const packedSkillFiles = packedFiles.filter((file) => /^templates\/oh-story\/upstream\/[^/]+\/SKILL\.md$/.test(file))
+  if (packedSkillFiles.length !== REQUIRED_OH_STORY_SKILLS.length) {
+    throw new Error(
+      `${pkgName}: expected ${REQUIRED_OH_STORY_SKILLS.length} packed SKILL.md files under templates/oh-story/upstream/, found ${packedSkillFiles.length}`,
+    )
+  }
+}
+
 export type StagedPackageKind = "library" | "platform-binary" | "root-cli"
 export type BinaryKind = "compiled" | "stub" | "n/a"
 
@@ -634,6 +721,10 @@ export async function validateStagedPackage(
     }
   }
 
+  if (record.name === "@opentrope/story-core") {
+    await validateStagedStoryCoreTemplates(record.dir, record.name)
+  }
+
   return { checkedExports, checkedBins }
 }
 
@@ -782,10 +873,7 @@ export async function runNpmPackDryRun(
   }
 
   if (record.name === "@opentrope/story-core") {
-    const hasTemplates = result.files.some((f) => f.startsWith("templates/oh-story/"))
-    if (!hasTemplates) {
-      throw new Error(`${record.name}: npm pack output is missing templates/oh-story/ files`)
-    }
+    validatePackedStoryCoreTemplates(result.files, record.name)
   }
 
   // Ensure zero test / env / node_modules leaks in packed file list

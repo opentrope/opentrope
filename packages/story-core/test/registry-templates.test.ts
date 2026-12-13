@@ -4,8 +4,9 @@
  */
 
 import { describe, expect, test } from "bun:test"
-import * as fs from "node:fs"
-import * as path from "node:path"
+import fs from "node:fs"
+import path from "node:path"
+import { gzipSync } from "node:zlib"
 import {
   BUILTIN_SKILLS,
   BUILTIN_SUBAGENTS,
@@ -13,6 +14,7 @@ import {
   listSkillDefinitions,
   listSubagentDefinitions,
   routeSkillIntent,
+  type BundledTemplatesArchive,
 } from "../src/index.ts"
 
 describe("Built-in Subagent & Skill Registries", () => {
@@ -75,5 +77,63 @@ describe("Built-in Subagent & Skill Registries", () => {
     const mitPath = path.join(loader.getRoot(), "LICENSE.MIT")
     expect(fs.existsSync(mitPath)).toBe(true)
     expect(fs.readFileSync(mitPath, "utf-8")).toContain("oh-story-claudecode")
+  })
+
+  test("TemplateLoader serves all 14 skills, 7 subagents, genres, references, and manifests from bundled archive", () => {
+    const diskLoader = new TemplateLoader()
+    const files: Record<string, string> = {}
+    const walk = (dir: string, prefix: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === ".DS_Store") continue
+        const abs = path.join(dir, entry.name)
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+        if (entry.isDirectory()) walk(abs, rel)
+        else if (entry.isFile()) files[rel] = fs.readFileSync(abs, "utf-8")
+      }
+    }
+    walk(diskLoader.getRoot(), "")
+
+    const archive: BundledTemplatesArchive = {
+      encoding: "gzip-json-base64",
+      data: gzipSync(JSON.stringify(files), { level: 6 }).toString("base64"),
+    }
+
+    const bundledLoader = new TemplateLoader("/nonexistent-bunfs-root", { bundled: archive })
+    expect(bundledLoader.isBundled()).toBe(true)
+    expect(bundledLoader.hasUpstreamLayout()).toBe(true)
+
+    const catalog = bundledLoader.listAvailableTemplates()
+    expect(catalog.skills.length).toBe(14)
+    expect(catalog.agents.length).toBe(7)
+    expect(catalog.longGenres).toContain("通用长篇.md")
+    expect(catalog.shortGenres).toContain("通用短篇.md")
+    expect(catalog.references.length).toBeGreaterThan(0)
+
+    const skillEntries = bundledLoader.listBuiltinSkillFiles()
+    expect(skillEntries.length).toBe(14)
+    for (const entry of skillEntries) {
+      expect(entry.bundled).toBe(true)
+      expect(entry.filePath).toBe(`skill://${entry.id}/SKILL.md`)
+      expect(entry.skillDir).toBe(`skill://${entry.id}`)
+      expect(entry.body.length).toBeGreaterThan(100)
+      expect(entry.content).toContain("<!-- opentrope-overlay:")
+    }
+
+    const longWrite = skillEntries.find((s) => s.id === "story-long-write")!
+    expect(longWrite.virtualFiles).toBeDefined()
+    expect(longWrite.virtualFiles?.["references/flow-drafting.md"]).toContain("Stream-to-Disk")
+
+    const writer = bundledLoader.loadSubagentTemplate("narrative-writer")
+    expect(writer.overlayApplied).toBe(true)
+    expect(writer.content).toContain("# 第N章 章节名")
+    expect(writer.content).toContain("正文/.history/")
+    expect(writer.content).not.toContain("变量结算与剧情总结交由 `logistics` 槽异步完成")
+
+    expect(bundledLoader.loadGenrePack("long", "未知题材").content).toContain("通用长篇")
+    expect(bundledLoader.loadReference("flow-drafting.md").overlayApplied).toBe(true)
+    expect(bundledLoader.loadRelative("LICENSE.MIT").content).toContain("oh-story-claudecode")
+    expect(bundledLoader.getUpstreamManifest()?.skillDirs.length).toBe(14)
+    expect(bundledLoader.getOverlayManifest()?.patches.length).toBeGreaterThan(20)
+    expect(() => bundledLoader.loadRelative("../../package.json")).toThrow(/escapes template root/)
   })
 })

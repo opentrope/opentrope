@@ -27,7 +27,7 @@ import { StoryStateStore } from "@opentrope/story-state"
 import { extractSamplingParams, parsePreset } from "@opentrope/tavern-compat"
 import { Agent } from "../agent.js"
 import { Config } from "../config.js"
-import { loadOpenTropeBuiltinSkills } from "../config/plugin/skill.js"
+import { loadOpenTropeBuiltinSkillEntries } from "../config/plugin/skill.js"
 import { Location } from "../location.js"
 import { Model } from "../model.js"
 import { Provider } from "../provider.js"
@@ -43,8 +43,11 @@ import {
   type PromptScopeContext,
   type SamplingOverrides,
   type ScopedPromptTransform,
+  type SubagentCompletedContext,
+  type SubagentCompletedResult,
   type TurnExecutionMode,
 } from "./hooks.js"
+import { runNarrativeWriterAutoSave } from "./chapter-autosave.js"
 import { loadWorkspaceRuntimeAssets } from "./service.js"
 import {
   extractDefaultModelFromEntries,
@@ -462,6 +465,17 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
         stripTrailingPrefill: otCfg?.stream_to_disk.strip_prefill_on_tool_turns ?? true,
       }
     },
+
+    async onSubagentCompleted(ctx: SubagentCompletedContext): Promise<SubagentCompletedResult | undefined> {
+      const directory = options.getDirectory()
+      if (!directory || !fs.existsSync(directory)) return undefined
+      if (path.resolve(ctx.directory) !== path.resolve(directory)) return undefined
+      const otCfg = await options.getConfig?.()
+      return runNarrativeWriterAutoSave(ctx, {
+        otConfig: otCfg,
+        tavernCompat,
+      })
+    },
   }
 }
 
@@ -602,10 +616,10 @@ export const Plugin = define({
     )
 
     // 3. Register all 14 built-in oh-story + OpenTrope overlay skills natively into Skill.Service
-    const builtinSkills = loadOpenTropeBuiltinSkills()
+    const builtinSkills = loadOpenTropeBuiltinSkillEntries()
     yield* skills.transform((editor) => {
-      for (const skill of builtinSkills) {
-        editor.add(skill)
+      for (const entry of builtinSkills) {
+        editor.add(entry.info, entry.files)
       }
     })
   }),

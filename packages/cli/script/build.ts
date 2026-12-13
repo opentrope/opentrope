@@ -16,6 +16,7 @@ import { resolveOpencodePty } from "./opencode-pty"
 import { resolveRipgrep } from "./ripgrep"
 import { NativeArch } from "../../../script/native-arch"
 import { bundledModelsSnapshot, modelsSnapshotPlugin } from "../../core/script/models-snapshot"
+import { buildBundledOpenTropeTemplates, opentropeTemplatesPlugin } from "./opentrope-templates"
 
 const dir = path.resolve(import.meta.dirname, "..")
 const binary = "opencode"
@@ -39,6 +40,11 @@ const solidPlugin = createSolidTransformPlugin()
 const highlights = Script.preview ? undefined : embed(process.env.OPENCODE_RELEASE_NOTES)
 const releaseAssets = new Map<string, Promise<Map<string, string>>>()
 const modelsSnapshot = modelsSnapshotPlugin(await bundledModelsSnapshot())
+const bundledTemplates = buildBundledOpenTropeTemplates()
+const opentropeTemplates = opentropeTemplatesPlugin(bundledTemplates.archive)
+console.log(
+  `bundling opentrope templates (${bundledTemplates.fileCount} files: ${bundledTemplates.skillCount} skills, ${bundledTemplates.subagentCount} subagents, ${bundledTemplates.longGenreCount + bundledTemplates.shortGenreCount} genres, ${bundledTemplates.referenceCount} references)`,
+)
 
 const allTargets: {
   os: string
@@ -200,6 +206,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   const name = target.replace(binary, "cli")
   const executablePath = await compileExecutable(item)
   console.log(`building ${name}`)
+  opentropeTemplates.reset()
   const result = await Bun.build({
     entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
     tsconfig: "./tsconfig.json",
@@ -214,6 +221,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       wsReexportPlugin,
       simulationGraphPlugin,
       modelsSnapshot,
+      opentropeTemplates.plugin,
     ],
     external: ["node-gyp"],
     format: "esm",
@@ -255,6 +263,11 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   if (!result.success) {
     for (const log of result.logs) console.error(log)
     process.exit(1)
+  }
+  if (!opentropeTemplates.wasLoaded()) {
+    throw new Error(
+      "opentropeTemplatesPlugin did not intercept packages/story-core/src/registry/bundled-templates.ts during build",
+    )
   }
   verifySimulationGraph(simulationInputs)
   await NativeArch.verify(path.join(outdir, name, "bin", item.os === "win32" ? `${binary}.exe` : binary), item.arch)

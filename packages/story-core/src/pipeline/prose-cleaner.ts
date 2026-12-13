@@ -79,6 +79,7 @@ function applyFallbackRegexScripts(text: string, scripts: PresetRegexScript[]): 
 }
 
 const THINKING_PATTERNS: readonly RegExp[] = [
+  /<think\b[^>]*>[\s\S]*?<\/think>/gi,
   /<thinking\b[^>]*>[\s\S]*?<\/thinking>/gi,
   /<thought\b[^>]*>[\s\S]*?<\/thought>/gi,
   /<cot\b[^>]*>[\s\S]*?<\/cot>/gi,

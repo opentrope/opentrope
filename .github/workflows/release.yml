@@ -242,8 +242,79 @@ jobs:
           [[ "$TARGET" == windows-* ]] && bin="$bin.exe"
           test -s "$bin"
           ls -l "$bin"; file "$bin"; sha256sum "$bin"
-          # Native host target: make sure the compiled binary actually starts.
-          if [[ "$TARGET" == "linux-x64" ]]; then timeout 120 "$bin" --version; fi
+          # Native host target: verify compiled binary boots AND ships all 14 built-in skills + full subagent prompts.
+          if [[ "$TARGET" == "linux-x64" ]]; then
+            timeout 120 "$bin" --version
+            smoke_root="$(mktemp -d)"
+            srv_pid=""
+            trap '[[ -n "$srv_pid" ]] && kill "$srv_pid" 2>/dev/null || true; rm -rf "$smoke_root"' EXIT
+            mkdir -p "$smoke_root/work" "$smoke_root/config" "$smoke_root/data" "$smoke_root/cache" "$smoke_root/state"
+            export HOME="$smoke_root"
+            export XDG_CONFIG_HOME="$smoke_root/config"
+            export XDG_DATA_HOME="$smoke_root/data"
+            export XDG_CACHE_HOME="$smoke_root/cache"
+            export XDG_STATE_HOME="$smoke_root/state"
+            export OPENTROPE_CONFIG_DIR="$smoke_root/config/opentrope"
+            export OPENTROPE_DATA_DIR="$smoke_root/data/opentrope"
+            export OPENTROPE_CACHE_DIR="$smoke_root/cache/opentrope"
+            export OPENTROPE_STATE_DIR="$smoke_root/state/opentrope"
+            bin_abs="$(realpath "$bin")"
+            work_real="$(cd "$smoke_root/work" && pwd -P)"
+            (cd "$work_real" && "$bin_abs" serve --hostname 127.0.0.1 --port 0 > "$smoke_root/serve.out" 2>&1) &
+            srv_pid=$!
+            url=""
+            pw=""
+            for _ in $(seq 1 300); do
+              url="$(grep -Eo 'http://127\.0\.0\.1:[0-9]+' "$smoke_root/serve.out" | head -1 || true)"
+              pw="$(awk '/^server password / { print $3; exit }' "$smoke_root/serve.out" || true)"
+              if [[ -n "$url" && -n "$pw" ]]; then break; fi
+              sleep 0.1
+            done
+            if [[ -z "$url" || -z "$pw" ]]; then
+              cat "$smoke_root/serve.out"
+              echo "::error::Compiled binary failed to start standalone server for smoke verification"
+              exit 1
+            fi
+            export OPENCODE_PASSWORD="$pw"
+            agents_json="$(cd "$work_real" && timeout 120 "$bin_abs" debug agents --server "$url")"
+            skills_json="$(cd "$work_real" && timeout 120 "$bin_abs" api --server "$url" GET /api/skill)"
+            ref_text="$(cd "$work_real" && timeout 120 "$bin_abs" api --server "$url" GET /api/experimental/skill/story-long-write/file/references/flow-drafting.md)"
+            SKILLS_JSON="$skills_json" AGENTS_JSON="$agents_json" REF_TEXT="$ref_text" bun -e '
+              const skillsRes = JSON.parse(process.env.SKILLS_JSON || "{}");
+              const requiredSkills = [
+                "story", "story-long-write", "story-short-write", "story-long-analyze",
+                "story-short-analyze", "story-long-scan", "story-short-scan", "story-import",
+                "story-review", "story-deslop", "story-cover", "story-publish",
+                "story-setup", "browser-cdp",
+              ];
+              const skillList = Array.isArray(skillsRes) ? skillsRes : Array.isArray(skillsRes.data) ? skillsRes.data : [];
+              const skillIds = new Set(skillList.map((s) => s.id));
+              const missing = requiredSkills.filter((id) => !skillIds.has(id));
+              if (missing.length > 0) {
+                throw new Error(`Compiled binary missing built-in skills: ${missing.join(", ")} (got ${skillList.length})`);
+              }
+              const refText = process.env.REF_TEXT || "";
+              if (!refText.includes("Stream-to-Disk") || refText.length < 500) {
+                throw new Error(`Compiled binary virtual skill reference failed to load (len=${refText.length})`);
+              }
+              const agents = JSON.parse(process.env.AGENTS_JSON || "[]");
+              const requiredSubagents = [
+                "story-architect", "narrative-writer", "character-designer",
+                "consistency-checker", "chapter-extractor", "story-explorer", "story-researcher",
+              ];
+              for (const id of requiredSubagents) {
+                const found = agents.find((a) => a.id === id);
+                if (!found || typeof found.system !== "string" || found.system.length < 500) {
+                  throw new Error(`Compiled binary subagent ${id} missing or fell back to summary (len=${found?.system?.length ?? 0})`);
+                }
+              }
+              const writer = agents.find((a) => a.id === "narrative-writer");
+              if (!writer.system.includes("Stream-to-Disk") || !writer.system.includes("# 第N章 章节名")) {
+                throw new Error("Compiled binary narrative-writer prompt missing expected overlay instructions");
+              }
+              console.log(`Compiled binary smoke OK: ${requiredSkills.length} built-in skills, virtual reference (${refText.length} chars), 7 subagents (narrative-writer=${writer.system.length} chars)`);
+            '
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.target }}

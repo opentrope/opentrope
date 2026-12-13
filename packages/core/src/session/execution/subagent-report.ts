@@ -10,6 +10,7 @@ import { SessionMessage } from "../message.js"
 import type { SessionSchema } from "../schema.js"
 import type { SessionStore } from "../store.js"
 import { SubagentCompletion } from "../subagent-completion.js"
+import { enrichSubagentCompletionReport } from "../../opentrope/chapter-autosave.js"
 
 export type Outcome =
   | { readonly type: "succeeded" }
@@ -97,6 +98,15 @@ export const make = (deps: Deps) => {
       yield* deps.jobs.completeBackground(report.notificationID)
       return
     }
+    const child = yield* deps.store.get(report.recovery.childSessionID)
+    const enrichedReport = yield* Effect.promise(() => enrichSubagentCompletionReport(report, child)).pipe(
+      Effect.catchDefect((defect) =>
+        Effect.logWarning("OpenTrope subagent auto-save failed", {
+          childSessionID: report.recovery.childSessionID,
+          defect,
+        }).pipe(Effect.as(report)),
+      ),
+    )
     const delivered = yield* SubagentCompletion.deliver(
       {
         synthetic: (notice) =>
@@ -115,7 +125,7 @@ export const make = (deps: Deps) => {
           }),
       },
       deps.jobs,
-      report,
+      enrichedReport,
     ).pipe(
       Effect.as(true),
       // Retain the outbox row: the conflict proves the notification ID is already

@@ -214,6 +214,27 @@ export interface ScopedPromptTransform {
   readonly activePresetBinding?: PresetBindingLike
 }
 
+export interface SubagentCompletedContext {
+  readonly childSessionID: string
+  readonly parentSessionID: string
+  readonly agentID: string
+  readonly directory: string
+  readonly providerID?: string
+  readonly modelID?: string
+  readonly status: "completed" | "error" | "cancelled"
+  readonly output: string
+}
+
+export interface SubagentCompletedResult {
+  readonly handled: boolean
+  readonly saved?: boolean
+  readonly appendReport?: string
+  readonly outputPath?: string
+  readonly relativePath?: string
+  readonly relativeBackupPath?: string
+  readonly charCount?: number
+}
+
 export interface OpenTropeHookHandlers {
   readonly beforeCreativeGeneration?: (
     ctx: CreativeTurnContext,
@@ -221,6 +242,9 @@ export interface OpenTropeHookHandlers {
   readonly transformScopedPrompt?: (
     ctx: PromptScopeContext,
   ) => ScopedPromptTransform | undefined | Promise<ScopedPromptTransform | undefined>
+  readonly onSubagentCompleted?: (
+    ctx: SubagentCompletedContext,
+  ) => SubagentCompletedResult | undefined | Promise<SubagentCompletedResult | undefined>
 }
 
 export interface OpenTropeHookBus {
@@ -229,6 +253,7 @@ export interface OpenTropeHookBus {
   readonly list: () => readonly string[]
   readonly runBeforeCreativeGeneration: (ctx: CreativeTurnContext) => Promise<CreativeTurnDirective | undefined>
   readonly runTransformScopedPrompt: (ctx: PromptScopeContext) => Promise<ScopedPromptTransform | undefined>
+  readonly runOnSubagentCompleted: (ctx: SubagentCompletedContext) => Promise<SubagentCompletedResult | undefined>
 }
 
 export function createOpenTropeHookBus(): OpenTropeHookBus {
@@ -296,6 +321,14 @@ export function createOpenTropeHookBus(): OpenTropeHookBus {
         ...(currentMessages === ctx.messages ? {} : { messages: currentMessages }),
         activePresetBinding: activeBinding,
       }
+    },
+    async runOnSubagentCompleted(ctx) {
+      for (const handlers of registered.values()) {
+        if (!handlers.onSubagentCompleted) continue
+        const result = await handlers.onSubagentCompleted(ctx)
+        if (result?.handled) return result
+      }
+      return undefined
     },
   }
 }

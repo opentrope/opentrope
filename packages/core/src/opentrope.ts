@@ -62,10 +62,19 @@ export {
   type CreativeTurnDirective,
   type PromptScopeContext,
   type ScopedPromptTransform,
+  type SubagentCompletedContext,
+  type SubagentCompletedResult,
   type OpenTropeHookHandlers,
   type OpenTropeHookBus,
   type MutableSessionHookView,
 } from "./opentrope/hooks.js"
+
+export {
+  isStoryWorkspaceForAutoSave,
+  isNarrativeWriterCompletion,
+  runNarrativeWriterAutoSave,
+  enrichSubagentCompletionReport,
+} from "./opentrope/chapter-autosave.js"
 
 export { Plugin as OpenTropeGatewayPlugin } from "./opentrope/gateway-plugin.js"
 export { Plugin as OpenTropeModesPlugin } from "./opentrope/modes-plugin.js"

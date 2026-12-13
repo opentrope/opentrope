@@ -75,7 +75,40 @@ export interface CoreOpenTropeModule {
   }) => {
     readonly transformScopedPrompt?: (ctx: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>
     readonly beforeCreativeGeneration?: (ctx: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>
+    readonly onSubagentCompleted?: (ctx: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>
   }
+  readonly enrichSubagentCompletionReport: (
+    report: {
+      readonly notificationID: string
+      readonly recovery: {
+        readonly kind: "subagent"
+        readonly parentSessionID: string
+        readonly childSessionID: string
+        readonly agent: string
+        readonly description: string
+      }
+      readonly status: "completed" | "error" | "cancelled"
+      readonly output?: string
+      readonly error?: string
+    },
+    child?: {
+      readonly agent?: string
+      readonly location: { readonly directory: string }
+      readonly model?: { readonly providerID: string; readonly id: string }
+    },
+  ) => Promise<{
+    readonly notificationID: string
+    readonly recovery: {
+      readonly kind: "subagent"
+      readonly parentSessionID: string
+      readonly childSessionID: string
+      readonly agent: string
+      readonly description: string
+    }
+    readonly status: "completed" | "error" | "cancelled"
+    readonly output?: string
+    readonly error?: string
+  }>
   readonly registerOpenTropeSubagents: (
     editor: {
       list: () => unknown[]
@@ -286,8 +319,30 @@ export async function loadCoreSkillPlugin(): Promise<CoreSkillPluginModule> {
   return importWorkspaceModule<CoreSkillPluginModule>("packages/core/src/config/plugin/skill.ts")
 }
 
+export interface CoreSubagentCompletionModule {
+  readonly SubagentCompletion: {
+    readonly deliver: (
+      sessions: {
+        readonly synthetic: (input: {
+          readonly id?: string
+          readonly sessionID: string
+          readonly text: string
+          readonly description?: string
+          readonly metadata?: Record<string, unknown>
+        }) => unknown
+      },
+      jobs: { readonly completeBackground: (notificationID: string, wakeParent?: string) => unknown },
+      input: Record<string, unknown>,
+    ) => unknown
+  }
+}
+
 export async function loadCoreAgent(): Promise<CoreAgentModule> {
   return importWorkspaceModule<CoreAgentModule>("packages/core/src/agent.ts")
+}
+
+export async function loadCoreSubagentCompletion(): Promise<CoreSubagentCompletionModule> {
+  return importWorkspaceModule<CoreSubagentCompletionModule>("packages/core/src/session/subagent-completion.ts")
 }
 
 export interface RunningOpenTropeServer {
@@ -334,6 +389,7 @@ export async function startRealOpenTropeHttpServer(options?: {
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
+    idleTimeout: 60,
     fetch: (request) => handler(request),
   })
 

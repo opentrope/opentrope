@@ -2,6 +2,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { TextareaRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { afterEach, describe, expect, test } from "bun:test"
 import { createRoot } from "solid-js"
@@ -29,6 +30,7 @@ import {
   updateStorySwitchOverlay,
 } from "@opencode/core/opentrope/service"
 import { buildOutlineTreeFromFiles, StoryWorkbench } from "@opentrope/tui-story"
+import { createAppFixture } from "../fixture/app"
 import { ClientContext } from "../../src/context/client"
 import OpenTropeStory, {
   createStoryRuntime,
@@ -1135,7 +1137,13 @@ describe("packages/tui thin OpenTrope story integration", () => {
     const authHeader = `Basic ${Buffer.from("opencode:connector-pass", "utf8").toString("base64")}`
     const srv = createLiveStoryTestServer(storyDir, { requiredAuth: authHeader })
     const registeredSlots: Array<{ readonly append?: string; readonly prepend?: string; readonly render: (arg: any) => any }> = []
-    const registeredCommands: Array<{ readonly id: string; readonly title: string; readonly run: () => unknown }> = []
+    const registeredCommands: Array<{
+      readonly id: string
+      readonly title: string
+      readonly palette?: boolean
+      readonly slash?: { readonly name: string }
+      readonly run: () => unknown
+    }> = []
     const dialogCalls: Array<{ readonly kind: "show" | "set"; readonly arg: unknown }> = []
     const { context } = createMockPluginContext({ directory: storyDir })
     ;(context.ui as any).slot = (claim: any) => {
@@ -1162,6 +1170,10 @@ describe("packages/tui thin OpenTrope story integration", () => {
     const studioCmd = registeredCommands.find((c) => c.id === "opentrope.studio.open")
     expect(configCmd).toBeDefined()
     expect(studioCmd).toBeDefined()
+    expect(configCmd!.palette).toBe(true)
+    expect(configCmd!.slash?.name).toBe("opentrope-config")
+    expect(studioCmd!.palette).toBe(true)
+    expect(studioCmd!.slash?.name).toBe("opentrope-studio")
     configCmd!.run()
     studioCmd!.run()
     expect(dialogCalls.filter((d) => d.kind === "show").length).toBe(2)
@@ -1315,5 +1327,64 @@ describe("packages/tui thin OpenTrope story integration", () => {
     } finally {
       dispose()
     }
+  })
+
+  test("registers /opentrope-config and /opentrope-studio in prompt slash autocomplete and opens both dialogs", async () => {
+    await using setup = await createAppFixture({
+      config: { animations: false },
+      fetch: (url) => {
+        if (url.pathname === OPENTROPE_ENDPOINTS.configProviders) {
+          return Response.json({ dir: "/tmp/opencode/packages/tui", providers: [], templates: [] })
+        }
+        if (url.pathname === OPENTROPE_ENDPOINTS.configSlots) {
+          return Response.json({ dir: "/tmp/opencode/packages/tui", slots: {}, resolvedAgents: [] })
+        }
+        if (url.pathname === OPENTROPE_ENDPOINTS.configPresetBindings) {
+          return Response.json({ dir: "/tmp/opencode/packages/tui", bindings: [], presetFiles: [] })
+        }
+        if (url.pathname === OPENTROPE_ENDPOINTS.configSettings) {
+          return Response.json({
+            dir: "/tmp/opencode/packages/tui",
+            settings: { mode: "write", build_preset: "off", locale: "en", subscription_logins: false },
+          })
+        }
+        if (url.pathname === OPENTROPE_ENDPOINTS.switches) {
+          return Response.json({
+            dir: "/tmp/opencode/packages/tui",
+            activeOverlayMode: "write",
+            presets: [],
+            overlay: null,
+            worldbookGroups: [],
+            worldbookOverrides: {},
+            styleGuideSections: [],
+            styleSectionOverrides: {},
+            greetings: [],
+            selectedGreetingIndex: 0,
+            updatedAt: new Date().toISOString(),
+          })
+        }
+        if (url.pathname.startsWith("/api/experimental/opentrope/")) {
+          return Response.json({})
+        }
+        return undefined
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => frame.includes("ctrl+p commands"))
+    await setup.waitFor(() => setup.renderer.currentFocusedRenderable instanceof TextareaRenderable)
+
+    await setup.mockInput.typeText("/opentrope-config")
+    await setup.waitForFrame((frame) => frame.includes("/opentrope-config"))
+    setup.mockInput.pressEnter()
+    await setup.waitForFrame((frame) => frame.includes("OpenTrope Config Hub") || frame.includes("OpenTrope 配置中心"))
+    setup.mockInput.pressEscape()
+    await setup.waitForFrame((frame) => !frame.includes("OpenTrope Config Hub") && !frame.includes("OpenTrope 配置中心"))
+    await setup.waitFor(() => setup.renderer.currentFocusedRenderable instanceof TextareaRenderable)
+
+    await setup.mockInput.typeText("/opentrope-studio")
+    await setup.waitForFrame((frame) => frame.includes("/opentrope-studio"))
+    setup.mockInput.pressEnter()
+    await setup.waitForFrame((frame) => frame.includes("Preset Studio") || frame.includes("预设工坊"))
+    setup.mockInput.pressEscape()
   })
 })

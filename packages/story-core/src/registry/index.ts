@@ -5,4 +5,5 @@
 
 export * from "./subagents.ts"
 export * from "./skills.ts"
+export * from "./bundled-templates.ts"
 export * from "./template-loader.ts"
