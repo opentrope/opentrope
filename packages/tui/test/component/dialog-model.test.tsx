@@ -269,15 +269,13 @@ const freeCost = {
   cache: { read: 0, write: 0 },
 }
 
-test("selects Gemini 4 Hydrogen at high right after a Google AI plan sign-in", async () => {
+test("opens the integration model picker after sign-in when no preset default is configured", async () => {
   await using setup = await renderLocal({
     models: [
-      { ...model("gemini-4-neon", ["low", "high"]), providerID: "google-ai-plan" },
-      { ...model("gemini-4-hydrogen", ["low", "high"]), providerID: "google-ai-plan" },
+      { ...model("gemini-2.5-flash", ["low", "high"]), providerID: "google" },
+      { ...model("gemini-2.5-pro", ["low", "high"]), providerID: "google" },
     ],
   })
-  openAfterSignIn(setup.local, setup.dialog, "google-ai-plan")
-  expect(setup.local.model.current()).toEqual({ providerID: "google-ai-plan", modelID: "gemini-4-hydrogen" })
-  expect(setup.local.model.variant.current()).toBe("high")
-  expect(setup.dialog.stack).toHaveLength(0)
+  openAfterSignIn(setup.local, setup.dialog, "google")
+  expect(setup.dialog.stack).toHaveLength(1)
 })

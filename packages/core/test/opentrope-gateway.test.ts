@@ -29,19 +29,24 @@ describe("OpenTrope Gateway — vendor-locked stripping", () => {
       expect(pkg.startsWith("@opencode/ai/providers/opencode/")).toBe(false)
     }
     expect(STRIPPED_VENDOR_PROVIDERS.has("opencode")).toBe(true)
-    expect(STRIPPED_VENDOR_PROVIDERS.has("opencode-go")).toBe(true)
+    expect(STRIPPED_VENDOR_PROVIDERS.has("opencode-go")).toBe(false)
+    expect(STRIPPED_VENDOR_PROVIDERS.has("opencode-zen")).toBe(true)
   })
 
-  test("detects and rejects vendor-locked OpenCode Console / Zen / Inference URLs", () => {
+  test("detects and rejects vendor-locked OpenCode Console / Zen / non-Go Inference URLs while allowing Go", () => {
     expect(isVendorLockedEndpoint("https://opencode.ai/console")).toBe(true)
     expect(isVendorLockedEndpoint("https://console.opencode.ai/api/v2/config")).toBe(true)
     expect(isVendorLockedEndpoint("https://opencode.ai/inference/openai/v1")).toBe(true)
+    expect(isVendorLockedEndpoint("https://opencode.ai/inference")).toBe(true)
+    expect(isVendorLockedEndpoint("https://opencode.ai/inference/go/openai/v1")).toBe(false)
+    expect(isVendorLockedEndpoint("https://opencode.ai/inference/go/anthropic/v1")).toBe(false)
     expect(isVendorLockedEndpoint("https://opencode.ai/zen/v1")).toBe(true)
     expect(isVendorLockedEndpoint("https://relay.example.com/v1")).toBe(false)
 
     expect(() => normalizeBaseURL("https://opencode.ai/inference/openai/v1")).toThrow(VendorLockedEndpointError)
+    expect(() => normalizeBaseURL("https://opencode.ai/inference/go/openai/v1")).not.toThrow()
     expect(() => resolveGatewayProvider("opencode", {})).toThrow(VendorLockedEndpointError)
-    expect(() => resolveGatewayProvider("opencode-go", {})).toThrow(VendorLockedEndpointError)
+    expect(() => resolveGatewayProvider("opencode-go", {})).not.toThrow()
     expect(() =>
       resolveGatewayProvider("my-relay", { baseURL: "https://opencode.ai/inference/anthropic/v1" }),
     ).toThrow(VendorLockedEndpointError)

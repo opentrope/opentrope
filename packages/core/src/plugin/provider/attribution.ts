@@ -3,7 +3,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Integration } from "../../integration.js"
 import type { Provider } from "../../provider.js"
 
-const referer = { "HTTP-Referer": "https://opencode.ai/", "X-Title": "opencode" }
+const referer = { "HTTP-Referer": "https://opentrope.com/", "X-Title": "OpenTrope" }
 
 /** A provider whose endpoints expect OpenCode's attribution headers. */
 interface Attribution {
@@ -37,18 +37,18 @@ const attribution = {
   nvidia: {
     id: "opencode.provider.nvidia",
     match: { package: "@opencode/ai/providers/openai-compatible", baseURL: "https://integrate.api.nvidia.com/v1" },
-    headers: { ...referer, "X-BILLING-INVOKE-ORIGIN": "OpenCode" },
+    headers: { ...referer, "X-BILLING-INVOKE-ORIGIN": "OpenTrope" },
     userWins: ["X-BILLING-INVOKE-ORIGIN"],
   },
   cerebras: {
     id: "opencode.provider.cerebras",
     match: { package: "@opencode/ai/providers/cerebras" },
-    headers: { "X-Cerebras-3rd-Party-Integration": "opencode" },
+    headers: { "X-Cerebras-3rd-Party-Integration": "opentrope" },
   },
   llmgateway: {
     id: "opencode.provider.llmgateway",
     match: { package: "@opencode/ai/providers/openai-compatible", baseURL: "https://api.llmgateway.io/v1" },
-    headers: { ...referer, "X-Source": "opencode" },
+    headers: { ...referer, "X-Source": "opentrope" },
     configuredOnly: true,
     activeOnly: true,
   },

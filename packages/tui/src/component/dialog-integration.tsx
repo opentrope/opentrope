@@ -49,14 +49,19 @@ import {
 } from "../util/form"
 
 const INTEGRATION_PRIORITY: Record<string, number> = {
-  opencode: 0,
-  "opencode-go": 1,
-  "google-ai-plan": 2,
-  openai: 3,
-  anthropic: 4,
-  "claude-agent": 5,
-  "github-copilot": 6,
-  google: 7,
+  openai: 0,
+  anthropic: 1,
+  google: 2,
+  deepseek: 3,
+  newapi: 4,
+  siliconflow: 5,
+  "volcengine-ark": 6,
+  "zhipu-coding-plan": 7,
+  "bailian-coding-plan": 8,
+  openrouter: 9,
+  "opencode-go": 10,
+  "claude-agent": 11,
+  "github-copilot": 12,
 }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
@@ -70,16 +75,13 @@ const SUBMIT = Symbol("submit")
 // Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 
-// OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
 export function integrationOptions(list: IntegrationInfo[]) {
-  return list
-    .filter((integration) => integration.id !== "opencode-go" || credentialConnections(integration).length > 0)
-    .toSorted(
-      (a, b) =>
-        (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
-        a.name.localeCompare(b.name) ||
-        a.id.localeCompare(b.id),
-    )
+  return list.toSorted(
+    (a, b) =>
+      (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
+      a.name.localeCompare(b.name) ||
+      a.id.localeCompare(b.id),
+  )
 }
 
 export function connectMethods(integration: IntegrationInfo): ConnectMethod[] {

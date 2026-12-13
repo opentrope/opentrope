@@ -15,7 +15,6 @@ import { DatabricksPlugin } from "./provider/databricks.js"
 import { DigitalOceanPlugin } from "./provider/digitalocean.js"
 import { GithubCopilotPlugin } from "./provider/github-copilot.js"
 import { GitLabPlugin } from "./provider/gitlab.js"
-import { GoogleAIPlanPlugin } from "./provider/google-ai-plan.js"
 import { GoogleVertexPlugin } from "./provider/google-vertex.js"
 import { KongPlugin } from "./provider/kong.js"
 import { LiteLLMPlugin } from "./provider/litellm.js"
@@ -28,6 +27,7 @@ import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpenTropeGatewayPlugin } from "../opentrope/gateway-plugin.js"
+import { OpenCodeGoPlugin } from "../opentrope/opencode-go-plugin.js"
 import { PoePlugin } from "./provider/poe.js"
 import { PortkeyPlugin } from "./provider/portkey.js"
 import { PromptCacheKeyPlugin } from "./provider/prompt-cache-key.js"
@@ -47,7 +47,6 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   DigitalOceanPlugin,
   GithubCopilotPlugin,
   GitLabPlugin,
-  GoogleAIPlanPlugin,
   GoogleVertexPlugin,
   KiloPlugin,
   KongPlugin,
@@ -59,6 +58,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   NvidiaPlugin,
   OllamaPlugin,
   OpenTropeGatewayPlugin.Plugin,
+  OpenCodeGoPlugin.Plugin,
   SnowflakeCortexPlugin,
   OpenAIPlugin,
   OpenAIContextCapsPlugin,

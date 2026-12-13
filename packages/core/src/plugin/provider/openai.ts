@@ -11,6 +11,7 @@ import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
+import { subscriptionLoginsEnabled, watchSubscriptionLogins } from "../../opentrope/slots.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredSettings } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
@@ -262,7 +263,13 @@ export const OpenAIPlugin = define({
       )
     })
 
+    let allowSubscriptionLogins = yield* subscriptionLoginsEnabled()
+    yield* watchSubscriptionLogins(ctx, allowSubscriptionLogins, (next) => {
+      allowSubscriptionLogins = next
+    })
+
     yield* ctx.integration.transform((editor) => {
+      if (!allowSubscriptionLogins) return
       editor.method.update(browser(ctx.app))
       editor.method.update(headless(ctx.app))
     })
@@ -284,7 +291,7 @@ export const OpenAIPlugin = define({
         })
         if (!chatgpt) return
         provider.headers = Provider.mergeHeaders(provider.headers, {
-          originator: "opencode",
+          originator: "opentrope",
           "x-codex-beta-features": "remote_compaction_v2",
           ...(typeof account === "string" ? { "chatgpt-account-id": account } : {}),
         })
@@ -332,7 +339,7 @@ export const OpenAIPlugin = define({
           const session = yield* ctx.session
             .get({ sessionID: evt.sessionID })
             .pipe(Effect.orElseSucceed(() => undefined))
-          evt.headers.originator = "opencode"
+          evt.headers.originator = "opentrope"
           // ChatGPT routes its prompt cache on this header, so children share the parent's.
           evt.headers["session-id"] = session ? SessionAffinity.get(session) : evt.sessionID
         }),
@@ -421,7 +428,7 @@ function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string)
     id_token_add_organizations: "true",
     codex_cli_simplified_flow: "true",
     state,
-    originator: "opencode",
+    originator: "opentrope",
   })}`
 }
 

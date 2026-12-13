@@ -1,8 +1,11 @@
 export * as OpenTropeSlots from "./slots.js"
 
-import type { Config, Entry } from "@opencode/schema/config"
+import type { Context as PluginContext } from "@opencode/plugin/effect/plugin"
+import type { Config as ConfigSchema, Entry } from "@opencode/schema/config"
 import type { ConfigModel } from "@opencode/schema/config/model"
 import type { ConfigOpenTrope } from "@opencode/schema/config/opentrope"
+import { Effect, Option, Stream } from "effect"
+import { Config } from "../config.js"
 
 export type ModelSlotName = ConfigOpenTrope.ModelSlotName
 export type PrimaryMode = ConfigOpenTrope.PrimaryMode
@@ -145,6 +148,7 @@ export interface PresetBindingLike {
     readonly plan?: Readonly<Record<string, boolean>>
     readonly write?: Readonly<Record<string, boolean>>
     readonly tavern?: Readonly<Record<string, boolean>>
+    readonly build?: Readonly<Record<string, boolean>>
   }
   readonly priority?: number
   readonly enabled?: boolean
@@ -188,6 +192,11 @@ export function matchPresetBinding<T extends PresetBindingLike>(
 
 export interface MergedOpenTropeConfig {
   readonly mode?: PrimaryMode
+  readonly build_preset: ConfigOpenTrope.BuildPresetMode
+  readonly locale: ConfigOpenTrope.Locale
+  readonly experimental: {
+    readonly subscription_logins: boolean
+  }
   readonly models: {
     readonly main?: ModelSelectionRef
     readonly planner?: ModelSelectionRef
@@ -204,6 +213,9 @@ export interface MergedOpenTropeConfig {
 
 export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTropeConfig {
   let mode: PrimaryMode | undefined
+  let buildPreset: ConfigOpenTrope.BuildPresetMode = "off"
+  let locale: ConfigOpenTrope.Locale = "en"
+  let subscriptionLogins = false
   let main: ModelSelectionRef | undefined
   let planner: ModelSelectionRef | undefined
   let logistics: ModelSelectionRef | undefined
@@ -215,10 +227,15 @@ export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTrope
 
   for (const entry of entries) {
     if (entry.type !== "document") continue
-    const info: Config.Info = entry.info
+    const info: ConfigSchema.Info = entry.info
     const ot = info.opentrope
     if (!ot) continue
     if (ot.mode !== undefined) mode = ot.mode
+    if (ot.build_preset !== undefined) buildPreset = ot.build_preset
+    if (ot.locale !== undefined) locale = ot.locale
+    if (ot.experimental?.subscription_logins !== undefined) {
+      subscriptionLogins = ot.experimental.subscription_logins
+    }
     if (ot.models?.main) main = toRef(ot.models.main)
     if (ot.models?.planner) planner = toRef(ot.models.planner)
     if (ot.models?.logistics) logistics = toRef(ot.models.logistics)
@@ -235,6 +252,11 @@ export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTrope
 
   return {
     ...(mode !== undefined ? { mode } : {}),
+    build_preset: buildPreset,
+    locale,
+    experimental: {
+      subscription_logins: subscriptionLogins,
+    },
     models: {
       ...(main ? { main } : {}),
       ...(planner ? { planner } : {}),
@@ -249,6 +271,39 @@ export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTrope
     },
   }
 }
+
+export const readOpenTropeConfig = Effect.fn("OpenTropeSlots.readOpenTropeConfig")(function* () {
+  const service = yield* Effect.serviceOption(Config.Service)
+  const entries = Option.isSome(service) ? yield* service.value.entries() : []
+  return mergeOpenTropeConfig(entries)
+})
+
+export const subscriptionLoginsEnabled = () =>
+  readOpenTropeConfig().pipe(Effect.map((cfg) => cfg.experimental.subscription_logins))
+
+/**
+ * Watches `config.updated` for changes to `opentrope.experimental.subscription_logins`,
+ * invokes `onChange` when the merged flag flips, and reloads integrations & providers.
+ */
+export const watchSubscriptionLogins = Effect.fn("OpenTropeSlots.watchSubscriptionLogins")(function* (
+  ctx: Pick<PluginContext, "event" | "integration" | "provider">,
+  initial: boolean,
+  onChange: (enabled: boolean) => void,
+) {
+  let current = initial
+  yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
+    Stream.runForEach(() =>
+      Effect.gen(function* () {
+        const next = yield* subscriptionLoginsEnabled()
+        if (next === current) return
+        current = next
+        onChange(next)
+        yield* ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))
+      }),
+    ),
+    Effect.forkScoped({ startImmediately: true }),
+  )
+})
 
 function toRef(selection: ConfigModel.Selection): ModelSelectionRef {
   return {

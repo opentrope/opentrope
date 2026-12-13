@@ -9,11 +9,15 @@ import { ClaudeWebSearch } from "./claude/websearch.js"
 import { ClaudeProvider } from "./provider.js"
 
 // Never made the default: users pick it in their config
-export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* (ctx: Context, io: ClaudeIO.Interface) {
+export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* (
+  ctx: Context,
+  io: ClaudeIO.Interface,
+  isEnabled: () => boolean = () => true,
+) {
   const state = { connected: (yield* ctx.integration.connection.active(ClaudeProvider.ID)) !== undefined }
 
   yield* ctx.websearch.transform((editor) => {
-    if (!state.connected) return
+    if (!isEnabled() || !state.connected) return
     editor.add({ id: ClaudeProvider.ID, name: "Claude Agent", execute: (input) => search(ctx, io, input.query) })
   })
 

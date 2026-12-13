@@ -4,6 +4,7 @@ import { Clock, Effect, Option, Schema } from "effect"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { subscriptionLoginsEnabled, watchSubscriptionLogins } from "../../opentrope/slots.js"
 import { Provider } from "../../provider.js"
 
 const clientID = "b1a00492-073a-47ea-816f-4c329264a828"
@@ -51,7 +52,7 @@ const device = (app: App.Info) =>
         {
           method: "POST",
           headers: headers(app),
-          body: new URLSearchParams({ client_id: clientID, scope, referrer: "opencode" }).toString(),
+          body: new URLSearchParams({ client_id: clientID, scope }).toString(),
         },
         Device,
       ).pipe(
@@ -89,11 +90,16 @@ export const XAIPlugin = define({
       { discard: true },
     )
 
+    let allowSubscriptionLogins = yield* subscriptionLoginsEnabled()
+    yield* watchSubscriptionLogins(ctx, allowSubscriptionLogins, (next) => {
+      allowSubscriptionLogins = next
+    })
+
     yield* ctx.integration.transform((editor) => {
       editor.update("xai", (integration) => {
         integration.name = "xAI"
       })
-      editor.method.update(device(ctx.app))
+      if (allowSubscriptionLogins) editor.method.update(device(ctx.app))
       editor.method.update({ integrationID: "xai", method: { type: "key", label: "Manually enter API Key" } })
     })
     yield* ctx.provider.transform((providers) => {

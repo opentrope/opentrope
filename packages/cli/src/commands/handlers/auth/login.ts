@@ -80,7 +80,7 @@ const findIntegration = Effect.fn("cli.auth.login.integration")(function* (clien
   return yield* resolveIntegration(integrations, id)
 })
 
-const STRIPPED_AUTH_INTEGRATIONS = new Set(["opencode", "opencode-go", "opencode-zen"])
+const STRIPPED_AUTH_INTEGRATIONS = new Set(["opencode", "opencode-zen"])
 
 export function loginChoices(integrations: IntegrationInfo[]): IntegrationChoice[] {
   return integrations

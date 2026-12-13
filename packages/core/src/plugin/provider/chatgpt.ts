@@ -20,7 +20,7 @@ import { ProviderRefresh } from "./refresh.js"
 
 // First-time sign-in registers a user-owned client; OpenAI returns its issued client ID on the callback.
 const registrationClientID = "dynamic_agent_client"
-const agentName = "OpenCode"
+const agentName = "OpenTrope"
 const issuer = "https://auth.openai.com"
 const tokenURL = `${issuer}/api/accounts/oauth/token`
 const revokeURL = `${issuer}/api/accounts/oauth/revoke`
@@ -335,8 +335,9 @@ export const ChatGPTPlugin = define({
         models.update(model.providerID, model.id, (draft) => {
           if (!chatgpt) return
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
-          // Token sharing does not support native /responses/compact.
+          // Token sharing does not support native /responses/compact and must remain stateless (store: false).
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }
+          draft.body = { ...draft.body, store: false }
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
             draft.enabled = false
             return
@@ -345,6 +346,15 @@ export const ChatGPTPlugin = define({
         })
       }
     })
+    for (const hook of ["context", "compaction", "generate", "title"] as const)
+      yield* ctx.session.hook(
+        hook,
+        (evt) =>
+          Effect.sync(() => {
+            if (chatgpt) evt.options.store = false
+          }),
+        { providerID },
+      )
     yield* ProviderRefresh.onSwitch(
       integrationID,
       loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),

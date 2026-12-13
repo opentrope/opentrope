@@ -10,6 +10,7 @@ import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
+import { subscriptionLoginsEnabled, watchSubscriptionLogins } from "../../opentrope/slots.js"
 import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
 import { credentialSettings, metadataSettings } from "./credential-settings.js"
@@ -124,7 +125,13 @@ export const GitLabPlugin = define({
       return changed
     })
 
+    let allowSubscriptionLogins = yield* subscriptionLoginsEnabled()
+    yield* watchSubscriptionLogins(ctx, allowSubscriptionLogins, (next) => {
+      allowSubscriptionLogins = next
+    })
+
     yield* ctx.integration.transform((editor) => {
+      if (!process.env.GITLAB_OAUTH_CLIENT_ID?.trim() && !allowSubscriptionLogins) return
       editor.method.update({
         integrationID,
         method: {

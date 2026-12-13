@@ -17,6 +17,7 @@ import type { Session } from "@opencode/schema/session"
 import { SharedCache } from "../../shared-cache.js"
 import { activeCredential, credentialSettings } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
+import { subscriptionLoginsEnabled, watchSubscriptionLogins } from "../../opentrope/slots.js"
 import type { PluginInternal } from "../internal.js"
 
 const clientID = "Ov23li8tweQw6odWQebz"
@@ -293,6 +294,11 @@ export const GithubCopilotPlugin = define({
       }),
     })
 
+    let allowSubscriptionLogins = yield* subscriptionLoginsEnabled()
+    yield* watchSubscriptionLogins(ctx, allowSubscriptionLogins, (next) => {
+      allowSubscriptionLogins = next
+    })
+
     yield* ctx.integration.transform((editor) => {
       editor.method.remove("github-copilot", { type: "key" })
       // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
@@ -301,7 +307,7 @@ export const GithubCopilotPlugin = define({
         integrationID: Provider.ID.githubCopilot,
         method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
       })
-      editor.method.update(oauth(ctx.app))
+      if (allowSubscriptionLogins) editor.method.update(oauth(ctx.app))
     })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)

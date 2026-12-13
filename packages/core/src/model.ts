@@ -141,7 +141,6 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const location = yield* Location.Service
     const { db } = yield* Database.Service
-    const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
     let input: Provider.Snapshot | undefined
     const state: State.Interface<Data, Editor> = State.create<Data, Editor>({
       name: "model",
@@ -272,11 +271,10 @@ const layer = Layer.effect(
             ]
           }),
         )
-        if (disableFree)
-          for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
-            byProvider.get(providerID)?.forEach((model, id, models) => {
-              if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
-            })
+        for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
+          byProvider.get(providerID)?.forEach((model, id, models) => {
+            if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
+          })
         // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
         // model, such as a workspace's settings, did not name its speeds.
         byProvider.forEach((models) =>
@@ -300,7 +298,7 @@ const layer = Layer.effect(
           .sort((left, right) => right.time.released - left.time.released)
         other.forEach((models) => models.sort((left, right) => right.time.released - left.time.released))
         cached = freeze(
-          { data, all, available: preferFree(all.filter((model) => model.enabled)), other, byProvider },
+          { data, all, available: all.filter((model) => model.enabled), other, byProvider },
           true,
         )
         return cached
@@ -396,23 +394,6 @@ export const node = makeLocationNode({
   layer,
   deps: [Provider.node, Bus.node, Location.node, Database.node],
 })
-
-// Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
-// these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = [
-  "big-pickle",
-  "deepseek-v4.1-flash-free",
-  "muse-spark-1.3-contributor-free",
-]
-
-function preferFree(models: Info[]) {
-  const freeOnly = models.every(
-    (model) => model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0),
-  )
-  if (!freeOnly) return models
-  const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
-  return [...picks, ...models.filter((model) => !picks.includes(model))]
-}
 
 export function supportsText(model: Pick<Info, "capabilities">) {
   return (

@@ -10,6 +10,19 @@ export const PrimaryMode = Schema.Literals(["plan", "write", "tavern"]).annotate
 })
 export type PrimaryMode = typeof PrimaryMode.Type
 
+export const BuildPresetMode = Schema.Literals(["off", "light", "full"]).annotate({
+  identifier: "Config.OpenTrope.BuildPresetMode",
+  description:
+    "How build mode handles OpenTrope presets: off (exempt, default), light (style guide + WorldInfo + variables), or full (Tool-Safe preset injection)",
+})
+export type BuildPresetMode = typeof BuildPresetMode.Type
+
+export const Locale = Schema.Literals(["en", "zh"]).annotate({
+  identifier: "Config.OpenTrope.Locale",
+  description: "OpenTrope interface language (en or zh; defaults to en)",
+})
+export type Locale = typeof Locale.Type
+
 export const ModelSlotName = Schema.Literals(["main", "planner", "logistics"]).annotate({
   identifier: "Config.OpenTrope.ModelSlotName",
   description: "3-tier OpenTrope model routing slot",
@@ -48,6 +61,16 @@ export class PresetOverlay extends Schema.Class<PresetOverlay>("Config.OpenTrope
   }),
   tavern: Schema.Record(Schema.String, Schema.Boolean).pipe(optional).annotate({
     description: "Non-destructive prompt toggle overrides when running in tavern mode",
+  }),
+  build: Schema.Record(Schema.String, Schema.Boolean).pipe(optional).annotate({
+    description: "Non-destructive prompt toggle overrides when running in build mode",
+  }),
+}) {}
+
+export class ExperimentalSettings extends Schema.Class<ExperimentalSettings>("Config.OpenTrope.Experimental")({
+  subscription_logins: Schema.Boolean.pipe(optional).annotate({
+    description:
+      "Experimental: enable unofficial subscription/browser OAuth logins (legacy Codex, Copilot, SuperGrok, bundled GitLab PKCE, Claude Agent, OpenCode Go device login). Defaults to false.",
   }),
 }) {}
 
@@ -88,6 +111,15 @@ export class StreamToDisk extends Schema.Class<StreamToDisk>("Config.OpenTrope.S
 export class Info extends Schema.Class<Info>("Config.OpenTrope")({
   mode: PrimaryMode.pipe(optional).annotate({
     description: "Default OpenTrope primary mode (plan | write | tavern)",
+  }),
+  build_preset: BuildPresetMode.pipe(optional).annotate({
+    description: "Preset behavior in build coding mode: off (default), light, or full",
+  }),
+  locale: Locale.pipe(optional).annotate({
+    description: "UI localization preference for OpenTrope panels and settings (en | zh)",
+  }),
+  experimental: ExperimentalSettings.pipe(optional).annotate({
+    description: "Experimental OpenTrope settings such as opt-in subscription logins",
   }),
   models: ModelSlots.pipe(optional).annotate({
     description: "3-tier model routing slots: main, planner, logistics",

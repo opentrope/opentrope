@@ -1,6 +1,9 @@
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { App } from "@opencode/core/app"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { Event } from "@opencode/schema/config"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
@@ -8,6 +11,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { revoke, XAIPlugin } from "@opencode/core/plugin/provider/xai"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -20,13 +24,24 @@ const addPlugin = Effect.fn(function* () {
 })
 
 describe("XAIPlugin", () => {
-  it.effect("registers device OAuth and API key methods", () =>
+  it.effect("registers API key by default and gates SuperGrok device OAuth behind subscription_logins", () =>
     Effect.gen(function* () {
       yield* addPlugin()
       const integrations = yield* Integration.Service
-      const integration = yield* integrations.get(Integration.ID.make("xai"))
-      expect(integration?.name).toBe("xAI")
-      expect(integration?.methods).toEqual([
+      const initial = yield* integrations.get(Integration.ID.make("xai"))
+      expect(initial?.name).toBe("xAI")
+      expect(initial?.methods).toEqual([{ type: "key", label: "Manually enter API Key" }])
+
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      yield* config.setEntries([
+        Option.getOrThrow(Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } }))),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      yield* drain
+
+      const enabled = yield* integrations.get(Integration.ID.make("xai"))
+      expect(enabled?.methods).toEqual([
         {
           id: Integration.MethodID.make("device"),
           type: "oauth",

@@ -46,11 +46,13 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
   io: ClaudeIO.Interface,
+  isEnabled: () => boolean = () => true,
 ) {
   const saved = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
   const current = { catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })) }
 
   yield* ctx.provider.transform((editor) => {
+    if (!isEnabled()) return
     const source = current.catalog.priceSource
     const prices = source ? editor.get(source)?.models : undefined
     editor.add({
@@ -93,7 +95,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   )
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
+  if (isEnabled() && current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
     yield* status.refresh().pipe(Effect.forkScoped)
   }
 })

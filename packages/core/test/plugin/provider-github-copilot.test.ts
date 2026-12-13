@@ -3,7 +3,10 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { Event } from "@opencode/schema/config"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Model } from "@opencode/core/model"
@@ -277,7 +280,7 @@ describe("GithubCopilotPlugin", () => {
     }),
   )
 
-  it.effect("removes the generic key method and reads COPILOT_GITHUB_TOKEN instead of GITHUB_TOKEN", () =>
+  it.effect("removes the generic key method, reads COPILOT_GITHUB_TOKEN, and gates device OAuth by default", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
       yield* integrations.transform((editor) => {
@@ -291,6 +294,18 @@ describe("GithubCopilotPlugin", () => {
         })
       })
       yield* addPlugin()
+      expect((yield* integrations.get(Integration.ID.make("github-copilot")))?.methods).toEqual([
+        { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
+      ])
+
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      yield* config.setEntries([
+        Option.getOrThrow(Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } }))),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      yield* drain
+
       expect((yield* integrations.get(Integration.ID.make("github-copilot")))?.methods).toEqual([
         { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
         {

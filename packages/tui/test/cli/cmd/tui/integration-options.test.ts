@@ -23,7 +23,6 @@ describe("integrationOptions", () => {
         integration({ id: "custom-z", name: "Zebra" }),
         integration({ id: "claude-agent", name: "Claude Agent" }),
         integration({ id: "anthropic", name: "Anthropic" }),
-        integration({ id: "opencode", name: "OpenCode Zen" }),
         integration({
           id: "opencode-go",
           name: "OpenCode Go",
@@ -31,10 +30,9 @@ describe("integrationOptions", () => {
         }),
       ]).map((item) => item.id),
     ).toEqual([
-      "opencode",
-      "opencode-go",
       "openai",
       "anthropic",
+      "opencode-go",
       "claude-agent",
       "github-copilot",
       "mistral",
@@ -42,17 +40,17 @@ describe("integrationOptions", () => {
     ])
   })
 
-  test("hides OpenCode Go until a Go key is saved", () => {
+  test("lists OpenCode Go directly without requiring a pre-existing key", () => {
     expect(
       integrationOptions([
-        integration({ id: "opencode", name: "OpenCode Zen" }),
+        integration({ id: "mistral", name: "Mistral" }),
         integration({
           id: "opencode-go",
           name: "OpenCode Go",
           connections: [{ type: "env", name: "OPENCODE_API_KEY" }],
         }),
       ]).map((item) => item.id),
-    ).toEqual(["opencode"])
+    ).toEqual(["opencode-go", "mistral"])
   })
 })
 

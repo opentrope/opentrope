@@ -20,7 +20,7 @@ export const loadIntegrations = Effect.fn("cli.auth.integrations")(function* (cl
   return yield* request((signal) => client.integration.list({ location }, { signal })).pipe(
     Effect.map((response) =>
       response.data.filter(
-        (integration) => !["opencode", "opencode-go", "opencode-zen"].includes(integration.id.toLowerCase()),
+        (integration) => !["opencode", "opencode-zen"].includes(integration.id.toLowerCase()),
       ),
     ),
   )

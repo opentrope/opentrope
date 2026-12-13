@@ -15,8 +15,10 @@ export const METHOD_ID = "claude-login"
 export const register = Effect.fn("ClaudeIntegration.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
+  isEnabled: () => boolean = () => true,
 ) {
   yield* ctx.integration.transform((editor) => {
+    if (!isEnabled()) return
     editor.update(ClaudeProvider.ID, (integration) => {
       integration.name = "Claude Agent"
     })
@@ -29,7 +31,7 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   yield* SubscriptionRef.changes(status.state).pipe(
     Stream.runForEach((state) =>
       Effect.gen(function* () {
-        if (state.type === "checking") return
+        if (!isEnabled() || state.type === "checking") return
         const connection = yield* ctx.integration.connection.active(ClaudeProvider.ID)
         if (!connection) return
         yield* ctx.integration.connection.status({

@@ -316,7 +316,6 @@ test("search matches integrations by ID as well as name", async () => {
   await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
   const frame = fixture.app.captureCharFrame()
   expect(frame).toContain("Gemini API key")
-  expect(frame).toContain("Google AI Ultra plan")
 })
 
 async function renderMenu(integrationID?: string) {
@@ -328,12 +327,6 @@ async function renderMenu(integrationID?: string) {
       data: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
         { id: "google", name: "Gemini API key", methods: [{ type: "key", label: "Gemini API key" }], connections: [] },
-        {
-          id: "google-ai-plan",
-          name: "Google AI Ultra plan",
-          methods: [{ type: "oauth", id: "google", label: "Sign in with Google (AI Ultra)" }],
-          connections: [],
-        },
         {
           id: "linear",
           name: "Linear",

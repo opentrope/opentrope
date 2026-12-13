@@ -12,7 +12,8 @@ import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/prov
 import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import { Config } from "@opencode/core/config"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
 import { FakeIO } from "./lib/fake-io"
@@ -25,6 +26,10 @@ const integrationID = Integration.ID.make(ClaudeProvider.ID)
 const providerID = WebSearch.ID.make(ClaudeProvider.ID)
 
 const addPlugin = Effect.fn(function* (io: ClaudeIO.Interface) {
+  const config = yield* Config.Test
+  yield* config.setEntries([
+    Option.getOrThrow(Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } }))),
+  ])
   const registry = ClaudeSessions.registry()
   yield* Effect.addFinalizer(() => registry.close())
   const host = yield* PluginHost.make(yield* Plugin.Service, ID)

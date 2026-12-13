@@ -36,15 +36,17 @@ test("groups the CLI choices with open providers prioritized and vendor-locked O
     { value: "deepseek", label: "DeepSeek", category: "Popular", connected: false },
     { value: "newapi", label: "NewAPI Relay Gateway", category: "Popular", connected: false },
     { value: "mistral", label: "Mistral", category: "Services", connected: false },
+    { value: "opencode-go", label: "OpenCode Go", category: "Services", connected: true },
   ])
 })
 
-test("completely strips vendor-locked opencode and opencode-go integrations", () => {
+test("strips vendor-locked opencode/zen integrations while keeping opencode-go available", () => {
   expect(
     loginChoices([
       integration({ id: "opencode", name: "OpenCode Console" }),
+      integration({ id: "opencode-zen", name: "OpenCode Zen" }),
       integration({ id: "opencode-go", name: "OpenCode Go", connections: [{ type: "env", name: "OPENCODE_API_KEY" }] }),
       integration({ id: "zhipu-coding-plan", name: "Zhipu GLM Coding Plan" }),
     ]).map((choice) => choice.value),
-  ).toEqual(["zhipu-coding-plan"])
+  ).toEqual(["zhipu-coding-plan", "opencode-go"])
 })

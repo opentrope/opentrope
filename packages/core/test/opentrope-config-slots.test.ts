@@ -325,4 +325,38 @@ describe("OpenTrope Primary Modes & Stream-to-Disk Hook Seams", () => {
     unregister()
     expect(bus.list()).toEqual([])
   })
+
+  test("merges global subscription_logins, build_preset, and locale without project mode shadowing", () => {
+    const globalDoc = Option.getOrThrow(
+      Config.parseInline(
+        JSON.stringify({
+          opentrope: {
+            mode: "plan",
+            build_preset: "light",
+            locale: "zh",
+            experimental: { subscription_logins: true },
+          },
+        }),
+      ),
+    )
+    const projectDoc = Option.getOrThrow(
+      Config.parseInline(
+        JSON.stringify({
+          opentrope: {
+            mode: "write",
+          },
+        }),
+      ),
+    )
+    const merged = mergeOpenTropeConfig([globalDoc, projectDoc])
+    expect(merged.mode).toBe("write")
+    expect(merged.build_preset).toBe("light")
+    expect(merged.locale).toBe("zh")
+    expect(merged.experimental.subscription_logins).toBe(true)
+
+    const defaults = mergeOpenTropeConfig([])
+    expect(defaults.build_preset).toBe("off")
+    expect(defaults.locale).toBe("en")
+    expect(defaults.experimental.subscription_logins).toBe(false)
+  })
 })

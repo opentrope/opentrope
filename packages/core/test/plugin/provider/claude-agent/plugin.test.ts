@@ -26,7 +26,8 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import { Config } from "@opencode/core/config"
 import os from "node:os"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
@@ -40,8 +41,13 @@ const it = testEffect(PluginTestLayer)
 const integrationID = Integration.ID.make(ClaudeProvider.ID)
 const haiku = Model.Ref.make({ providerID: ClaudeProvider.ID, id: Model.ID.make("haiku") })
 
-// The registry outlives the plugin's scope in opencode, so each test closes its own, as an exiting opencode would.
-const addPlugin = Effect.fn(function* (io: ClaudeIO.Interface) {
+const addPlugin = Effect.fn(function* (io: ClaudeIO.Interface, subscriptionLogins = true) {
+  if (subscriptionLogins) {
+    const config = yield* Config.Test
+    yield* config.setEntries([
+      Option.getOrThrow(Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } }))),
+    ])
+  }
   const registry = ClaudeSessions.registry()
   yield* Effect.addFinalizer(() => registry.close())
   const host = yield* PluginHost.make(yield* Plugin.Service, ID)
@@ -118,6 +124,17 @@ const sonnetCost = Effect.fn(function* (account: AccountInfo, env?: Record<strin
 })
 
 describe("ClaudeAgentPlugin", () => {
+  it.live("gates registration behind subscription_logins by default", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([])
+      yield* addPlugin(FakeIO.make({ claude }), false)
+      const providers = yield* Provider.Service
+      const integrations = yield* Integration.Service
+      expect(yield* providers.get(ClaudeProvider.ID)).toBeUndefined()
+      expect(yield* integrations.get(integrationID)).toBeUndefined()
+    }),
+  )
+
   it.live("skips where opencode cannot start local processes", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([])

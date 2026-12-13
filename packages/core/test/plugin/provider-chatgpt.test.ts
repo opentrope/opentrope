@@ -5,12 +5,15 @@ import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { Effect, Schedule } from "effect"
+import { Effect, Option, Schedule } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
+import { Event } from "@opencode/schema/config"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -25,6 +28,7 @@ import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -276,11 +280,25 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("keeps the Codex browser and headless methods alongside token sharing", () =>
+  it.effect("keeps token sharing active by default and registers legacy Codex methods only when subscription_logins is enabled", () =>
     Effect.gen(function* () {
       yield* addPlugin()
       yield* addLegacyPlugin()
       const integrations = yield* Integration.Service
+      expect(
+        (yield* integrations.get(Integration.ID.make("openai")))?.methods.map(
+          (method) => method.type === "oauth" && method.id,
+        ),
+      ).toEqual([Integration.MethodID.make("chatgpt-token-sharing")])
+
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      yield* config.setEntries([
+        Option.getOrThrow(Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } }))),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      yield* drain
+
       expect(
         (yield* integrations.get(Integration.ID.make("openai")))?.methods.map(
           (method) => method.type === "oauth" && method.id,
@@ -434,7 +452,7 @@ describe("ChatGPTPlugin", () => {
       expect(`${url.origin}${url.pathname}`).toBe("https://auth.openai.com/api/accounts/authorize")
       expect(Object.fromEntries(url.searchParams)).toMatchObject({
         client_id: "dynamic_agent_client",
-        agent_name_hint: "OpenCode",
+        agent_name_hint: "OpenTrope",
         response_type: "code",
         scope: "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
         resource: "https://api.openai.com/v1",
@@ -494,7 +512,7 @@ describe("ChatGPTPlugin", () => {
       yield* addPlugin()
       const adding = yield* authorize()
       expect(adding.searchParams.get("client_id")).toBe("dynamic_agent_client")
-      expect(adding.searchParams.get("agent_name_hint")).toBe("OpenCode")
+      expect(adding.searchParams.get("agent_name_hint")).toBe("OpenTrope")
       expect(adding.searchParams.get("ext_agent_host_id")).toBe(hostID)
       expect(adding.searchParams.has("login_hint")).toBe(false)
 
@@ -1296,4 +1314,64 @@ describe("ChatGPTPlugin", () => {
       }).pipe(Effect.provide(ModelResolver.layer)),
     )
   }
+
+  it.effect("enforces store: false on token-sharing models and session hooks", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      const hooks = yield* PluginHooks.Service
+      const modelID = Model.ID.make("gpt-6.1-sol")
+      yield* catalog.transform((editor) => {
+        editor.update(Provider.ID.openai, (provider) => {
+          provider.package = "@opencode/ai/providers/openai"
+        })
+        editor.models.update(Provider.ID.openai, modelID, (model) => {
+          model.body = { store: true }
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+          metadata: { clientID: "oaiapp_issued" },
+        }),
+      })
+      yield* addPlugin()
+
+      const model = required(yield* models.get(Provider.ID.openai, modelID))
+      expect(model.body).toMatchObject({ store: false })
+
+      const resolver = yield* ModelResolver.Service
+      const resolved = yield* resolver.resolveModel(model)
+      const compiled = yield* compileRequest(ai.request({ model: resolved.model, messages: [Message.user("hi")] }))
+      expect(compiled.body).toMatchObject({ store: false })
+
+      const ref = Model.Ref.make({ providerID: Provider.ID.openai, id: modelID })
+      for (const name of ["context", "compaction", "generate"] as const) {
+        const result = yield* hooks.trigger("session", name, {
+          sessionID: Session.ID.make("ses_store"),
+          agent: Agent.ID.make("build"),
+          model: ref,
+          system: [],
+          messages: [],
+          options: { store: true },
+          tools: {},
+        })
+        expect(result.options.store).toBe(false)
+      }
+      const titleResult = yield* hooks.trigger("session", "title", {
+        sessionID: Session.ID.make("ses_store"),
+        model: ref,
+        system: [],
+        messages: [],
+        options: { store: true },
+      })
+      expect(titleResult.options.store).toBe(false)
+    }).pipe(Effect.provide(ModelResolver.layer)),
+  )
 })

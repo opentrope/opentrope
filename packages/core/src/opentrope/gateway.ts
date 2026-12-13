@@ -11,13 +11,13 @@ import { mergeHeaders, mergeOverlay } from "../aisdk-native.js"
  */
 export const STRIPPED_VENDOR_PROVIDERS: ReadonlySet<string> = new Set([
   "opencode",
-  "opencode-go",
   "opencode-zen",
 ])
 
 const VENDOR_LOCKED_HOST_PATTERNS: readonly RegExp[] = [
   /^https?:\/\/console\.opencode\.ai(?:\/|$)/i,
-  /^https?:\/\/opencode\.ai\/(?:console|inference|zen)(?:\/|$)/i,
+  /^https?:\/\/opencode\.ai\/(?:console|zen)(?:\/|$)/i,
+  /^https?:\/\/opencode\.ai\/inference(?:\/(?!go(?:\/|$))|$)/i,
 ]
 
 export function isVendorLockedEndpoint(url: string | undefined): boolean {

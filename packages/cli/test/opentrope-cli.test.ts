@@ -69,11 +69,17 @@ describe("OpenTrope CLI Entrypoints & Branding", () => {
     expect((otrStat.mode & 0o111) !== 0).toBe(true)
   })
 
-  test("strips OpenCode vendor-locked integrations from auth login choices", () => {
+  test("strips OpenCode Console/Zen vendor-locked integrations while preserving OpenCode Go", () => {
     const fakeIntegrations = [
       {
         id: "opencode",
         name: "OpenCode",
+        methods: [{ type: "key", label: "API Key" }],
+        connections: [],
+      },
+      {
+        id: "opencode-zen",
+        name: "OpenCode Zen",
         methods: [{ type: "key", label: "API Key" }],
         connections: [],
       },
@@ -98,7 +104,7 @@ describe("OpenTrope CLI Entrypoints & Branding", () => {
     ] as unknown as IntegrationInfo[]
 
     const choices = loginChoices(fakeIntegrations)
-    expect(choices.map((c) => c.value)).toEqual(["deepseek", "newapi"])
+    expect(choices.map((c) => c.value)).toEqual(["deepseek", "newapi", "opencode-go"])
   })
 })
 

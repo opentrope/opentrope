@@ -11,6 +11,7 @@ import { ClaudeProvider } from "./provider.js"
 import { ClaudeSessionHooks } from "./session.js"
 import { ClaudeWebSearchProvider } from "./websearch.js"
 import { Environment } from "../../../environment/index.js"
+import { subscriptionLoginsEnabled, watchSubscriptionLogins } from "../../../opentrope/slots.js"
 import type { PluginInternal } from "../../internal.js"
 
 export const ID = "opencode.provider.claude-agent"
@@ -25,6 +26,12 @@ export const make = (io: ClaudeIO.Interface, registry = ClaudeSessions.registry(
       const environment = yield* Effect.serviceOption(Environment.Service)
       const remote = Option.isSome(environment) && !environment.value.local
       if (remote) return
+
+      let allowSubscriptionLogins = yield* subscriptionLoginsEnabled()
+      const isEnabled = () => allowSubscriptionLogins
+      yield* watchSubscriptionLogins(ctx, allowSubscriptionLogins, (next) => {
+        allowSubscriptionLogins = next
+      })
 
       const status = yield* ClaudeStatus.make(
         io,
@@ -60,12 +67,12 @@ export const make = (io: ClaudeIO.Interface, registry = ClaudeSessions.registry(
           if (Option.isSome(session) && session.value.parentID) yield* sessions.retire(event.sessionID)
         }),
       )
-      yield* ClaudeProvider.register(ctx, status, io)
-      yield* ClaudeIntegration.register(ctx, status)
+      yield* ClaudeProvider.register(ctx, status, io, isEnabled)
+      yield* ClaudeIntegration.register(ctx, status, isEnabled)
       yield* ClaudeAISDK.register(ctx, sessions)
       yield* ClaudeSessionHooks.register(ctx)
       yield* ClaudeInstructions.register(ctx)
-      yield* ClaudeWebSearchProvider.register(ctx, io)
+      yield* ClaudeWebSearchProvider.register(ctx, io, isEnabled)
     }),
   } satisfies PluginInternal.InternalPlugin)
 

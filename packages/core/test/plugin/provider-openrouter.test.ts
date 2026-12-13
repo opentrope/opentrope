@@ -108,8 +108,8 @@ describe("OpenRouterPlugin", () => {
 
       expect((yield* catalog.get(Provider.ID.openrouter))?.headers).toEqual({
         Existing: "value",
-        "HTTP-Referer": "https://opencode.ai/",
-        "X-Title": "opencode",
+        "HTTP-Referer": "https://opentrope.com/",
+        "X-Title": "OpenTrope",
       })
       expect((yield* catalog.get(Provider.ID.make("nvidia")))?.headers).toBeUndefined()
     }),
@@ -133,8 +133,8 @@ describe("OpenRouterPlugin", () => {
           headers: {
             authorization: "Bearer sk-or-test",
             accept: "application/json",
-            "http-referer": "https://opencode.ai/",
-            "x-title": "opencode",
+            "http-referer": "https://opentrope.com/",
+            "x-title": "OpenTrope",
             "user-agent": expect.any(String),
           },
         })

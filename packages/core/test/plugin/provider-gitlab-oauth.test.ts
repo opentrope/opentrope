@@ -1,6 +1,9 @@
 import { describe, expect } from "bun:test"
-import { Clock, Effect, Schedule } from "effect"
+import { Clock, Effect, Option, Schedule } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { Event } from "@opencode/schema/config"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
@@ -46,7 +49,13 @@ const tokenRequests = (requests: Request[]) =>
     ),
   )
 
-const fixture = Effect.fn(function* () {
+const fixture = Effect.fn(function* (subscriptionLogins = true) {
+  if (subscriptionLogins) {
+    const config = yield* Config.Test
+    yield* config.setEntries([
+      Option.getOrThrow(Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } }))),
+    ])
+  }
   const requests: Request[] = []
   const replies: (Response | Effect.Effect<Response>)[] = []
   const http = HttpClient.make((request) =>
@@ -90,36 +99,66 @@ describe("GitLabPlugin OAuth", () => {
     }),
   )
 
-  it.effect("registers PKCE OAuth alongside the generic key/env methods from ModelsDevPlugin", () =>
-    Effect.gen(function* () {
-      const integrations = yield* Integration.Service
-      yield* integrations.transform((editor) => {
-        editor.method.update({ integrationID, method: { type: "key" } })
-        editor.method.update({ integrationID, method: { type: "env", names: ["GITLAB_TOKEN"] } })
-      })
-      const test = yield* fixture()
-      expect((yield* integrations.get(integrationID))?.methods).toEqual([
-        { type: "key" },
-        { type: "env", names: ["GITLAB_TOKEN"] },
-        {
-          id: methodID,
-          type: "oauth",
-          label: "Login with GitLab (OAuth)",
-          form: [
-            {
-              type: "string",
-              key: "instanceUrl",
-              title: "GitLab instance URL",
-              description: "Leave the default to use gitlab.com, or enter your self-managed GitLab URL.",
-              placeholder: "https://gitlab.com",
-              default: "https://gitlab.com",
-              pattern: "^https?://\\S+$",
-            },
-          ],
-        },
-      ])
-      expect(test.requests).toHaveLength(0)
-    }),
+  it.effect("gates bundled-app PKCE OAuth behind subscription_logins while allowing custom-app PKCE with GITLAB_OAUTH_CLIENT_ID", () =>
+    withEnv({ GITLAB_OAUTH_CLIENT_ID: undefined }, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        yield* integrations.transform((editor) => {
+          editor.method.update({ integrationID, method: { type: "key" } })
+          editor.method.update({ integrationID, method: { type: "env", names: ["GITLAB_TOKEN"] } })
+        })
+        const test = yield* fixture(false)
+        expect((yield* integrations.get(integrationID))?.methods).toEqual([
+          { type: "key" },
+          { type: "env", names: ["GITLAB_TOKEN"] },
+        ])
+
+        const config = yield* Config.Test
+        const bus = yield* Bus.Service
+        yield* config.setEntries([
+          Option.getOrThrow(
+            Config.parseInline(JSON.stringify({ opentrope: { experimental: { subscription_logins: true } } })),
+          ),
+        ])
+        yield* bus.publish(Event.Updated, {})
+        yield* Effect.yieldNow
+
+        expect((yield* integrations.get(integrationID))?.methods).toEqual([
+          { type: "key" },
+          { type: "env", names: ["GITLAB_TOKEN"] },
+          {
+            id: methodID,
+            type: "oauth",
+            label: "Login with GitLab (OAuth)",
+            form: [
+              {
+                type: "string",
+                key: "instanceUrl",
+                title: "GitLab instance URL",
+                description: "Leave the default to use gitlab.com, or enter your self-managed GitLab URL.",
+                placeholder: "https://gitlab.com",
+                default: "https://gitlab.com",
+                pattern: "^https?://\\S+$",
+              },
+            ],
+          },
+        ])
+        expect(test.requests).toHaveLength(0)
+      }),
+    ),
+  )
+
+  it.effect("registers PKCE OAuth without subscription_logins when GITLAB_OAUTH_CLIENT_ID is configured", () =>
+    withEnv({ GITLAB_OAUTH_CLIENT_ID: "custom-gitlab-app" }, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        yield* integrations.transform((editor) => {
+          editor.method.update({ integrationID, method: { type: "key" } })
+        })
+        yield* fixture(false)
+        expect((yield* integrations.get(integrationID))?.methods.map((m) => m.type)).toEqual(["key", "oauth"])
+      }),
+    ),
   )
 
   it.live("exchanges a PKCE code for a native GitLab OAuth credential against gitlab.com by default", () =>
