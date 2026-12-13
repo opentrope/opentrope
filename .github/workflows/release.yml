@@ -245,6 +245,8 @@ jobs:
           # Native host target: verify compiled binary boots AND ships all 14 built-in skills + full subagent prompts.
           if [[ "$TARGET" == "linux-x64" ]]; then
             timeout 120 "$bin" --version
+            bin_abs="$(realpath "$bin")"
+            bun_bin="$(command -v bun)"
             smoke_root="$(mktemp -d)"
             srv_pid=""
             trap '[[ -n "$srv_pid" ]] && kill "$srv_pid" 2>/dev/null || true; rm -rf "$smoke_root"' EXIT
@@ -258,7 +260,6 @@ jobs:
             export OPENTROPE_DATA_DIR="$smoke_root/data/opentrope"
             export OPENTROPE_CACHE_DIR="$smoke_root/cache/opentrope"
             export OPENTROPE_STATE_DIR="$smoke_root/state/opentrope"
-            bin_abs="$(realpath "$bin")"
             work_real="$(cd "$smoke_root/work" && pwd -P)"
             (cd "$work_real" && "$bin_abs" serve --hostname 127.0.0.1 --port 0 > "$smoke_root/serve.out" 2>&1) &
             srv_pid=$!
@@ -276,11 +277,12 @@ jobs:
               exit 1
             fi
             export OPENCODE_PASSWORD="$pw"
-            agents_json="$(cd "$work_real" && timeout 120 "$bin_abs" debug agents --server "$url")"
-            skills_json="$(cd "$work_real" && timeout 120 "$bin_abs" api --server "$url" GET /api/skill)"
-            ref_text="$(cd "$work_real" && timeout 120 "$bin_abs" api --server "$url" GET /api/experimental/skill/story-long-write/file/references/flow-drafting.md)"
-            SKILLS_JSON="$skills_json" AGENTS_JSON="$agents_json" REF_TEXT="$ref_text" bun -e '
-              const skillsRes = JSON.parse(process.env.SKILLS_JSON || "{}");
+            (cd "$work_real" && timeout 120 "$bin_abs" debug agents --server "$url") > "$smoke_root/agents.json"
+            (cd "$work_real" && timeout 120 "$bin_abs" api --server "$url" GET /api/skill) > "$smoke_root/skills.json"
+            (cd "$work_real" && timeout 120 "$bin_abs" api --server "$url" GET /api/experimental/skill/story-long-write/file/references/flow-drafting.md) > "$smoke_root/ref.md"
+            SMOKE_ROOT="$smoke_root" "$bun_bin" -e '
+              const root = process.env.SMOKE_ROOT || "";
+              const skillsRes = await Bun.file(`${root}/skills.json`).json();
               const requiredSkills = [
                 "story", "story-long-write", "story-short-write", "story-long-analyze",
                 "story-short-analyze", "story-long-scan", "story-short-scan", "story-import",
@@ -293,11 +295,11 @@ jobs:
               if (missing.length > 0) {
                 throw new Error(`Compiled binary missing built-in skills: ${missing.join(", ")} (got ${skillList.length})`);
               }
-              const refText = process.env.REF_TEXT || "";
+              const refText = await Bun.file(`${root}/ref.md`).text();
               if (!refText.includes("Stream-to-Disk") || refText.length < 500) {
                 throw new Error(`Compiled binary virtual skill reference failed to load (len=${refText.length})`);
               }
-              const agents = JSON.parse(process.env.AGENTS_JSON || "[]");
+              const agents = await Bun.file(`${root}/agents.json`).json();
               const requiredSubagents = [
                 "story-architect", "narrative-writer", "character-designer",
                 "consistency-checker", "chapter-extractor", "story-explorer", "story-researcher",
