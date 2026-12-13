@@ -4,6 +4,7 @@
 
 import { batch, createMemo, createSignal } from "solid-js"
 import { degradeRichTextForTerminal } from "./degrader"
+import { getFloorConversionCopy, tr } from "./i18n"
 import type {
   ChapterSnapshotSummary,
   DegradedTextResult,
@@ -11,6 +12,7 @@ import type {
   FloorConversionRequest,
   FloorMessageItem,
   StoryBranchSummary,
+  StoryLocale,
   VariableMergeStrategy,
 } from "./types"
 
@@ -21,26 +23,14 @@ export interface ConversionActionDescriptor {
   readonly description: string
 }
 
-export const FLOOR_CONVERSION_ACTIONS: readonly ConversionActionDescriptor[] = [
-  {
-    kind: "extract_outline",
-    label: "提炼为细纲",
-    shortLabel: "提炼细纲",
-    description: "将选中楼层提炼为章节细纲草稿（写入 大纲/）",
-  },
-  {
-    kind: "polish_chapter",
-    label: "润色收编为正文",
-    shortLabel: "收编正文",
-    description: "剥离噪音并交由写手润色扩写为标准章节（写入 正文/）",
-  },
-  {
-    kind: "merge_variables",
-    label: "合并变量回主线",
-    shortLabel: "合并变量",
-    description: "将当前分支动态变量变更合并回 main 主线快照",
-  },
-] as const
+export function getFloorConversionActions(locale: StoryLocale = "en"): readonly ConversionActionDescriptor[] {
+  return (["extract_outline", "polish_chapter", "merge_variables"] as const).map((kind) => ({
+    kind,
+    ...getFloorConversionCopy(kind, locale),
+  }))
+}
+
+export const FLOOR_CONVERSION_ACTIONS: readonly ConversionActionDescriptor[] = getFloorConversionActions("en")
 
 export interface RenderedFloorItem {
   readonly floor: FloorMessageItem
@@ -74,6 +64,7 @@ export function buildRenderedFloorItem(
   floor: FloorMessageItem,
   selectedRange: { readonly fromFloor: number; readonly toFloor: number } | null,
   maxPreviewLength = 160,
+  locale: StoryLocale = "en",
 ): RenderedFloorItem {
   const swipeCount = Math.max(1, floor.swipes.length)
   const activeSwipeIndex = clampSwipeIndex(floor.activeSwipeIndex, swipeCount)
@@ -82,13 +73,17 @@ export function buildRenderedFloorItem(
     mode: "tavern",
     includeFoldMarkers: false,
     maxSummaryLength: 56,
+    locale,
   })
 
   const singleLine = degraded.text.replace(/\s+/g, " ").trim()
   const previewText =
     singleLine.length > maxPreviewLength
       ? `${singleLine.slice(0, Math.max(1, maxPreviewLength - 1))}…`
-      : singleLine || (degraded.foldedBlocks.length > 0 ? "(仅含折叠状态/卡片块)" : "(空楼层)")
+      : singleLine ||
+        (degraded.foldedBlocks.length > 0
+          ? tr(locale, "(Folded status/card blocks only)", "(仅含折叠状态/卡片块)")
+          : tr(locale, "(Empty floor)", "(空楼层)"))
 
   const foldedChips = degraded.foldedBlocks.map((b) => `[${b.title}: ${b.summary}]`)
   const inSelectedRange =
@@ -117,6 +112,7 @@ export interface FloorBranchControllerOptions {
   readonly initialFloorsByBranch?: Readonly<Record<string, readonly FloorMessageItem[]>>
   readonly initialBranchId?: string
   readonly initialMergeStrategy?: VariableMergeStrategy
+  readonly initialLocale?: StoryLocale
   readonly onSwitchBranch?: (branch: StoryBranchSummary) => void
   readonly onForkBranch?: (input: { readonly snapshot: ChapterSnapshotSummary; readonly newBranch: StoryBranchSummary }) => void
   readonly onSwitchSwipe?: (input: { readonly branchId: string; readonly nodeId: string; readonly swipeIndex: number }) => void
@@ -132,6 +128,7 @@ export interface FloorBranchHydrationInput {
 }
 
 export interface FloorBranchController {
+  readonly locale: () => StoryLocale
   readonly branches: () => readonly StoryBranchSummary[]
   readonly snapshots: () => readonly ChapterSnapshotSummary[]
   readonly activeBranchId: () => string
@@ -145,6 +142,7 @@ export interface FloorBranchController {
   readonly lastConversionRequest: () => FloorConversionRequest | null
   readonly busyAction: () => string | null
   readonly actionError: () => string | null
+  readonly setLocale: (locale: StoryLocale) => void
   readonly setBranches: (next: readonly StoryBranchSummary[]) => void
   readonly setSnapshots: (next: readonly ChapterSnapshotSummary[]) => void
   readonly setBranchFloors: (branchId: string, nextFloors: readonly FloorMessageItem[]) => void
@@ -171,6 +169,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
   const initBranches = options?.initialBranches ?? []
   const defaultBranchId = options?.initialBranchId ?? initBranches[0]?.id ?? "main"
 
+  const [locale, setLocale] = createSignal<StoryLocale>(options?.initialLocale ?? "en")
   const [branches, setBranches] = createSignal<readonly StoryBranchSummary[]>(initBranches)
   const [snapshots, setSnapshots] = createSignal<readonly ChapterSnapshotSummary[]>(options?.initialSnapshots ?? [])
   const [floorsByBranch, setFloorsByBranch] = createSignal<Readonly<Record<string, readonly FloorMessageItem[]>>>(
@@ -191,7 +190,8 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
 
   const floors = createMemo(() => {
     const range = selectedRange()
-    return rawActiveFloors().map((item) => buildRenderedFloorItem(item, range))
+    const currentLocale = locale()
+    return rawActiveFloors().map((item) => buildRenderedFloorItem(item, range, 160, currentLocale))
   })
 
   const selectedFloor = createMemo(() => {
@@ -277,7 +277,11 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
       isMain: false,
       parentSnapshotId: snapshot.snapshotId,
       forkedFromChapter: snapshot.chapterNumber,
-      forkedFromLabel: `第${snapshot.chapterNumber}章 · ${snapshot.title}`,
+      forkedFromLabel: tr(
+        locale(),
+        `Ch.${snapshot.chapterNumber} · ${snapshot.title}`,
+        `第${snapshot.chapterNumber}章 · ${snapshot.title}`,
+      ),
       floorCount: 0,
       variableDiffCount: 0,
       updatedAt: Date.now(),
@@ -414,6 +418,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
   }
 
   return {
+    locale,
     branches,
     snapshots,
     activeBranchId,
@@ -427,6 +432,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     lastConversionRequest,
     busyAction,
     actionError,
+    setLocale,
     setBranches,
     setSnapshots,
     setBranchFloors,

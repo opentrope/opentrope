@@ -2,7 +2,8 @@
 // Terminal HTML / iframe / <style> / <script> / ===【...】=== status panel degrader.
 // Converts raw frontend tavern card output into clean, structured CLI prose and folded summaries.
 
-import type { DegradedTextResult, DegradeTextOptions, FoldedBlock } from "./types"
+import { tr } from "./i18n"
+import type { DegradedTextResult, DegradeTextOptions, FoldedBlock, StoryLocale } from "./types"
 
 const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
   nbsp: " ",
@@ -145,8 +146,9 @@ function normalizeTerminalWhitespace(text: string): string {
     .trim()
 }
 
-export function formatFoldMarker(block: FoldedBlock): string {
-  return `[折叠:${block.title} | ${block.summary}]`
+export function formatFoldMarker(block: FoldedBlock, locale: StoryLocale = "en"): string {
+  const prefix = tr(locale, "Folded", "折叠")
+  return `[${prefix}:${block.title} | ${block.summary}]`
 }
 
 export function containsRichOrStatusMarkup(text: string): boolean {
@@ -164,6 +166,7 @@ export function containsRichOrStatusMarkup(text: string): boolean {
  */
 export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOptions): DegradedTextResult {
   const mode = options?.mode ?? "tavern"
+  const locale: StoryLocale = options?.locale ?? "en"
   const includeFoldMarkers = options?.includeFoldMarkers ?? mode !== "write"
   const maxSummaryLength = options?.maxSummaryLength ?? 72
 
@@ -196,13 +199,16 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
     const ruleCount = (inner.match(/\{[^}]*\}/g) ?? []).length
     const block: FoldedBlock = {
       kind: "style",
-      title: "CSS 样式",
-      summary: ruleCount > 0 ? `${ruleCount} 条样式规则 (${full.length} 字符)` : `${full.length} 字符`,
+      title: tr(locale, "CSS Styles", "CSS 样式"),
+      summary:
+        ruleCount > 0
+          ? tr(locale, `${ruleCount} rules (${full.length} chars)`, `${ruleCount} 条样式规则 (${full.length} 字符)`)
+          : tr(locale, `${full.length} chars`, `${full.length} 字符`),
       charLength: full.length,
       rawText: full,
     }
     foldedBlocks.push(block)
-    return includeFoldMarkers && mode === "tavern" ? `\n${formatFoldMarker(block)}\n` : "\n"
+    return includeFoldMarkers && mode === "tavern" ? `\n${formatFoldMarker(block, locale)}\n` : "\n"
   })
 
   // 2. Fold/strip <script> blocks
@@ -211,13 +217,17 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
     const lineCount = inner.trim() ? inner.trim().split("\n").length : 0
     const block: FoldedBlock = {
       kind: "script",
-      title: "前端脚本",
-      summary: `已屏蔽执行 · ${lineCount} 行 (${full.length} 字符)`,
+      title: tr(locale, "Script", "前端脚本"),
+      summary: tr(
+        locale,
+        `blocked · ${lineCount} lines (${full.length} chars)`,
+        `已屏蔽执行 · ${lineCount} 行 (${full.length} 字符)`,
+      ),
       charLength: full.length,
       rawText: full,
     }
     foldedBlocks.push(block)
-    return includeFoldMarkers ? `\n${formatFoldMarker(block)}\n` : "\n"
+    return includeFoldMarkers ? `\n${formatFoldMarker(block, locale)}\n` : "\n"
   })
 
   // 3. Fold/strip <iframe> blocks (paired and self-closing)
@@ -226,16 +236,26 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
     const title = extractHtmlAttr(attrs, "title")
     const src = extractHtmlAttr(attrs, "src")
     const hasSrcdoc = /\bsrcdoc\s*=/i.test(attrs)
-    const descriptor = title ?? (src ? truncateInline(src, 42) : hasSrcdoc ? "内嵌 srcdoc 卡片" : "内嵌前端卡片")
+    const descriptor =
+      title ??
+      (src
+        ? truncateInline(src, 42)
+        : hasSrcdoc
+          ? tr(locale, "embedded srcdoc card", "内嵌 srcdoc 卡片")
+          : tr(locale, "embedded widget", "内嵌前端卡片"))
+    const summaryText =
+      locale === "zh"
+        ? `${descriptor} (${full.length} 字符${inner.trim() ? ", 含后备内容" : ""})`
+        : `${descriptor} (${full.length} chars${inner.trim() ? ", fallback" : ""})`
     const block: FoldedBlock = {
       kind: "iframe",
-      title: "HTML 卡片/iframe",
-      summary: truncateInline(`${descriptor} (${full.length} 字符${inner.trim() ? ", 含后备内容" : ""})`, maxSummaryLength),
+      title: tr(locale, "HTML Card/iframe", "HTML 卡片/iframe"),
+      summary: truncateInline(summaryText, maxSummaryLength),
       charLength: full.length,
       rawText: full,
     }
     foldedBlocks.push(block)
-    return includeFoldMarkers ? `\n${formatFoldMarker(block)}\n` : "\n"
+    return includeFoldMarkers ? `\n${formatFoldMarker(block, locale)}\n` : "\n"
   }
   working = working.replace(IFRAME_PAIRED_RE, (full, attrs: string, inner: string) => handleIframe(full, attrs, inner))
   working = working.replace(IFRAME_SELF_CLOSING_RE, (full, attrs: string) => handleIframe(full, attrs, ""))
@@ -246,8 +266,8 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
     const preview = truncateInline(inner, 48)
     const block: FoldedBlock = {
       kind: "html_comment",
-      title: "HTML 注释",
-      summary: preview || `${full.length} 字符`,
+      title: tr(locale, "HTML Comment", "HTML 注释"),
+      summary: preview || tr(locale, `${full.length} chars`, `${full.length} 字符`),
       charLength: full.length,
       rawText: full,
     }
@@ -258,7 +278,7 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
   // 5. Fold <details><summary>...</summary>...</details>
   working = working.replace(DETAILS_BLOCK_RE, (full, inner: string) => {
     const summaryMatch = SUMMARY_TAG_RE.exec(inner)
-    const rawTitle = summaryMatch ? stripTagsToPlainText(summaryMatch[1]).text.trim() : "折叠详情"
+    const rawTitle = summaryMatch ? stripTagsToPlainText(summaryMatch[1]).text.trim() : tr(locale, "Details", "折叠详情")
     const bodyWithoutSummary = summaryMatch ? inner.replace(SUMMARY_TAG_RE, "") : inner
     const plainBody = normalizeTerminalWhitespace(stripTagsToPlainText(bodyWithoutSummary).text)
     const fields = parseStatusBlockFields(plainBody)
@@ -271,36 +291,36 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
               .join(" · "),
             maxSummaryLength,
           )
-        : truncateInline(plainBody || `${full.length} 字符`, maxSummaryLength)
+        : truncateInline(plainBody || tr(locale, `${full.length} chars`, `${full.length} 字符`), maxSummaryLength)
 
     const block: FoldedBlock = {
       kind: "details",
-      title: rawTitle || "折叠详情",
+      title: rawTitle || tr(locale, "Details", "折叠详情"),
       summary: summaryText,
       charLength: full.length,
       rawText: full,
       fields: fields.length > 0 ? fields : undefined,
     }
     foldedBlocks.push(block)
-    return includeFoldMarkers ? `\n${formatFoldMarker(block)}\n` : "\n"
+    return includeFoldMarkers ? `\n${formatFoldMarker(block, locale)}\n` : "\n"
   })
 
   // 6. Fold/strip legacy ===【...】=== status blocks
   working = working.replace(LEGACY_STATUS_BLOCK_RE, (full, title: string, body: string) => {
     counts.statusPanels += 1
-    const cleanTitle = title.trim() || "状态面板"
+    const cleanTitle = title.trim() || tr(locale, "Status Panel", "状态面板")
     const plainBody = normalizeTerminalWhitespace(stripTagsToPlainText(body).text)
     const fields = parseStatusBlockFields(plainBody)
     const summaryText =
       fields.length > 0
         ? truncateInline(
-            `${fields.length} 项 · ${fields
+            `${fields.length} ${tr(locale, "fields", "项")} · ${fields
               .slice(0, 3)
               .map((f) => `${f.key}:${f.value}`)
               .join(" / ")}`,
             maxSummaryLength,
           )
-        : truncateInline(plainBody || "空状态块", maxSummaryLength)
+        : truncateInline(plainBody || tr(locale, "Empty status block", "空状态块"), maxSummaryLength)
 
     const block: FoldedBlock = {
       kind: "status_panel",
@@ -312,7 +332,7 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
     }
     foldedBlocks.push(block)
     statusBlocks.push(block)
-    return includeFoldMarkers ? `\n${formatFoldMarker(block)}\n` : "\n"
+    return includeFoldMarkers ? `\n${formatFoldMarker(block, locale)}\n` : "\n"
   })
 
   // Catch standalone single-line ===【...】=== markers if any remain
@@ -320,15 +340,15 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
     counts.statusPanels += 1
     const block: FoldedBlock = {
       kind: "status_panel",
-      title: title.trim() || "状态标记",
-      summary: "单行状态分隔标记",
+      title: title.trim() || tr(locale, "Status Marker", "状态标记"),
+      summary: tr(locale, "Inline status divider", "单行状态分隔标记"),
       charLength: full.length,
       rawText: full,
       fields: [],
     }
     foldedBlocks.push(block)
     statusBlocks.push(block)
-    return includeFoldMarkers ? formatFoldMarker(block) : ""
+    return includeFoldMarkers ? formatFoldMarker(block, locale) : ""
   })
 
   // 7. Strip remaining HTML tags cleanly into terminal lines
@@ -356,7 +376,11 @@ export function degradeRichTextForTerminal(raw: string, options?: DegradeTextOpt
 /**
  * Compact single-line summary helper for variable table cells or floor list previews.
  */
-export function degradeValuePreview(raw: string, maxLength = 80): {
+export function degradeValuePreview(
+  raw: string,
+  maxLength = 80,
+  locale: StoryLocale = "en",
+): {
   readonly preview: string
   readonly foldedCount: number
   readonly hadRichContent: boolean
@@ -365,6 +389,7 @@ export function degradeValuePreview(raw: string, maxLength = 80): {
     mode: "compact",
     includeFoldMarkers: false,
     maxSummaryLength: maxLength,
+    locale,
   })
   const prioritizedBlocks = [...result.foldedBlocks].sort((a, b) => {
     const rank = (kind: FoldedBlock["kind"]) =>

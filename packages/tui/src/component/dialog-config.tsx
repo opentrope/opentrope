@@ -1,6 +1,7 @@
 import {
   createOpenTropeClient,
   type BuildPresetModeDto,
+  type LocaleDto,
   type OpenTropeSettingsDto,
 } from "@opencode/core/opentrope/contract"
 import { createMemo, createSignal, onMount, useContext } from "solid-js"
@@ -58,6 +59,16 @@ export const settings: Setting[] = [
     default: "system",
     values: ["system", "dark", "light"],
     keywords: ["dark mode", "light mode", "system theme"],
+  },
+  {
+    title: "Language",
+    category: "Appearance",
+    path: ["locale"],
+    description: "Display language across OpenTrope panels and settings",
+    default: "en",
+    values: ["en", "zh"],
+    labels: ["English", "简体中文"],
+    keywords: ["locale", "language", "i18n", "english", "chinese", "中文", "语言"],
   },
   {
     title: "Animations",
@@ -506,26 +517,72 @@ export function DialogConfig(props: { current?: string }) {
     setting.path.join(".") === "theme.name"
       ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
       : setting.values
+  const isZh = () => config.data.locale === "zh"
+  const localizedSettingMeta = (setting: Setting) => {
+    if (!isZh()) return { title: setting.title, category: setting.category, description: setting.description }
+    const key = settingID(setting)
+    if (key === "locale") {
+      return { title: "界面语言", category: "外观", description: "切换 OpenTrope 创作面板与配置的显示语言" }
+    }
+    if (key === "opentrope.build_preset") {
+      return {
+        title: "Build 模式预设",
+        category: "OpenTrope",
+        description: "工程向 Build 模式是否挂载写作预设与文风（默认关闭）",
+      }
+    }
+    if (key === "opentrope.experimental.subscription_logins") {
+      return {
+        title: "订阅登录（实验）",
+        category: "OpenTrope",
+        description: "启用第三方订阅 OAuth 登录（存在封号/ToS 风险）",
+      }
+    }
+    if (key === "opentrope.config_hub") {
+      return {
+        title: "OpenTrope 配置中心",
+        category: "OpenTrope",
+        description: "管理自定义网关渠道、模型槽位与预设绑定",
+      }
+    }
+    if (key === "opentrope.preset_studio") {
+      return {
+        title: "预设工坊 (Preset Studio)",
+        category: "OpenTrope",
+        description: "配置 4 档无损 Overlay、正则脚本、世界书路线与文风章节",
+      }
+    }
+    return { title: setting.title, category: setting.category, description: setting.description }
+  }
   const display = (setting: Setting) => {
     const current = value(setting)
-    if (setting.format) return setting.format(current)
+    if (setting.format) {
+      if (isZh() && setting.path[0] === "opentrope" && setting.open) return "打开 →"
+      return setting.format(current)
+    }
     const index = setting.values?.indexOf(current)
+    if (isZh() && settingID(setting) === "opentrope.experimental.subscription_logins") {
+      return current ? "开启" : "关闭"
+    }
     return index === undefined || index < 0 ? String(current) : (setting.labels?.[index] ?? String(current))
   }
   const options = createMemo(() =>
-    settings.map((setting, index) => ({
-      title: setting.title,
-      category: setting.category,
-      searchText: setting.keywords?.join(" "),
-      footer: newDesigns() ? (
-        <DialogSelectChoice value={display(setting)} active={selected() === index} open={setting.open !== undefined} />
-      ) : (
-        display(setting)
-      ),
-      footerOverhang: newDesigns() ? 2 : undefined,
-      detail: newDesigns() ? setting.description : undefined,
-      value: index,
-    })),
+    settings.map((setting, index) => {
+      const meta = localizedSettingMeta(setting)
+      return {
+        title: meta.title,
+        category: meta.category,
+        searchText: setting.keywords?.join(" "),
+        footer: newDesigns() ? (
+          <DialogSelectChoice value={display(setting)} active={selected() === index} open={setting.open !== undefined} />
+        ) : (
+          display(setting)
+        ),
+        footerOverhang: newDesigns() ? 2 : undefined,
+        detail: newDesigns() ? meta.description : undefined,
+        value: index,
+      }
+    }),
   )
 
   async function change(direction: number, index = selected()) {
@@ -542,7 +599,10 @@ export function DialogConfig(props: { current?: string }) {
 
     if (setting.path[0] === "opentrope") {
       if (!otClient) {
-        toast.show({ variant: "error", message: "OpenTrope server endpoint is unavailable" })
+        toast.show({
+          variant: "error",
+          message: isZh() ? "OpenTrope 服务端暂不可用" : "OpenTrope server endpoint is unavailable",
+        })
         setSaving(false)
         return
       }
@@ -576,15 +636,26 @@ export function DialogConfig(props: { current?: string }) {
         }, draft)
         parent[setting.path.at(-1)!] = next
       })
+      .then(() => {
+        if (setting.path[0] === "locale" && otClient && (next === "en" || next === "zh")) {
+          void otClient
+            .updateConfigSettings({
+              dir: effectiveDir,
+              scope: "global",
+              locale: next as LocaleDto,
+            })
+            .catch(() => {})
+        }
+      })
       .catch(toast.error)
       .finally(() => setSaving(false))
   }
 
   return (
     <DialogSelect
-      title="Settings"
+      title={isZh() ? "设置" : "Settings"}
       searchInTitle
-      titlePlaceholder="Search settings"
+      titlePlaceholder={isZh() ? "搜索设置项" : "Search settings"}
       options={options()}
       // Under new designs the opening setting is focused without the current-item marker; changing a value keeps the
       // selection where it is.

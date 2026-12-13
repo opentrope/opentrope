@@ -2,6 +2,8 @@
 // Core domain & view-model types structurally aligned with @opentrope/story-state,
 // @opentrope/tavern-compat, and @opencode/schema/config/opentrope.
 
+export type StoryLocale = "en" | "zh"
+
 export type PrimaryMode = "plan" | "write" | "tavern"
 
 export type StoryPanelTab = "variables" | "outline" | "branches" | "switches"
@@ -372,6 +374,8 @@ export interface DegradeTextOptions {
   readonly includeFoldMarkers?: boolean
   /** Maximum characters for inline preview snippets inside folded summaries. */
   readonly maxSummaryLength?: number
+  /** Localization language for fold chip labels and summaries. Defaults to "en". */
+  readonly locale?: StoryLocale
 }
 
 export interface DegradedTextResult {

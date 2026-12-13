@@ -4,31 +4,31 @@
 // Lists tavern CoW branches and chapter snapshots, < 1/3 > swipe navigation,
 // rollback confirmation, and 1-click conversion actions (提炼为细纲 / 润色收编为正文 / 合并变量回主线).
 
-import { For, Show, createMemo } from "solid-js"
+import { For, Show, createEffect, createMemo } from "solid-js"
 import { TextAttributes } from "@opentui/core"
 import {
-  FLOOR_CONVERSION_ACTIONS,
+  getFloorConversionActions,
   type FloorBranchController,
 } from "../floor-branch-model"
+import { getMergeStrategyLabel, tr } from "../i18n"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { VariableMergeStrategy } from "../types"
+import type { StoryLocale, VariableMergeStrategy } from "../types"
 
 export interface FloorBranchPanelProps {
   readonly controller: FloorBranchController
   readonly theme?: Partial<StoryThemePalette>
   readonly compact?: boolean
   readonly maxFloors?: number
-}
-
-const MERGE_STRATEGY_LABELS: Readonly<Record<VariableMergeStrategy, string>> = {
-  deep_merge: "深度合并",
-  overwrite: "覆盖主线",
-  patch_only: "仅应用补丁",
+  readonly locale?: StoryLocale
 }
 
 const MERGE_STRATEGIES: readonly VariableMergeStrategy[] = ["deep_merge", "overwrite", "patch_only"]
 
 export function FloorBranchPanel(props: FloorBranchPanelProps) {
+  const locale = () => props.locale ?? props.controller.locale() ?? "en"
+  createEffect(() => {
+    if (props.locale) props.controller.setLocale(props.locale)
+  })
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const visibleFloors = createMemo(() => {
     const all = props.controller.floors()
@@ -45,12 +45,14 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
     <box id="opentrope-floor-branch-panel" flexDirection="column" gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
         <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-          楼层日志 · 分支快照
+          {tr(locale(), "Floor Log · Branch Snapshots", "楼层日志 · 分支快照")}
         </text>
         <Show when={props.controller.activeBranch()}>
           {(branch) => (
             <text fg={palette().accentTavern} wrapMode="none">
-              {`⎇ ${branch().name} (${branch().floorCount}楼 · 变量Δ${branch().variableDiffCount})`}
+              {locale() === "zh"
+                ? `⎇ ${branch().name} (${branch().floorCount}楼 · 变量Δ${branch().variableDiffCount})`
+                : `⎇ ${branch().name} (${branch().floorCount} fl · Δ${branch().variableDiffCount})`}
             </text>
           )}
         </Show>
@@ -84,7 +86,7 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
       {/* CoW Branches Selector */}
       <box flexDirection="column" gap={0}>
         <text fg={palette().textMuted} wrapMode="none">
-          分支列表 (CoW Branches):
+          {tr(locale(), "CoW Branches:", "分支列表 (CoW Branches):")}
         </text>
         <box flexDirection="row" gap={1} flexWrap="wrap">
           <For each={props.controller.branches()}>
@@ -105,7 +107,11 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
                   >
                     {`${branch.isMain ? "★" : "⎇"} ${branch.name}`}
                     <Show when={!props.compact && branch.forkedFromChapter !== undefined}>
-                      {` (自第${branch.forkedFromChapter}章)`}
+                      {tr(
+                        locale(),
+                        ` (from Ch.${branch.forkedFromChapter})`,
+                        ` (自第${branch.forkedFromChapter}章)`,
+                      )}
                     </Show>
                   </text>
                 </box>
@@ -119,7 +125,11 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
       <Show when={props.controller.snapshots().length > 0}>
         <box flexDirection="column" gap={0}>
           <text fg={palette().textMuted} wrapMode="none">
-            主线章节快照 (点击 Fork 试戏分支):
+            {tr(
+              locale(),
+              "Mainline Chapter Snapshots (click to Fork):",
+              "主线章节快照 (点击 Fork 试戏分支):",
+            )}
           </text>
           <box flexDirection="row" gap={1} flexWrap="wrap">
             <For each={props.controller.snapshots().slice(0, props.compact ? 3 : 6)}>
@@ -132,7 +142,7 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
                   onMouseUp={() => props.controller.forkFromSnapshot(snap.snapshotId)}
                 >
                   <text fg={palette().accentPlan} wrapMode="none">
-                    {`+ Fork 第${snap.chapterNumber}章`}
+                    {tr(locale(), `+ Fork Ch.${snap.chapterNumber}`, `+ Fork 第${snap.chapterNumber}章`)}
                   </text>
                 </box>
               )}
@@ -153,7 +163,11 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
           gap={1}
         >
           <text fg={palette().badgeWarn} attributes={TextAttributes.BOLD} wrapMode="none">
-            {`确认回滚至第 #${props.controller.pendingRollbackFloor()} 楼（之后楼层将被裁切）？`}
+            {tr(
+              locale(),
+              `Rollback to floor #${props.controller.pendingRollbackFloor()} (later floors will be trimmed)?`,
+              `确认回滚至第 #${props.controller.pendingRollbackFloor()} 楼（之后楼层将被裁切）？`,
+            )}
           </text>
           <box flexDirection="row" gap={1}>
             <box
@@ -164,7 +178,7 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
               onMouseUp={() => props.controller.confirmRollback()}
             >
               <text fg={palette().textInverted} attributes={TextAttributes.BOLD} wrapMode="none">
-                [确认回滚]
+                {tr(locale(), "[Confirm Rollback]", "[确认回滚]")}
               </text>
             </box>
             <box
@@ -175,7 +189,7 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
               onMouseUp={() => props.controller.cancelRollback()}
             >
               <text fg={palette().textPrimary} wrapMode="none">
-                [取消]
+                {tr(locale(), "[Cancel]", "[取消]")}
               </text>
             </box>
           </box>
@@ -185,7 +199,11 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
       {/* Floor/Message Log */}
       <Show
         when={visibleFloors().length > 0}
-        fallback={<text fg={palette().textMuted}>当前分支尚无推演楼层记录</text>}
+        fallback={
+          <text fg={palette().textMuted}>
+            {tr(locale(), "No roleplay floors in this branch yet", "当前分支尚无推演楼层记录")}
+          </text>
+        }
       >
         <box flexDirection="column" gap={0}>
           <For each={visibleFloors()}>
@@ -242,7 +260,7 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
                           onMouseUp={() => props.controller.requestRollback(item.floor.floorIndex)}
                         >
                           <text fg={palette().badgeLock} wrapMode="none">
-                            [回滚]
+                            {tr(locale(), "[Rollback]", "[回滚]")}
                           </text>
                         </box>
                       </Show>
@@ -269,16 +287,16 @@ export function FloorBranchPanel(props: FloorBranchPanelProps) {
       <box flexDirection="column" gap={0} backgroundColor={palette().bgSurface} paddingLeft={1} paddingRight={1}>
         <box flexDirection="row" justifyContent="space-between" gap={1}>
           <text fg={palette().textMuted} wrapMode="none">
-            一键转化操作:
+            {tr(locale(), "1-Click Actions:", "一键转化操作:")}
           </text>
           <box onMouseUp={cycleStrategy}>
             <text fg={palette().accentInfo} wrapMode="none">
-              {`合并策略: ${MERGE_STRATEGY_LABELS[props.controller.mergeStrategy()]}`}
+              {`${tr(locale(), "Merge", "合并策略")}: ${getMergeStrategyLabel(props.controller.mergeStrategy(), locale())}`}
             </text>
           </box>
         </box>
         <box flexDirection="row" gap={1} flexWrap="wrap">
-          <For each={FLOOR_CONVERSION_ACTIONS}>
+          <For each={getFloorConversionActions(locale())}>
             {(action) => (
               <box
                 id={`opentrope-convert-${action.kind}`}

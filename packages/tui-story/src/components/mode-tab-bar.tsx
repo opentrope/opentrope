@@ -3,16 +3,18 @@
 // 3-Mode Tab Bar (plan / write / tavern) displaying active mode, 正文/ read-only lock badge,
 // tavern active branch indicator, and (provider, model) -> preset routing indicator.
 
-import { For, Show, createMemo } from "solid-js"
+import { For, Show, createEffect, createMemo } from "solid-js"
 import { TextAttributes, type RGBA } from "@opentui/core"
-import { MODE_POLICIES, PRIMARY_MODE_ORDER, type ModeController } from "../mode-controller"
+import { getLocalizedModeCopy, tr } from "../i18n"
+import { PRIMARY_MODE_ORDER, type ModeController } from "../mode-controller"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { PrimaryMode } from "../types"
+import type { PrimaryMode, StoryLocale } from "../types"
 
 export interface ModeTabBarProps {
   readonly controller: ModeController
   readonly theme?: Partial<StoryThemePalette>
   readonly compact?: boolean
+  readonly locale?: StoryLocale
   readonly onOpenWorkbench?: () => void
   readonly onToggleSidebar?: () => void
 }
@@ -24,9 +26,13 @@ function accentForMode(mode: PrimaryMode, palette: StoryThemePalette): RGBA {
 }
 
 export function ModeTabBar(props: ModeTabBarProps) {
+  const locale = () => props.locale ?? props.controller.locale() ?? "en"
+  createEffect(() => {
+    if (props.locale) props.controller.setLocale(props.locale)
+  })
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const currentMode = () => props.controller.mode()
-  const currentPolicy = () => props.controller.policy()
+  const currentPolicy = () => getLocalizedModeCopy(currentMode(), locale())
 
   return (
     <box
@@ -42,7 +48,7 @@ export function ModeTabBar(props: ModeTabBarProps) {
           <For each={PRIMARY_MODE_ORDER}>
             {(mode, index) => {
               const active = () => currentMode() === mode
-              const policy = MODE_POLICIES[mode]
+              const policy = () => getLocalizedModeCopy(mode, locale())
               const accent = () => accentForMode(mode, palette())
               return (
                 <box
@@ -57,8 +63,8 @@ export function ModeTabBar(props: ModeTabBarProps) {
                     attributes={active() ? TextAttributes.BOLD : 0}
                     wrapMode="none"
                   >
-                    {`${index() + 1}:${policy.shortLabel}`}
-                    {props.compact ? "" : ` ${policy.label}`}
+                    {`${index() + 1}:${policy().shortLabel}`}
+                    {props.compact || policy().label.toLowerCase() === policy().shortLabel ? "" : ` ${policy().label}`}
                   </text>
                 </box>
               )
@@ -114,7 +120,7 @@ export function ModeTabBar(props: ModeTabBarProps) {
                 onMouseUp={() => openFn()()}
               >
                 <text fg={palette().textPrimary} wrapMode="none">
-                  [工作台]
+                  {tr(locale(), "[Workbench]", "[工作台]")}
                 </text>
               </box>
             )}
@@ -130,7 +136,7 @@ export function ModeTabBar(props: ModeTabBarProps) {
           <Show when={props.onToggleSidebar}>
             {(toggleFn) => (
               <text fg={palette().textMuted} wrapMode="none" onMouseUp={() => toggleFn()()}>
-                [侧栏开关]
+                {tr(locale(), "[Sidebar]", "[侧栏开关]")}
               </text>
             )}
           </Show>

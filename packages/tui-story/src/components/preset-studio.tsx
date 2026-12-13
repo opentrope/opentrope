@@ -6,8 +6,9 @@
 // - Sub-tabs for Prompts, Regex Scripts, Worldbook Switches, and H2 Style Guide Sections
 // - One-click Save as Global Default & Reset to Recommended Defaults
 
-import { For, Match, Show, Switch, createMemo } from "solid-js"
+import { For, Match, Show, Switch, createEffect, createMemo } from "solid-js"
 import { TextAttributes } from "@opentui/core"
+import { getOverlayProfileLabel, tr } from "../i18n"
 import {
   OVERLAY_PROFILE_ORDER,
   type PromptFilterMode,
@@ -15,22 +16,35 @@ import {
   type SwitchSubTab,
 } from "../switch-panel-model"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { OverlayProfile } from "../types"
+import type { OverlayProfile, StoryLocale } from "../types"
 
 export interface PresetStudioProps {
   readonly controller: SwitchPanelController
   readonly theme?: Partial<StoryThemePalette>
+  readonly locale?: StoryLocale
   readonly onClose?: () => void
 }
 
-const STUDIO_PROMPT_FILTERS: ReadonlyArray<{ readonly id: PromptFilterMode; readonly label: string }> = [
-  { id: "all", label: "All" },
-  { id: "enabled", label: "Enabled" },
-  { id: "overridden", label: "Overridden" },
-  { id: "rp_conflict", label: "RP Conflict" },
-]
+const STUDIO_PROMPT_FILTER_IDS: readonly PromptFilterMode[] = ["all", "enabled", "overridden", "rp_conflict"]
+
+function studioFilterLabel(id: PromptFilterMode, locale: StoryLocale): string {
+  switch (id) {
+    case "all":
+      return tr(locale, "All", "全部")
+    case "enabled":
+      return tr(locale, "Enabled", "已启用")
+    case "overridden":
+      return tr(locale, "Overridden", "已覆盖")
+    case "rp_conflict":
+      return tr(locale, "RP Conflict", "RP冲突")
+  }
+}
 
 export function PresetStudio(props: PresetStudioProps) {
+  const locale = () => props.locale ?? props.controller.locale() ?? "en"
+  createEffect(() => {
+    if (props.locale) props.controller.setLocale(props.locale)
+  })
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const stats = () => props.controller.stats()
 
@@ -42,10 +56,22 @@ export function PresetStudio(props: PresetStudioProps) {
   }
 
   const subTabs = createMemo<ReadonlyArray<{ readonly id: SwitchSubTab; readonly label: string }>>(() => [
-    { id: "prompts", label: `Prompts (${stats().enabledPrompts}/${stats().totalPrompts})` },
-    { id: "regex", label: `Regex (${stats().enabledRegex}/${stats().totalRegex})` },
-    { id: "style", label: `Style Guide (${stats().enabledStyleSections}/${stats().totalStyleSections})` },
-    { id: "worldbook", label: "Worldbook & Greetings" },
+    {
+      id: "prompts",
+      label: `${tr(locale(), "Prompts", "预设模块")} (${stats().enabledPrompts}/${stats().totalPrompts})`,
+    },
+    {
+      id: "regex",
+      label: `${tr(locale(), "Regex", "正则")} (${stats().enabledRegex}/${stats().totalRegex})`,
+    },
+    {
+      id: "style",
+      label: `${tr(locale(), "Style Guide", "文风指南")} (${stats().enabledStyleSections}/${stats().totalStyleSections})`,
+    },
+    {
+      id: "worldbook",
+      label: tr(locale(), "Worldbook & Greetings", "世界书与开场白"),
+    },
   ])
 
   return (
@@ -64,11 +90,11 @@ export function PresetStudio(props: PresetStudioProps) {
       <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
         <box flexDirection="row" gap={1}>
           <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-            {`Preset Studio · ${props.controller.preset().name}`}
+            {`${tr(locale(), "Preset Studio", "预设工坊")} · ${props.controller.preset().name}`}
           </text>
           <Show when={props.controller.hasGlobalDefault()}>
             <text fg={palette().diffAdded} wrapMode="none">
-              [Global Default Active]
+              {tr(locale(), "[Global Default Active]", "[已启用全局默认]")}
             </text>
           </Show>
         </box>
@@ -81,7 +107,7 @@ export function PresetStudio(props: PresetStudioProps) {
             onMouseUp={() => props.controller.saveAsGlobalDefault()}
           >
             <text fg={palette().textInverted} attributes={TextAttributes.BOLD} wrapMode="none">
-              [Save as Global Default]
+              {tr(locale(), "[Save as Global Default]", "[设为全局默认]")}
             </text>
           </box>
           <box
@@ -92,7 +118,7 @@ export function PresetStudio(props: PresetStudioProps) {
             onMouseUp={() => props.controller.resetModeOverlay()}
           >
             <text fg={palette().badgeLock} wrapMode="none">
-              [Reset Defaults]
+              {tr(locale(), "[Reset Defaults]", "[重置本档]")}
             </text>
           </box>
           <Show when={props.onClose}>
@@ -105,7 +131,7 @@ export function PresetStudio(props: PresetStudioProps) {
                 onMouseUp={() => closeFn()()}
               >
                 <text fg={palette().textMuted} wrapMode="none">
-                  [Close]
+                  {tr(locale(), "[Close]", "[关闭]")}
                 </text>
               </box>
             )}
@@ -117,7 +143,7 @@ export function PresetStudio(props: PresetStudioProps) {
       <Show when={props.controller.availablePresets().length > 1}>
         <box id="opentrope-studio-preset-picker" flexDirection="row" gap={1} flexWrap="wrap">
           <text fg={palette().textMuted} wrapMode="none">
-            Presets:
+            {tr(locale(), "Presets:", "预设列表:")}
           </text>
           <For each={props.controller.availablePresets()}>
             {(presetFile) => {
@@ -131,7 +157,11 @@ export function PresetStudio(props: PresetStudioProps) {
                   onMouseUp={() => props.controller.selectPreset(presetFile.id)}
                 >
                   <text fg={active() ? palette().textPrimary : palette().textMuted} wrapMode="none">
-                    {`${presetFile.name} (${presetFile.scope})`}
+                    {`${presetFile.name} (${
+                      presetFile.scope === "global"
+                        ? tr(locale(), "global", "全局")
+                        : tr(locale(), "project", "项目")
+                    })`}
                   </text>
                 </box>
               )
@@ -159,7 +189,7 @@ export function PresetStudio(props: PresetStudioProps) {
                     attributes={active() ? TextAttributes.BOLD : 0}
                     wrapMode="none"
                   >
-                    {mode}
+                    {getOverlayProfileLabel(mode, locale())}
                   </text>
                 </box>
               )
@@ -167,7 +197,7 @@ export function PresetStudio(props: PresetStudioProps) {
           </For>
         </box>
         <text fg={palette().textMuted} wrapMode="none">
-          Source preset JSON stays read-only
+          {tr(locale(), "Source preset JSON stays read-only", "原始预设 JSON 保持只读无损")}
         </text>
       </box>
 
@@ -223,19 +253,19 @@ export function PresetStudio(props: PresetStudioProps) {
             <box flexDirection="column" gap={1}>
               <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
                 <box flexDirection="row" gap={1}>
-                  <For each={STUDIO_PROMPT_FILTERS}>
-                    {(f) => {
-                      const active = () => props.controller.promptFilterMode() === f.id
+                  <For each={STUDIO_PROMPT_FILTER_IDS}>
+                    {(fId) => {
+                      const active = () => props.controller.promptFilterMode() === fId
                       return (
                         <box
-                          id={`opentrope-studio-filter-${f.id}`}
+                          id={`opentrope-studio-filter-${fId}`}
                           backgroundColor={active() ? palette().bgSelected : palette().bgBadge}
                           paddingLeft={1}
                           paddingRight={1}
-                          onMouseUp={() => props.controller.setPromptFilterMode(f.id)}
+                          onMouseUp={() => props.controller.setPromptFilterMode(fId)}
                         >
                           <text fg={active() ? palette().textPrimary : palette().textMuted} wrapMode="none">
-                            {f.label}
+                            {studioFilterLabel(fId, locale())}
                           </text>
                         </box>
                       )
@@ -245,15 +275,19 @@ export function PresetStudio(props: PresetStudioProps) {
                 <box flexDirection="row" gap={1}>
                   <box onMouseUp={() => props.controller.prevPage()}>
                     <text fg={palette().accentInfo} wrapMode="none">
-                      {"< Prev"}
+                      {tr(locale(), "< Prev", "< 上一页")}
                     </text>
                   </box>
                   <text fg={palette().textMuted} wrapMode="none">
-                    {`Page ${props.controller.pageIndex() + 1}/${props.controller.totalPages()}`}
+                    {tr(
+                      locale(),
+                      `Page ${props.controller.pageIndex() + 1}/${props.controller.totalPages()}`,
+                      `第 ${props.controller.pageIndex() + 1}/${props.controller.totalPages()} 页`,
+                    )}
                   </text>
                   <box onMouseUp={() => props.controller.nextPage()}>
                     <text fg={palette().accentInfo} wrapMode="none">
-                      {"Next >"}
+                      {tr(locale(), "Next >", "下一页 >")}
                     </text>
                   </box>
                 </box>
@@ -271,10 +305,14 @@ export function PresetStudio(props: PresetStudioProps) {
                     <text fg={row.effectiveEnabled ? palette().textPrimary : palette().textMuted} wrapMode="none">
                       {`${row.effectiveEnabled ? "[x]" : "[ ]"} ${row.block.name}`}
                       <Show when={row.hasOverride}>
-                        <span style={{ fg: palette().diffModified }}> [override]</span>
+                        <span style={{ fg: palette().diffModified }}>
+                          {tr(locale(), " [override]", " [已覆盖]")}
+                        </span>
                       </Show>
                       <Show when={row.autoDisabledInWrite && !row.effectiveEnabled}>
-                        <span style={{ fg: palette().badgeLock }}> [RP suppressed]</span>
+                        <span style={{ fg: palette().badgeLock }}>
+                          {tr(locale(), " [RP suppressed]", " [写书屏蔽]")}
+                        </span>
                       </Show>
                     </text>
                     <text fg={palette().textMuted} wrapMode="none" flexShrink={0}>
@@ -312,7 +350,11 @@ export function PresetStudio(props: PresetStudioProps) {
           <Match when={props.controller.subTab() === "style"}>
             <Show
               when={props.controller.styleSections().length > 0}
-              fallback={<text fg={palette().textMuted}>No style guide found (设定/文风.md)</text>}
+              fallback={
+                <text fg={palette().textMuted}>
+                  {tr(locale(), "No style guide sections found", "未找到文风指南章节 (设定/文风.md)")}
+                </text>
+              }
             >
               <box flexDirection="column" gap={0}>
                 <For each={props.controller.styleSections()}>

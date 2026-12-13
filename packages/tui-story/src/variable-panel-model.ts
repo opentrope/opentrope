@@ -4,9 +4,11 @@
 
 import { createMemo, createSignal } from "solid-js"
 import { degradeValuePreview } from "./degrader"
+import { getVariableRootLabel, tr } from "./i18n"
 import type {
   DefaultNovelState,
   JsonPatchOperation,
+  StoryLocale,
   VariableDiffStatus,
   VariableSchemaFlavor,
   VariableTree,
@@ -22,17 +24,6 @@ const DEFAULT_NOVEL_SECTION_KEYS = new Set([
   "next_chapter_commitments",
   "reader_info_gap",
 ])
-
-const SECTION_LABELS: Readonly<Record<string, string>> = {
-  position: "位置与时间锚点 (position)",
-  characters: "角色实时状态 (characters)",
-  foreshadowing: "伏笔生命周期 (foreshadowing)",
-  timeline_events: "时间线事件 (timeline_events)",
-  long_term_constraints: "长期设定约束 (long_term_constraints)",
-  next_chapter_commitments: "下章细纲承诺 (next_chapter_commitments)",
-  reader_info_gap: "读者信息差 (reader_info_gap)",
-  stat_data: "MVU 动态变量树 (stat_data)",
-}
 
 export interface VariableDiffEntry {
   readonly status: VariableDiffStatus
@@ -223,7 +214,10 @@ function classifyForeshadowingStatus(status: unknown): "planted" | "progressed" 
   return "planted"
 }
 
-export function buildDefaultNovelSummary(tree: VariableTree): DefaultNovelSummary | null {
+export function buildDefaultNovelSummary(
+  tree: VariableTree,
+  locale: StoryLocale = "en",
+): DefaultNovelSummary | null {
   const flavor = detectVariableSchemaFlavor(tree)
   if (flavor !== "default_novel" && flavor !== "hybrid") return null
   const novel = tree as DefaultNovelState
@@ -232,14 +226,14 @@ export function buildDefaultNovelSummary(tree: VariableTree): DefaultNovelSummar
   if (isPlainObject(novel.position)) {
     const pos = novel.position
     const chunks = [
-      pos.volume !== undefined ? `第${pos.volume}卷` : null,
-      pos.chapter !== undefined ? `第${pos.chapter}章` : null,
+      pos.volume !== undefined ? tr(locale, `Vol.${pos.volume}`, `第${pos.volume}卷`) : null,
+      pos.chapter !== undefined ? tr(locale, `Ch.${pos.chapter}`, `第${pos.chapter}章`) : null,
       typeof pos.chapter_title === "string" && pos.chapter_title ? pos.chapter_title : null,
       typeof pos.time === "string" && pos.time ? pos.time : null,
       typeof pos.location === "string" && pos.location ? `@${pos.location}` : null,
     ].filter((x): x is string => Boolean(x))
     if (chunks.length > 0) {
-      positionText = degradeValuePreview(chunks.join(" · "), 76).preview
+      positionText = degradeValuePreview(chunks.join(" · "), 76, locale).preview
     }
   }
 
@@ -249,8 +243,8 @@ export function buildDefaultNovelSummary(tree: VariableTree): DefaultNovelSummar
     characterCount = novel.characters.length
     for (const c of novel.characters.slice(0, 4)) {
       if (isPlainObject(c)) {
-        const name = String(c.name ?? "未命名")
-        const status = c.status ? `(${degradeValuePreview(String(c.status), 24).preview})` : ""
+        const name = String(c.name ?? tr(locale, "Unnamed", "未命名"))
+        const status = c.status ? `(${degradeValuePreview(String(c.status), 24, locale).preview})` : ""
         characterPreview.push(`${name}${status}`)
       }
     }
@@ -258,7 +252,7 @@ export function buildDefaultNovelSummary(tree: VariableTree): DefaultNovelSummar
     const entries = Object.entries(novel.characters)
     characterCount = entries.length
     for (const [name, c] of entries.slice(0, 4)) {
-      const status = isPlainObject(c) && c.status ? `(${degradeValuePreview(String(c.status), 24).preview})` : ""
+      const status = isPlainObject(c) && c.status ? `(${degradeValuePreview(String(c.status), 24, locale).preview})` : ""
       characterPreview.push(`${name}${status}`)
     }
   }
@@ -304,7 +298,11 @@ export function buildDefaultNovelSummary(tree: VariableTree): DefaultNovelSummar
   }
 }
 
-function formatTerminalValue(value: unknown, maxLen = 72): {
+function formatTerminalValue(
+  value: unknown,
+  maxLen = 72,
+  locale: StoryLocale = "en",
+): {
   readonly kind: VariableTreeNode["valueKind"]
   readonly display: string
   readonly degradedBlocksCount: number
@@ -317,7 +315,7 @@ function formatTerminalValue(value: unknown, maxLen = 72): {
     return { kind: "undefined", display: "undefined", degradedBlocksCount: 0, childCount: 0 }
   }
   if (typeof value === "string") {
-    const degraded = degradeValuePreview(value, maxLen)
+    const degraded = degradeValuePreview(value, maxLen, locale)
     return {
       kind: "string",
       display: degraded.preview,
@@ -334,7 +332,7 @@ function formatTerminalValue(value: unknown, maxLen = 72): {
   if (Array.isArray(value)) {
     return {
       kind: "array",
-      display: `[${value.length} 项]`,
+      display: tr(locale, `[${value.length} items]`, `[${value.length} 项]`),
       degradedBlocksCount: 0,
       childCount: value.length,
     }
@@ -345,7 +343,7 @@ function formatTerminalValue(value: unknown, maxLen = 72): {
     const suffix = keys.length > 3 ? ", …" : ""
     return {
       kind: "object",
-      display: `{${keys.length} 键${summaryKeys ? `: ${summaryKeys}${suffix}` : ""}}`,
+      display: `{${keys.length} ${tr(locale, "keys", "键")}${summaryKeys ? `: ${summaryKeys}${suffix}` : ""}}`,
       degradedBlocksCount: 0,
       childCount: keys.length,
     }
@@ -376,6 +374,7 @@ export interface FlattenVariableTreeOptions {
   readonly searchQuery?: string
   readonly onlyChanged?: boolean
   readonly maxValueLength?: number
+  readonly locale?: StoryLocale
 }
 
 interface InternalNode {
@@ -393,6 +392,7 @@ export function flattenVariableTree(
   readonly diffCounts: { readonly added: number; readonly modified: number; readonly removed: number }
   readonly totalLeafCount: number
 } {
+  const locale: StoryLocale = options?.locale ?? "en"
   const diffMap = computeVariableDiffMap(options?.previousTree, tree, options?.explicitPatches)
   const expanded = options?.expandedPaths ?? new Set<string>()
   const query = (options?.searchQuery ?? "").trim().toLowerCase()
@@ -415,20 +415,20 @@ export function flattenVariableTree(
       : diffMap.get(path)
     const diffStatus: VariableDiffStatus = diffEntry?.status ?? "unchanged"
     const formatted = forcedRemoved
-      ? formatTerminalValue(forcedRemoved.previousValue, maxValueLength)
-      : formatTerminalValue(value, maxValueLength)
+      ? formatTerminalValue(forcedRemoved.previousValue, maxValueLength, locale)
+      : formatTerminalValue(value, maxValueLength, locale)
 
     const previousDisplayValue =
       diffEntry?.previousValue !== undefined && !isPlainObject(diffEntry.previousValue) && !Array.isArray(diffEntry.previousValue)
-        ? formatTerminalValue(diffEntry.previousValue, 40).display
+        ? formatTerminalValue(diffEntry.previousValue, 40, locale).display
         : undefined
 
-    const label = depth === 0 && SECTION_LABELS[key] ? SECTION_LABELS[key] : key
+    const label = (depth === 0 ? getVariableRootLabel(key, locale) : undefined) ?? key
     let badge: string | undefined
     if (rootSection === "foreshadowing" && isPlainObject(value) && typeof value.status === "string") {
       badge = value.status
     } else if (formatted.degradedBlocksCount > 0) {
-      badge = `折叠HTML×${formatted.degradedBlocksCount}`
+      badge = tr(locale, `Folded×${formatted.degradedBlocksCount}`, `折叠HTML×${formatted.degradedBlocksCount}`)
     }
 
     const children: InternalNode[] = []
@@ -569,9 +569,11 @@ export interface VariablePanelControllerOptions {
   readonly explicitPatches?: readonly JsonPatchOperation[]
   readonly initialViewMode?: "tree" | "table"
   readonly initialExpandedPaths?: readonly string[]
+  readonly initialLocale?: StoryLocale
 }
 
 export interface VariablePanelController {
+  readonly locale: () => StoryLocale
   readonly tree: () => VariableTree
   readonly previousTree: () => VariableTree | undefined
   readonly flavor: () => VariableSchemaFlavor
@@ -584,6 +586,7 @@ export interface VariablePanelController {
   readonly viewMode: () => "tree" | "table"
   readonly selectedIndex: () => number
   readonly selectedNode: () => VariableTreeNode | undefined
+  readonly setLocale: (locale: StoryLocale) => void
   readonly setSnapshot: (nextTree: VariableTree, opts?: { previousTree?: VariableTree; patches?: readonly JsonPatchOperation[] }) => void
   readonly setSearchQuery: (query: string) => void
   readonly toggleOnlyChanged: () => void
@@ -616,6 +619,7 @@ export function createVariablePanelController(options?: VariablePanelControllerO
     options?.initialExpandedPaths ?? Object.keys(initialTree).filter((k) => k !== "$meta" && k !== "__meta"),
   )
 
+  const [locale, setLocale] = createSignal<StoryLocale>(options?.initialLocale ?? "en")
   const [tree, setTree] = createSignal<VariableTree>(initialTree)
   const [previousTree, setPreviousTree] = createSignal<VariableTree | undefined>(options?.previousTree)
   const [explicitPatches, setExplicitPatches] = createSignal<readonly JsonPatchOperation[] | undefined>(
@@ -628,7 +632,7 @@ export function createVariablePanelController(options?: VariablePanelControllerO
   const [selectedIndex, setSelectedIndex] = createSignal(0)
 
   const flavor = createMemo(() => detectVariableSchemaFlavor(tree()))
-  const summary = createMemo(() => buildDefaultNovelSummary(tree()))
+  const summary = createMemo(() => buildDefaultNovelSummary(tree(), locale()))
   const flattened = createMemo(() =>
     flattenVariableTree(tree(), {
       previousTree: previousTree(),
@@ -636,6 +640,7 @@ export function createVariablePanelController(options?: VariablePanelControllerO
       expandedPaths: expandedPaths(),
       searchQuery: searchQuery(),
       onlyChanged: onlyChanged(),
+      locale: locale(),
     }),
   )
 
@@ -713,6 +718,7 @@ export function createVariablePanelController(options?: VariablePanelControllerO
   }
 
   return {
+    locale,
     tree,
     previousTree,
     flavor,
@@ -725,6 +731,7 @@ export function createVariablePanelController(options?: VariablePanelControllerO
     viewMode,
     selectedIndex,
     selectedNode,
+    setLocale,
     setSnapshot,
     setSearchQuery,
     toggleOnlyChanged,

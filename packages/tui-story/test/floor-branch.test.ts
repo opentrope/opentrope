@@ -146,9 +146,9 @@ describe("floor-branch-model: CoW branches, snapshots, swipe < 1/3 >, rollback &
 
   test("dispatches all three 1-click conversion actions with floor range & merge strategy", () => {
     expect(FLOOR_CONVERSION_ACTIONS.map((a) => a.label)).toEqual([
-      "提炼为细纲",
-      "润色收编为正文",
-      "合并变量回主线",
+      "Distill Outline",
+      "Polish Chapter",
+      "Merge Variables",
     ])
 
     createRoot((dispose) => {

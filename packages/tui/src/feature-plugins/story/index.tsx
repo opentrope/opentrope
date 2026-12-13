@@ -14,20 +14,24 @@ import {
   createVariablePanelController,
   isPrimaryMode,
   ModeTabBar,
+  normalizeStoryLocale,
   StorySidebar,
   StoryWorkbench,
+  tr,
   type GreetingOption,
   type OverlayProfile,
   type PresetDefinition,
   type PresetFileOption,
   type PresetOverlayBundle,
   type PrimaryMode,
+  type StoryLocale,
   type StoryPanelTab,
   type StoryPanelsBundle,
   type StorySyncStatus,
   type StyleGuideSectionItem,
   type WorldbookSwitchGroup,
 } from "@opentrope/tui-story"
+import { useOptionalConfig } from "../../config"
 import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
 import { useLocal } from "../../context/local"
@@ -51,6 +55,7 @@ const STORY_PANEL_NAME = "story-workbench"
 export interface StoryRuntimeOptions {
   readonly getConnection?: () => StoryServerConnection | undefined
   readonly onOpenStudio?: () => void
+  readonly initialLocale?: StoryLocale
   readonly reconnect?: {
     readonly initialDelayMs?: number
     readonly maxDelayMs?: number
@@ -60,6 +65,8 @@ export interface StoryRuntimeOptions {
 export interface StorySessionRuntime {
   readonly bundle: StoryPanelsBundle
   readonly live: StoryLiveBridge
+  readonly locale: () => StoryLocale
+  readonly setLocale: (locale: StoryLocale) => void
   readonly syncStatus: () => StorySyncStatus
   readonly syncError: () => string | null
   readonly sidebarOpen: () => boolean
@@ -106,6 +113,7 @@ export function createStoryRuntime(
 ): StorySessionRuntime {
   const [sidebarOpen, setSidebarOpen] = createSignal(true)
   const [activeTab, setActiveTab] = createSignal<StoryPanelTab>("variables")
+  const [locale, setLocaleSignal] = createSignal<StoryLocale>(options?.initialLocale ?? "en")
   const [attachedConnection, setAttachedConnection] = createSignal<StoryServerConnection | undefined>(undefined)
   const [attachedConfigDocs, setAttachedConfigDocs] = createSignal<
     readonly { readonly type: string; readonly info?: unknown }[] | undefined
@@ -163,25 +171,27 @@ export function createStoryRuntime(
 
   const mode = createModeController({
     initialMode: "write",
+    initialLocale: locale(),
     onModeChange(next) {
       setGlobalStoryModeOverrideValue(true)
       void live.setModeOnServer(next)
     },
   })
 
-  const variables = createVariablePanelController()
+  const variables = createVariablePanelController({ initialLocale: locale() })
   const outline = createOutlineTreeController({
     mode: mode.mode,
     onSelectFile(entry) {
       context.ui.toast.show({
         variant: "info",
-        message: `选中书稿文件: ${entry.relativePath}`,
+        message: `${tr(locale(), "Selected story file", "选中书稿文件")}: ${entry.relativePath}`,
         duration: 2000,
       })
     },
   })
 
   const branches = createFloorBranchController({
+    initialLocale: locale(),
     initialBranches: [
       { id: "main", name: "main", isMain: true, floorCount: 0, variableDiffCount: 0 },
     ],
@@ -219,6 +229,7 @@ export function createStoryRuntime(
       preset: input.preset,
       initialOverlay: input.initialOverlay,
       initialMode: input.initialMode,
+      initialLocale: locale(),
       initialWorldbookGroups: input.initialWorldbookGroups,
       initialStyleSections: input.initialStyleSections,
       initialAvailablePresets: input.initialAvailablePresets,
@@ -253,7 +264,11 @@ export function createStoryRuntime(
         })
         context.ui.toast.show({
           variant: "success",
-          message: `已提取「${payload.label}」为第1章细纲种子（${payload.cleanSeedText.length}字）`,
+          message: tr(
+            locale(),
+            `Extracted "${payload.label}" as Ch.1 outline seed (${payload.cleanSeedText.length} chars)`,
+            `已提取「${payload.label}」为第1章细纲种子（${payload.cleanSeedText.length}字）`,
+          ),
           duration: 2800,
         })
       },
@@ -269,7 +284,7 @@ export function createStoryRuntime(
 
     const preset: PresetDefinition = res.preset ?? {
       id: "workspace-default",
-      name: "默认预设",
+      name: tr(locale(), "Default Preset", "默认预设"),
       prompts: [],
       regexScripts: [],
     }
@@ -322,7 +337,7 @@ export function createStoryRuntime(
   }) => {
     const preset: PresetDefinition = input.preset ?? {
       id: "workspace-default",
-      name: "默认预设",
+      name: tr(locale(), "Default Preset", "默认预设"),
       prompts: [],
       regexScripts: [],
     }
@@ -348,6 +363,7 @@ export function createStoryRuntime(
   live = createStoryLiveBridge({
     getConnection: resolveConnection,
     getDirectory: () => activeDirectory() || undefined,
+    getLocale: locale,
     mode,
     variables,
     outline,
@@ -400,6 +416,14 @@ export function createStoryRuntime(
     live.disconnect()
   })
 
+  const setLocale = (next: StoryLocale) => {
+    setLocaleSignal(next)
+    mode.setLocale(next)
+    variables.setLocale(next)
+    branches.setLocale(next)
+    switchController()?.setLocale(next)
+  }
+
   const bundle: StoryPanelsBundle = {
     mode,
     variables,
@@ -410,6 +434,7 @@ export function createStoryRuntime(
     },
     syncStatus: live.syncStatus,
     syncError: live.syncError,
+    locale,
   }
 
   const setModeSynced = (next: PrimaryMode) => {
@@ -436,6 +461,8 @@ export function createStoryRuntime(
   return {
     bundle,
     live,
+    locale,
+    setLocale,
     syncStatus: live.syncStatus,
     syncError: live.syncError,
     sidebarOpen,
@@ -466,6 +493,11 @@ export function StoryRuntimeConnector(props: {
 }) {
   const clientCtx = useContext(ClientContext)
   const hostData = useContext(DataContext)
+  const hostConfig = useOptionalConfig()
+
+  createEffect(() => {
+    props.runtime.setLocale(normalizeStoryLocale(hostConfig?.data.locale))
+  })
 
   createEffect(() => {
     if (!clientCtx) {
@@ -553,6 +585,7 @@ export function StoryComposerModeBar(props: {
             },
           }}
           theme={theme()}
+          locale={props.runtime.locale()}
           compact
           onOpenWorkbench={() => props.context.ui.panel.open(STORY_PANEL_NAME)}
           onToggleSidebar={props.runtime.toggleSidebar}
@@ -601,6 +634,7 @@ export function StorySidebarSlot(props: {
         }}
         onOpenStudio={props.onOpenStudio}
         theme={theme()}
+        locale={props.runtime.locale()}
       />
     </Show>
   )
@@ -612,7 +646,9 @@ export default Plugin.define({
     let disposeRoot: (() => void) | undefined
     const openPresetStudio = () => {
       const dir = context.location?.directory ?? context.data.location.default().directory
-      context.ui.dialog.show(() => <DialogPresetStudio controller={runtime.bundle.switches} dir={dir} />)
+      context.ui.dialog.show(() => (
+        <DialogPresetStudio controller={runtime.bundle.switches} dir={dir} locale={runtime.locale()} />
+      ))
       context.ui.dialog.set({ size: "xlarge", centered: true })
     }
 
@@ -622,6 +658,7 @@ export default Plugin.define({
         <DialogOpenTropeConfig
           initialTab={initialTab}
           dir={dir}
+          locale={runtime.locale()}
           onUpdated={() => {
             if (dir) void runtime.refreshWorkspace(dir)
           }}
@@ -672,6 +709,7 @@ export default Plugin.define({
             onToggleFullscreen={panel.toggleFullscreen}
             onOpenStudio={openPresetStudio}
             theme={adaptHostThemeToStoryPalette(context.theme)}
+            locale={runtime.locale()}
           />
         </Show>
       ),
@@ -682,7 +720,7 @@ export default Plugin.define({
       commands: [
         {
           id: "opentrope.mode.plan",
-          title: "OpenTrope: Switch to Plan mode (策划排纲 · 正文只读)",
+          title: tr(runtime.locale(), "OpenTrope: Switch to Plan mode (body read-only)", "OpenTrope: 切换至 Plan 模式 (策划排纲 · 正文只读)"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -690,7 +728,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.mode.write",
-          title: "OpenTrope: Switch to Write mode (正文落盘)",
+          title: tr(runtime.locale(), "OpenTrope: Switch to Write mode (manuscript prose)", "OpenTrope: 切换至 Write 模式 (正文落盘)"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -698,7 +736,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.mode.tavern",
-          title: "OpenTrope: Switch to Tavern mode (剧场推演)",
+          title: tr(runtime.locale(), "OpenTrope: Switch to Tavern mode (branch roleplay)", "OpenTrope: 切换至 Tavern 模式 (剧场推演)"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -706,7 +744,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.mode.cycle",
-          title: "OpenTrope: Cycle Story Mode (plan / write / tavern)",
+          title: tr(runtime.locale(), "OpenTrope: Cycle Story Mode (plan / write / tavern)", "OpenTrope: 轮换创作模式 (plan / write / tavern)"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -716,7 +754,9 @@ export default Plugin.define({
         },
         {
           id: "opentrope.sidebar.toggle",
-          title: runtime.sidebarOpen() ? "OpenTrope: Hide story sidebar panels" : "OpenTrope: Show story sidebar panels",
+          title: runtime.sidebarOpen()
+            ? tr(runtime.locale(), "OpenTrope: Hide story sidebar panels", "OpenTrope: 隐藏创作侧栏")
+            : tr(runtime.locale(), "OpenTrope: Show story sidebar panels", "OpenTrope: 显示创作侧栏"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -727,7 +767,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.sync.refresh",
-          title: "OpenTrope: Refresh live story state from server",
+          title: tr(runtime.locale(), "OpenTrope: Refresh live story state from server", "OpenTrope: 从服务端刷新故事状态"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -738,7 +778,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.workbench.open",
-          title: "OpenTrope: Open Story Workbench",
+          title: tr(runtime.locale(), "OpenTrope: Open Story Workbench", "OpenTrope: 打开写作工作台"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -746,7 +786,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.workbench.variables",
-          title: "OpenTrope: Open Variable Panel",
+          title: tr(runtime.locale(), "OpenTrope: Open Variable Panel", "OpenTrope: 打开动态变量面板"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -754,7 +794,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.workbench.outline",
-          title: "OpenTrope: Open Outline & Chapter Tree",
+          title: tr(runtime.locale(), "OpenTrope: Open Outline & Chapter Tree", "OpenTrope: 打开大纲章节树"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -762,7 +802,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.workbench.branches",
-          title: "OpenTrope: Open Floor Log & Branches",
+          title: tr(runtime.locale(), "OpenTrope: Open Floor Log & Branches", "OpenTrope: 打开楼层与分支面板"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -770,7 +810,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.workbench.switches",
-          title: "OpenTrope: Open Preset & Worldbook Switches",
+          title: tr(runtime.locale(), "OpenTrope: Open Preset & Worldbook Switches", "OpenTrope: 打开预设与世界书开关"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -778,7 +818,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.config.open",
-          title: "OpenTrope: Open Config Hub (Providers / Slots / Presets)",
+          title: tr(runtime.locale(), "OpenTrope: Open Config Hub (Providers / Slots / Presets)", "OpenTrope: 打开配置中心（渠道 / 槽位 / 预设绑定）"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -786,7 +826,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.studio.open",
-          title: "OpenTrope: Open Preset Studio",
+          title: tr(runtime.locale(), "OpenTrope: Open Preset Studio", "OpenTrope: 打开预设工坊 (Preset Studio)"),
           group: "OpenTrope",
           palette: true,
           bind: false,

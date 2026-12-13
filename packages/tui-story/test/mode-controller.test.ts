@@ -14,7 +14,8 @@ import type { PresetBindingSpec } from "../src/types"
 describe("mode-controller: plan / write / tavern modes and preset binding resolution", () => {
   test("enforces 正文/ physical read-only protection strictly in plan mode", () => {
     expect(getModePolicy("plan").bodyReadOnly).toBe(true)
-    expect(getModePolicy("plan").lockBadge).toContain("正文/")
+    expect(getModePolicy("plan").lockBadge).toBe("🔒 Body RO")
+    expect(getModePolicy("plan", "zh").lockBadge).toContain("正文/")
 
     expect(canWriteWorkspacePath("plan", "正文/第001章.md").allowed).toBe(false)
     expect(canWriteWorkspacePath("plan", "./正文/第002章.md").allowed).toBe(false)
@@ -73,7 +74,7 @@ describe("mode-controller: plan / write / tavern modes and preset binding resolu
         })
 
         expect(ctrl.bodyReadOnlyLocked()).toBe(true)
-        expect(ctrl.formatStatusLine()).toContain("🔒 正文/ 只读")
+        expect(ctrl.formatStatusLine()).toContain("🔒 Body RO")
         expect(ctrl.formatStatusLine()).toContain("newapi/deepseek-r1 -> 武侠冷峻文风.preset [write]")
         expect(ctrl.canWritePath("正文/第001章.md").allowed).toBe(false)
 
@@ -82,8 +83,11 @@ describe("mode-controller: plan / write / tavern modes and preset binding resolu
         expect(ctrl.canWritePath("正文/第001章.md").allowed).toBe(true)
 
         expect(ctrl.cycleMode(1)).toBe("tavern")
-        expect(ctrl.formatStatusLine()).toContain("⎇ 分支:trial-alt-ending")
+        expect(ctrl.formatStatusLine()).toContain("⎇ Branch:trial-alt-ending")
         expect(ctrl.formatStatusLine()).toContain("[tavern]")
+
+        ctrl.setLocale("zh")
+        expect(ctrl.formatStatusLine()).toContain("⎇ 分支:trial-alt-ending")
 
         expect(ctrl.cycleMode(1)).toBe("plan")
         expect(transitions).toEqual(["plan->write", "write->tavern", "tavern->plan"])

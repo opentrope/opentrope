@@ -1059,8 +1059,8 @@ describe("packages/tui thin OpenTrope story integration", () => {
       expect(offlineRuntime.bundle.outline.summary().chapterCount).toBe(1)
 
       offlineRuntime.bundle.branches.triggerConversion("merge_variables")
-      await waitFor(() => offline.toasts.some((t) => t.variant === "error" && t.message.includes("服务离线")))
-      expect(offlineRuntime.bundle.branches.actionError()).toContain("服务离线")
+      await waitFor(() => offline.toasts.some((t) => t.variant === "error" && t.message.includes("Server offline")))
+      expect(offlineRuntime.bundle.branches.actionError()).toContain("Server offline")
     } finally {
       disposeOffline()
     }
@@ -1121,7 +1121,7 @@ describe("packages/tui thin OpenTrope story integration", () => {
       await app.renderOnce()
 
       const frame = app.captureCharFrame()
-      expect(frame).toContain("● 实时同步")
+      expect(frame).toContain("● Live Sync")
       expect(frame).toContain("青云大殿")
       expect(frame).toContain("轻伤 -> 痊愈")
     } finally {

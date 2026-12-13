@@ -8,7 +8,9 @@ import {
   type GatewayProtocolDto,
   type OpenTropeClient,
 } from "@opencode/core/opentrope/contract"
+import { localizedProviderName, tr, type StoryLocale } from "@opentrope/tui-story"
 import { createEffect, createMemo, createSignal, onMount, Show, useContext } from "solid-js"
+import { useLocale } from "../../config"
 import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
 import { LocationContext } from "../../context/location"
@@ -46,11 +48,14 @@ function buildClientFromContext(dir?: string): OpenTropeClient | undefined {
 export function DialogOpenTropeConfig(props: {
   readonly initialTab?: OpenTropeConfigTab
   readonly dir?: string
+  readonly locale?: StoryLocale
   readonly onUpdated?: () => void
 }) {
   const dialog = useDialog()
   const toast = useToast()
   const theme = useTheme().surface("dialog")
+  const hostLocale = useLocale()
+  const locale = () => props.locale ?? hostLocale()
   const dataCtx = useContext(DataContext)
   const locationCtx = useContext(LocationContext)
   const effectiveDir = props.dir ?? resolveDefaultDir()
@@ -437,8 +442,8 @@ export function DialogOpenTropeConfig(props: {
               onSelect: () =>
                 dialog.replace(() => (
                   <DialogPrompt
-                    title="Preset path (e.g. 设定/预设/novel.preset.json)"
-                    placeholder="设定/预设/default.preset.json"
+                    title={tr(locale(), "Preset path (e.g. default.preset.json)", "预设路径（如 设定/预设/default.preset.json）")}
+                    placeholder={tr(locale(), "default.preset.json", "设定/预设/default.preset.json")}
                     onCancel={reopen}
                     onConfirm={(p) => {
                       if (p.trim()) askProvider(p.trim())
@@ -456,8 +461,8 @@ export function DialogOpenTropeConfig(props: {
 
     dialog.replace(() => (
       <DialogPrompt
-        title="Preset path (e.g. 设定/预设/novel.preset.json)"
-        placeholder="设定/预设/default.preset.json"
+        title={tr(locale(), "Preset path (e.g. default.preset.json)", "预设路径（如 设定/预设/default.preset.json）")}
+        placeholder={tr(locale(), "default.preset.json", "设定/预设/default.preset.json")}
         onCancel={reopen}
         onConfirm={(p) => {
           if (p.trim()) askProvider(p.trim())
@@ -499,15 +504,16 @@ export function DialogOpenTropeConfig(props: {
       }
 
       for (const tpl of providersState()?.templates ?? []) {
+        const displayTplName = localizedProviderName(tpl.id, tpl.name, locale())
         items.push({
-          title: `Template: ${tpl.name}`,
-          category: "Quick Templates",
+          title: `${tr(locale(), "Template", "模板")}: ${displayTplName}`,
+          category: tr(locale(), "Quick Templates", "快捷模板"),
           value: `template:${tpl.id}`,
           description: `${tpl.protocol} · ${tpl.defaultBaseURL}`,
           onSelect: () =>
             openProviderWizard({
               id: tpl.id,
-              name: tpl.name,
+              name: displayTplName,
               template: tpl.id,
               protocol: tpl.protocol,
               baseURL: tpl.defaultBaseURL,
@@ -663,7 +669,13 @@ export function DialogOpenTropeConfig(props: {
           backgroundColor={tab() === t ? theme.background.raised.high : undefined}
         >
           <text fg={tab() === t ? theme.text.base : theme.text.muted}>
-            {`[${idx + 1}] ${t === "providers" ? "Providers" : t === "slots" ? "Model Slots" : "Preset Bindings"}`}
+            {`[${idx + 1}] ${
+              t === "providers"
+                ? tr(locale(), "Providers", "渠道与网关")
+                : t === "slots"
+                  ? tr(locale(), "Model Slots", "模型槽位")
+                  : tr(locale(), "Preset Bindings", "预设绑定")
+            }`}
           </text>
         </box>
       ))}
@@ -678,10 +690,13 @@ export function DialogOpenTropeConfig(props: {
 
   return (
     <DialogSelect
-      title="OpenTrope Config Hub"
+      title={tr(locale(), "OpenTrope Config Hub", "OpenTrope 配置中心")}
       titleView={
         <box flexDirection="column" gap={0}>
-          <DialogHeader title="OpenTrope Config Hub" closeLabel="esc close" />
+          <DialogHeader
+            title={tr(locale(), "OpenTrope Config Hub", "OpenTrope 配置中心")}
+            closeLabel={tr(locale(), "esc close", "esc 关闭")}
+          />
           {tabHeader}
         </box>
       }

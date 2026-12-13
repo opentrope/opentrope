@@ -40,9 +40,13 @@ describe("degrader: HTML/iframe and ===【...】=== terminal degradation", () =>
     expect(result.text).not.toContain("<script")
     expect(result.text).not.toContain("<iframe")
     expect(result.text).not.toContain("postMessage")
-    expect(result.text).toContain("[折叠:HTML 卡片/iframe")
+    expect(result.text).toContain("[Folded:HTML Card/iframe")
     expect(result.text).toContain("角色属性面板")
-    expect(result.text).toContain("[折叠:前端脚本")
+    expect(result.text).toContain("[Folded:Script")
+
+    const zhResult = degradeRichTextForTerminal(raw, { mode: "tavern", locale: "zh" })
+    expect(zhResult.text).toContain("[折叠:HTML 卡片/iframe")
+    expect(zhResult.text).toContain("[折叠:前端脚本")
   })
 
   test("strips status blocks and fold markers completely in write mode for clean manuscript prose", () => {
@@ -83,7 +87,7 @@ describe("degrader: HTML/iframe and ===【...】=== terminal degradation", () =>
       { key: "苏婉", value: "信赖度 78" },
       { key: "沈默", value: "敌意 40" },
     ])
-    expect(result.text).toContain("[折叠:人物羁绊")
+    expect(result.text).toContain("[Folded:人物羁绊")
     expect(result.text).toContain("正文继续。")
   })
 

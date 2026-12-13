@@ -2,14 +2,17 @@ import { createOpenTropeClient, type SwitchesStateResponse } from "@opencode/cor
 import {
   createSwitchPanelController,
   PresetStudio,
+  tr,
   type GreetingOption,
   type OverlayProfile,
   type PresetDefinition,
   type PresetOverlayBundle,
+  type StoryLocale,
   type SwitchPanelController,
   type WorldbookSwitchGroup,
 } from "@opentrope/tui-story"
 import { createMemo, createSignal, onMount, Show, useContext } from "solid-js"
+import { useLocale } from "../../config"
 import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
 import { LocationContext } from "../../context/location"
@@ -34,10 +37,13 @@ export function DialogPresetStudio(props: {
   readonly controller?: SwitchPanelController
   readonly dir?: string
   readonly presetId?: string
+  readonly locale?: StoryLocale
 }) {
   const dialog = useDialog()
   const toast = useToast()
   const hostTheme = useTheme()
+  const hostLocale = useLocale()
+  const locale = () => props.locale ?? hostLocale()
   const clientCtx = useContext(ClientContext)
   const locationCtx = useContext(LocationContext)
   const dataCtx = useContext(DataContext)
@@ -188,18 +194,20 @@ export function DialogPresetStudio(props: {
 
   return (
     <DialogLayout
-      header={<DialogHeader title="Preset Studio" />}
+      header={<DialogHeader title={tr(locale(), "Preset Studio", "预设工坊")} />}
       footer={{
         actions: {
-          secondary: [{ title: "close", key: "esc" }],
-          primary: [{ title: "toggle", key: "click" }],
+          secondary: [{ title: tr(locale(), "close", "关闭"), key: "esc" }],
+          primary: [{ title: tr(locale(), "toggle", "切换"), key: "click" }],
         },
       }}
     >
       <Show when={loadError()}>
-        <text fg={storyPalette().diffRemoved}>{`Failed to load Preset Studio: ${loadError()}`}</text>
+        <text fg={storyPalette().diffRemoved}>
+          {`${tr(locale(), "Failed to load Preset Studio", "加载预设工坊失败")}: ${loadError()}`}
+        </text>
       </Show>
-      <PresetStudio controller={activeCtrl()} theme={storyPalette()} onClose={() => dialog.clear()} />
+      <PresetStudio controller={activeCtrl()} theme={storyPalette()} locale={locale()} onClose={() => dialog.clear()} />
     </DialogLayout>
   )
 }

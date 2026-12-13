@@ -2,6 +2,7 @@
 // OpenTrope — @opentrope/tui-story tests: Real OpenTUI Solid component render checks
 import { testRender } from "@opentui/solid"
 import { describe, expect, test } from "bun:test"
+import { createSignal } from "solid-js"
 import {
   buildOutlineTreeFromFiles,
   createFloorBranchController,
@@ -17,6 +18,7 @@ import {
   StoryWorkbench,
   SwitchPanel,
   VariablePanel,
+  type StoryLocale,
   type StoryPanelsBundle,
 } from "../src"
 
@@ -129,7 +131,7 @@ function createDemoBundle(): StoryPanelsBundle {
 describe("OpenTUI Solid components rendering", () => {
   test("renders ModeTabBar with plan lock badge, tavern branch badge, and preset indicator", async () => {
     const bundle = createDemoBundle()
-    const app = await testRender(() => <ModeTabBar controller={bundle.mode} />, { width: 110, height: 6 })
+    const app = await testRender(() => <ModeTabBar controller={bundle.mode} locale="zh" />, { width: 110, height: 6 })
     try {
       await app.renderOnce()
       const planFrame = app.captureCharFrame()
@@ -151,7 +153,10 @@ describe("OpenTUI Solid components rendering", () => {
 
   test("renders VariablePanel with Default Web-Novel summary, diffs, and stripped HTML", async () => {
     const bundle = createDemoBundle()
-    const app = await testRender(() => <VariablePanel controller={bundle.variables} />, { width: 100, height: 24 })
+    const app = await testRender(() => <VariablePanel controller={bundle.variables} locale="zh" />, {
+      width: 100,
+      height: 24,
+    })
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
@@ -166,7 +171,10 @@ describe("OpenTUI Solid components rendering", () => {
 
   test("renders OutlineTreePanel with settings, outline, chapter counts, and plan lock", async () => {
     const bundle = createDemoBundle()
-    const app = await testRender(() => <OutlineTreePanel controller={bundle.outline} />, { width: 90, height: 20 })
+    const app = await testRender(() => <OutlineTreePanel controller={bundle.outline} locale="zh" />, {
+      width: 90,
+      height: 20,
+    })
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
@@ -182,7 +190,10 @@ describe("OpenTUI Solid components rendering", () => {
 
   test("renders FloorBranchPanel with swipe < 1/3 >, folded iframe chip, and 1-click conversion buttons", async () => {
     const bundle = createDemoBundle()
-    const app = await testRender(() => <FloorBranchPanel controller={bundle.branches} />, { width: 105, height: 22 })
+    const app = await testRender(() => <FloorBranchPanel controller={bundle.branches} locale="zh" />, {
+      width: 105,
+      height: 22,
+    })
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
@@ -200,7 +211,10 @@ describe("OpenTUI Solid components rendering", () => {
 
   test("renders SwitchPanel with non-destructive overlay badges and auto-suppressed RP blocks", async () => {
     const bundle = createDemoBundle()
-    const app = await testRender(() => <SwitchPanel controller={bundle.switches!} />, { width: 100, height: 20 })
+    const app = await testRender(() => <SwitchPanel controller={bundle.switches!} locale="zh" />, {
+      width: 100,
+      height: 20,
+    })
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
@@ -222,7 +236,7 @@ describe("OpenTUI Solid components rendering", () => {
 
   test("renders StorySidebar and StoryWorkbench containers", async () => {
     const bundle = createDemoBundle()
-    const sidebarApp = await testRender(() => <StorySidebar bundle={bundle} activeTab="variables" />, {
+    const sidebarApp = await testRender(() => <StorySidebar bundle={bundle} activeTab="variables" locale="zh" />, {
       width: 44,
       height: 24,
     })
@@ -238,7 +252,7 @@ describe("OpenTUI Solid components rendering", () => {
       sidebarApp.renderer.destroy()
     }
 
-    const wbApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab="branches" />, {
+    const wbApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab="branches" locale="zh" />, {
       width: 110,
       height: 28,
     })
@@ -258,7 +272,7 @@ describe("OpenTUI Solid components rendering", () => {
       syncStatus: () => "connected" as const,
     }
     bundle.branches.setActionState({ busy: "正在提炼为细纲…", error: null })
-    const wbApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab="branches" />, {
+    const wbApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab="branches" locale="zh" />, {
       width: 110,
       height: 28,
     })
@@ -305,6 +319,153 @@ describe("OpenTUI Solid components rendering", () => {
       expect(styleFrame).toContain("叙事节奏")
     } finally {
       studioApp.renderer.destroy()
+    }
+  })
+
+  test("defaults to pure English UI chrome with zero CJK across all components and switches reactively to zh", async () => {
+    const mode = createModeController({
+      initialMode: "plan",
+      initialBranchName: "trial-alt",
+      initialProviderId: "openai",
+      initialModelId: "gpt-4o",
+      presetBindings: [{ provider_id: "openai", model_glob: "*", preset: "clean-novel.preset.json" }],
+    })
+    const variables = createVariablePanelController({
+      previousTree: {
+        position: { chapter: 1, location: "Harbor" },
+        characters: { Elena: { status: "tired" } },
+      },
+      initialTree: {
+        position: { chapter: 2, location: "Citadel" },
+        characters: { Elena: { status: "<iframe title='Widget'></iframe>steady" } },
+        next_chapter_commitments: ["Meet the archivist"],
+      },
+    })
+    variables.expandAll()
+
+    const builtOutline = buildOutlineTreeFromFiles("/tmp/en-story", [
+      { relativePath: "设定/角色/Elena.card.json" },
+      { relativePath: "大纲/Volume-1.md" },
+      { relativePath: "正文/Chapter-01.md", content: "# Ch 1\n\nRain fell over the slate roofs." },
+    ])
+    const outline = createOutlineTreeController({
+      initialRoots: builtOutline.roots,
+      initialSummary: builtOutline.summary,
+      mode: mode.mode,
+    })
+
+    const branches = createFloorBranchController({
+      initialBranches: [{ id: "trial-1", name: "trial-alt", isMain: false, forkedFromChapter: 1, floorCount: 1, variableDiffCount: 1 }],
+      initialSnapshots: [{ snapshotId: "s1", chapterNumber: 1, title: "Arrival", branchId: "main", charCount: 400 }],
+      initialBranchId: "trial-1",
+      initialFloorsByBranch: {
+        "trial-1": [
+          {
+            nodeId: "f1",
+            floorIndex: 1,
+            role: "assistant",
+            speaker: "Narrator",
+            swipes: ['<iframe title="HUD"></iframe>Lanterns flickered along the quay.'],
+            activeSwipeIndex: 0,
+            variablePatchCount: 1,
+          },
+        ],
+      },
+    })
+
+    const switches = createSwitchPanelController({
+      preset: {
+        id: "clean-preset",
+        name: "Clean Novel",
+        prompts: [
+          { identifier: "prose", name: "Crisp Prose", content: "Show, do not tell.", enabled: true },
+          { identifier: "rp", name: "Anti-Godmod", content: "Never act for {{user}}.", enabled: true },
+        ],
+        regexScripts: [],
+      },
+      initialMode: "write",
+      initialWorldbookGroups: [
+        {
+          id: "g1",
+          name: "Tone Route",
+          kind: "exclusive",
+          category: "style",
+          options: [{ uid: 1, label: "Noir", enabled: true }],
+        },
+      ],
+      initialGreetings: [{ index: 0, label: "Opening", isPrimary: true, rawText: "Mist covered the docks." }],
+    })
+
+    const [locale, setLocale] = createSignal<StoryLocale>("en")
+    const bundle: StoryPanelsBundle = {
+      mode,
+      variables,
+      outline,
+      branches,
+      switches,
+      syncStatus: () => "connected",
+      locale,
+    }
+
+    const wbApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab="variables" />, {
+      width: 118,
+      height: 30,
+    })
+    const studioApp = await testRender(() => <PresetStudio controller={switches} locale={locale()} onClose={() => {}} />, {
+      width: 116,
+      height: 28,
+    })
+    const sidebarApp = await testRender(() => <StorySidebar bundle={bundle} activeTab="outline" />, {
+      width: 56,
+      height: 24,
+    })
+
+    try {
+      // Check every Workbench tab + Sidebar + PresetStudio under default EN -> strictly zero CJK
+      for (const tab of ["variables", "outline", "branches", "switches"] as const) {
+        const subApp = await testRender(() => <StoryWorkbench bundle={bundle} activeTab={tab} />, {
+          width: 118,
+          height: 30,
+        })
+        try {
+          await subApp.renderOnce()
+          const frame = subApp.captureCharFrame()
+          expect(/[\u4e00-\u9fff]/.test(frame)).toBe(false)
+        } finally {
+          subApp.renderer.destroy()
+        }
+      }
+
+      await sidebarApp.renderOnce()
+      const enSidebar = sidebarApp.captureCharFrame()
+      expect(enSidebar).toContain("OpenTrope Panel")
+      expect(/[\u4e00-\u9fff]/.test(enSidebar)).toBe(false)
+
+      await studioApp.renderOnce()
+      const enStudio = studioApp.captureCharFrame()
+      expect(enStudio).toContain("Preset Studio")
+      expect(/[\u4e00-\u9fff]/.test(enStudio)).toBe(false)
+      switches.setSubTab("style")
+      await studioApp.renderOnce()
+      expect(/[\u4e00-\u9fff]/.test(studioApp.captureCharFrame())).toBe(false)
+
+      // Live toggle to zh without recreating controllers or unmounting
+      setLocale("zh")
+      await wbApp.renderOnce()
+      const zhWb = wbApp.captureCharFrame()
+      expect(zhWb).toContain("OpenTrope 写作工作台")
+      expect(zhWb).toContain("● 实时同步")
+      expect(zhWb).toContain("变量面板 · 默认网文变量树")
+
+      await sidebarApp.renderOnce()
+      expect(sidebarApp.captureCharFrame()).toContain("OpenTrope 创作面板")
+
+      await studioApp.renderOnce()
+      expect(studioApp.captureCharFrame()).toContain("预设工坊")
+    } finally {
+      wbApp.renderer.destroy()
+      studioApp.renderer.destroy()
+      sidebarApp.renderer.destroy()
     }
   })
 })

@@ -4,6 +4,7 @@
 export const PACKAGE_NAME = "@opentrope/tui-story" as const
 
 export * from "./types"
+export * from "./i18n"
 export * from "./theme"
 export * from "./degrader"
 export * from "./mode-controller"

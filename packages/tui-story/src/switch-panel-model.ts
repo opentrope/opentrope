@@ -7,6 +7,7 @@
 
 import { batch, createMemo, createSignal } from "solid-js"
 import { degradeRichTextForTerminal, degradeValuePreview } from "./degrader"
+import { tr } from "./i18n"
 import type {
   FoldedBlock,
   GreetingOption,
@@ -17,6 +18,7 @@ import type {
   PresetOverlayBundle,
   PresetPromptBlock,
   PresetRegexScript,
+  StoryLocale,
   StyleGuideSectionItem,
   WorldbookSwitchGroup,
 } from "./types"
@@ -59,22 +61,30 @@ export interface Chapter1SeedPayload {
   readonly statusFields: ReadonlyArray<{ readonly key: string; readonly value: string }>
 }
 
-const RP_CONFLICT_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly reason: string }> = [
+const RP_CONFLICT_PATTERNS: ReadonlyArray<{
+  readonly pattern: RegExp
+  readonly reasonEn: string
+  readonly reasonZh: string
+}> = [
   {
     pattern: /(?:第二人称|second[\s-]?person|refer to\s+\{\{user\}\}\s+as\s+"?you"?|称呼\s*\{\{user\}\}\s*为[“"]?你)/i,
-    reason: "强制第二人称 {{user}} 视角（仅限 RP）",
+    reasonEn: "Forces 2nd-person {{user}} POV (RP-only)",
+    reasonZh: "强制第二人称 {{user}} 视角（仅限 RP）",
   },
   {
     pattern: /(?:防抢话|不要替(?:用户|玩家|\{\{user\}\})(?:行动|说话|决定)|never\s+(?:act|speak|decide)\s+for\s+\{\{user\}\}|no\s+godmod)/i,
-    reason: "防抢话/禁止代演 {{user}} 规则（仅限 RP）",
+    reasonEn: "Anti-godmod rule for {{user}} (RP-only)",
+    reasonZh: "防抢话/禁止代演 {{user}} 规则（仅限 RP）",
   },
   {
     pattern: /(?:多选互动|互动选项|行动选项|提供\s*[2-6]\s*(?:个|条).{0,8}选项|choice\s+buttons?|action\s+options?)/i,
-    reason: "交互式多选按钮输出（写书模式自动屏蔽）",
+    reasonEn: "Interactive choice buttons (auto-suppressed in Write mode)",
+    reasonZh: "交互式多选按钮输出（写书模式自动屏蔽）",
   },
   {
     pattern: /(?:<script\b|<iframe\b|html\s*状态栏|前端卡片|前端状态面板|generate\s+html\s+status)/i,
-    reason: "前端 HTML/Script 卡片渲染指令（写书模式自动屏蔽）",
+    reasonEn: "HTML/Script card directive (auto-suppressed in Write mode)",
+    reasonZh: "前端 HTML/Script 卡片渲染指令（写书模式自动屏蔽）",
   },
 ]
 
@@ -82,11 +92,11 @@ const RP_CONFLICT_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly r
  * Inspects a Preset prompt block to determine whether it contains RP-only instructions
  * that should be auto-suppressed when entering `write` (novel writing) mode.
  */
-export function detectRpConflictReason(block: PresetPromptBlock): string | null {
+export function detectRpConflictReason(block: PresetPromptBlock, locale: StoryLocale = "en"): string | null {
   if (block.marker) return null
   const combined = `${block.name}\n${block.content}`
   for (const rule of RP_CONFLICT_PATTERNS) {
-    if (rule.pattern.test(combined)) return rule.reason
+    if (rule.pattern.test(combined)) return locale === "zh" ? rule.reasonZh : rule.reasonEn
   }
   return null
 }
@@ -144,8 +154,9 @@ export function resolveEffectivePromptRow(
   block: PresetPromptBlock,
   mode: OverlayProfile,
   overlay: ModeSwitchOverlay,
+  locale: StoryLocale = "en",
 ): EffectivePromptRow {
-  const rpConflictReason = detectRpConflictReason(block)
+  const rpConflictReason = detectRpConflictReason(block, locale)
   const autoDisabledInWrite = mode !== "tavern" && rpConflictReason !== null
   const hasOverride = Object.prototype.hasOwnProperty.call(overlay.promptOverrides, block.identifier)
   const overrideValue = hasOverride ? overlay.promptOverrides[block.identifier] : undefined
@@ -335,6 +346,7 @@ export interface SwitchPanelControllerOptions {
   readonly initialGreetings?: readonly GreetingOption[]
   readonly initialGreetingIndex?: number
   readonly pageSize?: number
+  readonly initialLocale?: StoryLocale
   readonly onOverlayChange?: (bundle: PresetOverlayBundle, detail?: SwitchOverlayChangeDetail) => void
   readonly onWorldbookChange?: (groups: readonly WorldbookSwitchGroup[], detail?: WorldbookChangeDetail) => void
   readonly onSelectGreeting?: (greeting: GreetingOption) => void
@@ -346,6 +358,7 @@ export interface SwitchPanelControllerOptions {
 }
 
 export interface SwitchPanelController {
+  readonly locale: () => StoryLocale
   readonly preset: () => PresetDefinition
   readonly activeOverlayMode: () => OverlayProfile
   readonly subTab: () => SwitchSubTab
@@ -380,6 +393,7 @@ export interface SwitchPanelController {
     readonly totalStyleSections: number
     readonly enabledStyleSections: number
   }
+  readonly setLocale: (locale: StoryLocale) => void
   readonly syncState: (input: SwitchPanelSyncInput) => void
   readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
   readonly setActiveOverlayMode: (mode: OverlayProfile) => void
@@ -408,6 +422,7 @@ export interface SwitchPanelController {
 export function createSwitchPanelController(options: SwitchPanelControllerOptions): SwitchPanelController {
   const pageSize = Math.max(5, options.pageSize ?? 16)
 
+  const [locale, setLocale] = createSignal<StoryLocale>(options.initialLocale ?? "en")
   const [preset, setPreset] = createSignal<PresetDefinition>(options.preset)
   const [activeOverlayMode, setActiveOverlayModeSignal] = createSignal<OverlayProfile>(options.initialMode ?? "tavern")
   const [subTab, setSubTab] = createSignal<SwitchSubTab>("prompts")
@@ -451,7 +466,8 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   const allPromptRows = createMemo(() => {
     const mode = activeOverlayMode()
     const overlay = activeOverlay()
-    return preset().prompts.map((block) => resolveEffectivePromptRow(block, mode, overlay))
+    const currentLocale = locale()
+    return preset().prompts.map((block) => resolveEffectivePromptRow(block, mode, overlay, currentLocale))
   })
 
   const filteredPromptRows = createMemo(() => {
@@ -493,15 +509,17 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
 
   const greetings = createMemo<readonly RenderedGreetingItem[]>(() => {
     const activeIdx = selectedGreetingIndex()
+    const currentLocale = locale()
     return greetingOptions().map((option, idx) => {
       const degraded = degradeRichTextForTerminal(option.rawText, {
         mode: "write",
         includeFoldMarkers: false,
+        locale: currentLocale,
       })
-      const preview = degradeValuePreview(option.rawText, 96).preview
+      const preview = degradeValuePreview(option.rawText, 96, currentLocale).preview
       return {
         option,
-        preview: preview || "(空开场白)",
+        preview: preview || tr(currentLocale, "(Empty greeting)", "(空开场白)"),
         cleanProse: degraded.text,
         foldedBlocks: degraded.foldedBlocks,
         isSelected: idx === activeIdx,
@@ -719,6 +737,7 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
   }
 
   return {
+    locale,
     preset,
     activeOverlayMode,
     subTab,
@@ -743,6 +762,7 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     busyAction,
     actionError,
     stats,
+    setLocale,
     syncState,
     setActionState,
     setActiveOverlayMode,

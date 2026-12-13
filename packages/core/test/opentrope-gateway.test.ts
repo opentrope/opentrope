@@ -71,6 +71,10 @@ describe("OpenTrope Gateway — built-in quick templates", () => {
     expect(getProviderTemplate("bailian")?.id).toBe("bailian-coding-plan")
     expect(PROVIDER_TEMPLATES["zhipu-coding-plan"]?.defaultBaseURL).toContain("open.bigmodel.cn")
     expect(PROVIDER_TEMPLATES["bailian-coding-plan"]?.defaultBaseURL).toContain("dashscope.aliyuncs.com")
+    for (const tpl of listProviderTemplates()) {
+      expect(/[\u4e00-\u9fff]/.test(tpl.name)).toBe(false)
+      expect(/[\u4e00-\u9fff]/.test(tpl.description)).toBe(false)
+    }
   })
 
   test("allows overriding template baseURL, protocol, headers, and modelMap", () => {

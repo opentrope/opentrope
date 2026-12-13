@@ -6,8 +6,9 @@
 // - Worldbook route/style exclusive & multi-select switch groups
 // - alternate_greetings selector with Chapter 1 outline seed trigger
 
-import { For, Match, Show, Switch, createMemo } from "solid-js"
+import { For, Match, Show, Switch, createEffect, createMemo } from "solid-js"
 import { TextAttributes } from "@opentui/core"
+import { getOverlayProfileLabel, tr } from "../i18n"
 import {
   OVERLAY_PROFILE_ORDER,
   type PromptFilterMode,
@@ -15,31 +16,56 @@ import {
   type SwitchSubTab,
 } from "../switch-panel-model"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { OverlayProfile } from "../types"
+import type { OverlayProfile, StoryLocale } from "../types"
 
 export interface SwitchPanelProps {
   readonly controller: SwitchPanelController
   readonly theme?: Partial<StoryThemePalette>
   readonly compact?: boolean
+  readonly locale?: StoryLocale
   readonly onOpenStudio?: () => void
 }
 
-const PROMPT_FILTERS: ReadonlyArray<{ readonly id: PromptFilterMode; readonly label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "enabled", label: "已启用" },
-  { id: "overridden", label: "已覆盖" },
-  { id: "rp_conflict", label: "RP冲突" },
-]
+const PROMPT_FILTER_IDS: readonly PromptFilterMode[] = ["all", "enabled", "overridden", "rp_conflict"]
+
+function promptFilterLabel(id: PromptFilterMode, locale: StoryLocale): string {
+  switch (id) {
+    case "all":
+      return tr(locale, "All", "全部")
+    case "enabled":
+      return tr(locale, "Enabled", "已启用")
+    case "overridden":
+      return tr(locale, "Overridden", "已覆盖")
+    case "rp_conflict":
+      return tr(locale, "RP Conflict", "RP冲突")
+  }
+}
 
 export function SwitchPanel(props: SwitchPanelProps) {
+  const locale = () => props.locale ?? props.controller.locale() ?? "en"
+  createEffect(() => {
+    if (props.locale) props.controller.setLocale(props.locale)
+  })
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const stats = () => props.controller.stats()
 
   const subTabs = createMemo<ReadonlyArray<{ readonly id: SwitchSubTab; readonly label: string }>>(() => [
-    { id: "prompts", label: `预设模块(${stats().enabledPrompts}/${stats().totalPrompts})` },
-    { id: "regex", label: `正则(${stats().enabledRegex}/${stats().totalRegex})` },
-    { id: "style", label: `文风(${stats().enabledStyleSections}/${stats().totalStyleSections})` },
-    { id: "worldbook", label: `世界书/开场白` },
+    {
+      id: "prompts",
+      label: `${tr(locale(), "Prompts", "预设模块")}(${stats().enabledPrompts}/${stats().totalPrompts})`,
+    },
+    {
+      id: "regex",
+      label: `${tr(locale(), "Regex", "正则")}(${stats().enabledRegex}/${stats().totalRegex})`,
+    },
+    {
+      id: "style",
+      label: `${tr(locale(), "Style", "文风")}(${stats().enabledStyleSections}/${stats().totalStyleSections})`,
+    },
+    {
+      id: "worldbook",
+      label: tr(locale(), "Worldbook/Greetings", "世界书/开场白"),
+    },
   ])
 
   const modeAccent = (mode: OverlayProfile) => {
@@ -49,18 +75,12 @@ export function SwitchPanel(props: SwitchPanelProps) {
     return palette().accentInfo
   }
 
-  const modeLabel = (mode: OverlayProfile) => {
-    if (mode === "tavern") return "tavern 档"
-    if (mode === "write") return "write 写书档"
-    return mode
-  }
-
   return (
     <box id="opentrope-switch-panel" flexDirection="column" gap={1}>
       {/* Header & Non-Destructive Overlay Mode Bar */}
       <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
         <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-          {`开关面板 · ${props.controller.preset().name}`}
+          {`${tr(locale(), "Switches", "开关面板")} · ${props.controller.preset().name}`}
         </text>
         <box flexDirection="row" gap={1}>
           <Show when={props.onOpenStudio || props.controller.canOpenStudio()}>
@@ -72,12 +92,12 @@ export function SwitchPanel(props: SwitchPanelProps) {
               onMouseUp={() => (props.onOpenStudio ? props.onOpenStudio() : props.controller.openStudio())}
             >
               <text fg={palette().textInverted} attributes={TextAttributes.BOLD} wrapMode="none">
-                [Open Preset Studio]
+                {tr(locale(), "[Open Preset Studio]", "[打开预设工坊]")}
               </text>
             </box>
           </Show>
           <text fg={palette().textMuted} wrapMode="none">
-            无损 Overlay · 原预设只读
+            {tr(locale(), "Non-destructive Overlay · Base Read-only", "无损 Overlay · 原预设只读")}
           </text>
         </box>
       </box>
@@ -100,7 +120,7 @@ export function SwitchPanel(props: SwitchPanelProps) {
                     attributes={active() ? TextAttributes.BOLD : 0}
                     wrapMode="none"
                   >
-                    {modeLabel(mode)}
+                    {getOverlayProfileLabel(mode, locale())}
                   </text>
                 </box>
               )
@@ -116,7 +136,9 @@ export function SwitchPanel(props: SwitchPanelProps) {
           onMouseUp={() => props.controller.resetModeOverlay()}
         >
           <text fg={palette().badgeLock} wrapMode="none">
-            {`[重置本档 覆盖:${stats().overriddenPrompts + stats().overriddenRegex}]`}
+            {locale() === "zh"
+              ? `[重置本档 覆盖:${stats().overriddenPrompts + stats().overriddenRegex}]`
+              : `[Reset (${stats().overriddenPrompts + stats().overriddenRegex})]`}
           </text>
         </box>
       </box>
@@ -178,19 +200,19 @@ export function SwitchPanel(props: SwitchPanelProps) {
           <box flexDirection="column" gap={1}>
             <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
               <box flexDirection="row" gap={1}>
-                <For each={PROMPT_FILTERS}>
-                  {(f) => {
-                    const active = () => props.controller.promptFilterMode() === f.id
+                <For each={PROMPT_FILTER_IDS}>
+                  {(fId) => {
+                    const active = () => props.controller.promptFilterMode() === fId
                     return (
                       <box
-                        id={`opentrope-prompt-filter-${f.id}`}
+                        id={`opentrope-prompt-filter-${fId}`}
                         backgroundColor={active() ? palette().bgSelected : palette().bgBadge}
                         paddingLeft={1}
                         paddingRight={1}
-                        onMouseUp={() => props.controller.setPromptFilterMode(f.id)}
+                        onMouseUp={() => props.controller.setPromptFilterMode(fId)}
                       >
                         <text fg={active() ? palette().textPrimary : palette().textMuted} wrapMode="none">
-                          {f.label}
+                          {promptFilterLabel(fId, locale())}
                         </text>
                       </box>
                     )
@@ -205,7 +227,11 @@ export function SwitchPanel(props: SwitchPanelProps) {
                   </text>
                 </box>
                 <text fg={palette().textMuted} wrapMode="none">
-                  {`第 ${props.controller.pageIndex() + 1}/${props.controller.totalPages()} 页`}
+                  {tr(
+                    locale(),
+                    `Page ${props.controller.pageIndex() + 1}/${props.controller.totalPages()}`,
+                    `第 ${props.controller.pageIndex() + 1}/${props.controller.totalPages()} 页`,
+                  )}
                 </text>
                 <box onMouseUp={() => props.controller.nextPage()}>
                   <text fg={palette().accentInfo} wrapMode="none">
@@ -217,7 +243,11 @@ export function SwitchPanel(props: SwitchPanelProps) {
 
             <Show
               when={props.controller.pagedPromptRows().length > 0}
-              fallback={<text fg={palette().textMuted}>没有匹配的预设提示词模块</text>}
+              fallback={
+                <text fg={palette().textMuted}>
+                  {tr(locale(), "No matching prompt blocks", "没有匹配的预设提示词模块")}
+                </text>
+              }
             >
               <box flexDirection="column" gap={0}>
                 <For each={props.controller.pagedPromptRows()}>
@@ -235,10 +265,14 @@ export function SwitchPanel(props: SwitchPanelProps) {
                       >
                         {`${row.effectiveEnabled ? "[✓]" : "[ ]"} ${row.block.name}`}
                         <Show when={row.hasOverride}>
-                          <span style={{ fg: palette().diffModified }}> [覆盖]</span>
+                          <span style={{ fg: palette().diffModified }}>
+                            {tr(locale(), " [Override]", " [覆盖]")}
+                          </span>
                         </Show>
                         <Show when={row.autoDisabledInWrite && !row.effectiveEnabled}>
-                          <span style={{ fg: palette().badgeLock }}> [写书自动屏蔽]</span>
+                          <span style={{ fg: palette().badgeLock }}>
+                            {tr(locale(), " [Write Auto-Muted]", " [写书自动屏蔽]")}
+                          </span>
                         </Show>
                       </text>
                       <Show when={!props.compact}>
@@ -258,7 +292,11 @@ export function SwitchPanel(props: SwitchPanelProps) {
         <Match when={props.controller.subTab() === "regex"}>
           <Show
             when={props.controller.regexRows().length > 0}
-            fallback={<text fg={palette().textMuted}>当前预设未包含正则脚本</text>}
+            fallback={
+              <text fg={palette().textMuted}>
+                {tr(locale(), "No regex scripts in this preset", "当前预设未包含正则脚本")}
+              </text>
+            }
           >
             <box flexDirection="column" gap={0}>
               <For each={props.controller.regexRows()}>
@@ -273,7 +311,9 @@ export function SwitchPanel(props: SwitchPanelProps) {
                     <text fg={row.effectiveEnabled ? palette().textPrimary : palette().textMuted} wrapMode="none">
                       {`${row.effectiveEnabled ? "[✓]" : "[ ]"} ${row.script.scriptName}`}
                       <Show when={row.hasOverride}>
-                        <span style={{ fg: palette().diffModified }}> [覆盖]</span>
+                        <span style={{ fg: palette().diffModified }}>
+                          {tr(locale(), " [Override]", " [覆盖]")}
+                        </span>
                       </Show>
                     </text>
                     <Show when={!props.compact}>
@@ -288,11 +328,15 @@ export function SwitchPanel(props: SwitchPanelProps) {
           </Show>
         </Match>
 
-        {/* Style Guide Sections (文风.md H2 blocks) */}
+        {/* Style Guide Sections (H2 blocks) */}
         <Match when={props.controller.subTab() === "style"}>
           <Show
             when={props.controller.styleSections().length > 0}
-            fallback={<text fg={palette().textMuted}>当前项目未找到设定/文风.md</text>}
+            fallback={
+              <text fg={palette().textMuted}>
+                {tr(locale(), "No style guide sections found", "当前项目未找到设定/文风.md")}
+              </text>
+            }
           >
             <box flexDirection="column" gap={0}>
               <For each={props.controller.styleSections()}>
@@ -324,13 +368,21 @@ export function SwitchPanel(props: SwitchPanelProps) {
           <box flexDirection="column" gap={1}>
             <Show
               when={props.controller.worldbookGroups().length > 0}
-              fallback={<text fg={palette().textMuted}>未检测到世界书路线/文风开关组</text>}
+              fallback={
+                <text fg={palette().textMuted}>
+                  {tr(locale(), "No worldbook switch groups detected", "未检测到世界书路线/文风开关组")}
+                </text>
+              }
             >
               <For each={props.controller.worldbookGroups()}>
                 {(group) => (
                   <box flexDirection="column" gap={0} backgroundColor={palette().bgSurface} paddingLeft={1} paddingRight={1}>
                     <text fg={palette().accentPlan} attributes={TextAttributes.BOLD} wrapMode="none">
-                      {`${group.name} (${group.kind === "exclusive" ? "互斥单选" : "多选开关"})`}
+                      {`${group.name} (${
+                        group.kind === "exclusive"
+                          ? tr(locale(), "Exclusive", "互斥单选")
+                          : tr(locale(), "Multi-Select", "多选开关")
+                      })`}
                     </text>
                     <For each={group.options}>
                       {(opt) => (
@@ -362,17 +414,17 @@ export function SwitchPanel(props: SwitchPanelProps) {
               >
                 <box flexDirection="row" justifyContent="space-between" gap={1}>
                   <text fg={palette().accentTavern} attributes={TextAttributes.BOLD} wrapMode="none">
-                    {`多开局选择器 (${props.controller.selectedGreetingIndex() + 1}/${props.controller.greetings().length})`}
+                    {`${tr(locale(), "Greetings", "多开局选择器")} (${props.controller.selectedGreetingIndex() + 1}/${props.controller.greetings().length})`}
                   </text>
                   <box flexDirection="row" gap={1}>
                     <box onMouseUp={() => props.controller.prevGreeting()}>
                       <text fg={palette().accentInfo} wrapMode="none">
-                        {"< 上一开局"}
+                        {tr(locale(), "< Prev", "< 上一开局")}
                       </text>
                     </box>
                     <box onMouseUp={() => props.controller.nextGreeting()}>
                       <text fg={palette().accentInfo} wrapMode="none">
-                        {"下一开局 >"}
+                        {tr(locale(), "Next >", "下一开局 >")}
                       </text>
                     </box>
                   </box>
@@ -395,7 +447,7 @@ export function SwitchPanel(props: SwitchPanelProps) {
                         onMouseUp={() => props.controller.convertSelectedGreetingToChapter1Seed()}
                       >
                         <text fg={palette().accentWrite} attributes={TextAttributes.BOLD} wrapMode="none">
-                          [转化为第1章细纲种子]
+                          {tr(locale(), "[Use as Ch.1 Outline Seed]", "[转化为第1章细纲种子]")}
                         </text>
                       </box>
                     </>

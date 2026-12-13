@@ -6,10 +6,12 @@ import fs from "node:fs"
 import path from "node:path"
 import { createMemo, createSignal } from "solid-js"
 import { degradeRichTextForTerminal } from "./degrader"
+import { formatLocalizedCharCount, getOutlineCategoryDirLabel, tr } from "./i18n"
 import type {
   AssetBadge,
   OutlineNodeCategory,
   PrimaryMode,
+  StoryLocale,
   StoryTreeEntry,
   StoryWorkspaceSummary,
 } from "./types"
@@ -126,11 +128,8 @@ export function countStoryCharacters(rawContent: string): {
   return { literaryChars, rawChars, paragraphs }
 }
 
-export function formatCharCount(count: number): string {
-  if (count >= 10000) {
-    return `${(count / 10000).toFixed(2)}万字`
-  }
-  return `${count.toLocaleString("en-US")}字`
+export function formatCharCount(count: number, locale: StoryLocale = "en"): string {
+  return formatLocalizedCharCount(count, locale)
 }
 
 export function detectAssetBadge(fileName: string, isDirectory: boolean): AssetBadge {
@@ -348,11 +347,12 @@ export function buildOutlineTreeFromFiles(
   const sortedOutlines = outlineFiles.sort(sortEntries)
   const sortedChapters = chapterFiles.sort(sortEntries)
 
+  const locale: StoryLocale = "en"
   const roots: StoryTreeEntry[] = [
     {
       id: "设定",
       name: "设定",
-      title: `设定 (${settingsCount})`,
+      title: `${getOutlineCategoryDirLabel("settings_root", locale) ?? "Settings"} (${settingsCount})`,
       relativePath: "设定",
       absolutePath: path.join(rootDir, "设定"),
       kind: "directory",
@@ -364,7 +364,7 @@ export function buildOutlineTreeFromFiles(
     {
       id: "大纲",
       name: "大纲",
-      title: `大纲 (${sortedOutlines.length})`,
+      title: `${getOutlineCategoryDirLabel("outline_root", locale) ?? "Outline"} (${sortedOutlines.length})`,
       relativePath: "大纲",
       absolutePath: path.join(rootDir, "大纲"),
       kind: "directory",
@@ -376,7 +376,7 @@ export function buildOutlineTreeFromFiles(
     {
       id: "正文",
       name: "正文",
-      title: `正文 (${sortedChapters.length}章 · ${formatCharCount(totalChapterChars)})`,
+      title: `${getOutlineCategoryDirLabel("chapters_root", locale) ?? "Manuscript"} (${sortedChapters.length}${tr(locale, " ch", "章")} · ${formatCharCount(totalChapterChars, locale)})`,
       relativePath: "正文",
       absolutePath: path.join(rootDir, "正文"),
       kind: "directory",

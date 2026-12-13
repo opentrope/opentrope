@@ -3,18 +3,19 @@
 // and (provider, model) -> preset glob resolution.
 
 import { createMemo, createSignal } from "solid-js"
-import type { ActivePresetResolution, ModePolicy, PresetBindingSpec, PrimaryMode } from "./types"
+import { getLocalizedModeCopy, tr } from "./i18n"
+import type { ActivePresetResolution, ModePolicy, PresetBindingSpec, PrimaryMode, StoryLocale } from "./types"
 
 export const PRIMARY_MODE_ORDER: readonly PrimaryMode[] = ["plan", "write", "tavern"] as const
 
 export const MODE_POLICIES: Readonly<Record<PrimaryMode, ModePolicy>> = {
   plan: {
     mode: "plan",
-    label: "策划排纲",
+    label: "Plan",
     shortLabel: "plan",
-    description: "立项 · 角色卡 · 世界书 · 卷纲 · 细纲（物理只读保护 正文/）",
+    description: "Project setup, character cards, worldbooks & outlines (manuscript read-only)",
     bodyReadOnly: true,
-    lockBadge: "🔒 正文/ 只读",
+    lockBadge: "🔒 Body RO",
     suppressCodingLsp: true,
     streamToDisk: false,
     allowBranchFork: false,
@@ -24,9 +25,9 @@ export const MODE_POLICIES: Readonly<Record<PrimaryMode, ModePolicy>> = {
   },
   write: {
     mode: "write",
-    label: "正文落盘",
+    label: "Write",
     shortLabel: "write",
-    description: "写章 · 日更 · 回炉 · 审稿 · 去AI味（Stream-to-Disk 推进主线）",
+    description: "Drafting, revision & Stream-to-Disk canonical manuscript prose",
     bodyReadOnly: false,
     lockBadge: null,
     suppressCodingLsp: true,
@@ -38,9 +39,9 @@ export const MODE_POLICIES: Readonly<Record<PrimaryMode, ModePolicy>> = {
   },
   tavern: {
     mode: "tavern",
-    label: "剧场推演",
+    label: "Tavern",
     shortLabel: "tavern",
-    description: "CoW 快照分支 · 楼层扮演 · 试戏回滚 · 一键提炼细纲/收编正文",
+    description: "CoW branches, floor roleplay, rollback & 1-click outline/chapter conversion",
     bodyReadOnly: false,
     lockBadge: null,
     suppressCodingLsp: true,
@@ -56,8 +57,16 @@ export function isPrimaryMode(value: unknown): value is PrimaryMode {
   return value === "plan" || value === "write" || value === "tavern"
 }
 
-export function getModePolicy(mode: PrimaryMode): ModePolicy {
-  return MODE_POLICIES[mode]
+export function getModePolicy(mode: PrimaryMode, locale: StoryLocale = "en"): ModePolicy {
+  const base = MODE_POLICIES[mode]
+  const localized = getLocalizedModeCopy(mode, locale)
+  return {
+    ...base,
+    label: localized.label,
+    shortLabel: localized.shortLabel,
+    description: localized.description,
+    lockBadge: localized.lockBadge,
+  }
 }
 
 /**
@@ -121,14 +130,18 @@ export function resolveActivePresetBinding(
   }
 }
 
-export function formatPresetIndicator(resolution: ActivePresetResolution, mode?: PrimaryMode): string {
+export function formatPresetIndicator(
+  resolution: ActivePresetResolution,
+  mode?: PrimaryMode,
+  locale: StoryLocale = "en",
+): string {
   const modelLabel =
     resolution.providerId && resolution.modelId
       ? `${resolution.providerId}/${resolution.modelId}`
-      : resolution.modelId || resolution.providerId || "未选择模型"
+      : resolution.modelId || resolution.providerId || tr(locale, "No model", "未选择模型")
 
   if (!resolution.presetName) {
-    return `${modelLabel} -> (默认直出)`
+    return `${modelLabel} -> (${tr(locale, "direct preset", "默认直出")})`
   }
   const overlayTag = resolution.overlayName ?? (mode ? MODE_POLICIES[mode].overlayProfile : undefined)
   return overlayTag ? `${modelLabel} -> ${resolution.presetName} [${overlayTag}]` : `${modelLabel} -> ${resolution.presetName}`
@@ -140,14 +153,19 @@ export function formatPresetIndicator(resolution: ActivePresetResolution, mode?:
 export function canWriteWorkspacePath(
   mode: PrimaryMode,
   relativePath: string,
+  locale: StoryLocale = "en",
 ): { readonly allowed: boolean; readonly reason?: string } {
   const normalized = relativePath.replace(/\\/g, "/").replace(/^\.?\//, "")
-  const policy = MODE_POLICIES[mode]
+  const policy = getModePolicy(mode, locale)
 
   if (policy.bodyReadOnly && (normalized === "正文" || normalized.startsWith("正文/"))) {
     return {
       allowed: false,
-      reason: "当前处于 plan（策划排纲）模式，正文/ 目录受物理只读保护，请切换至 write 模式后再落盘正文。",
+      reason: tr(
+        locale,
+        "Plan mode protects manuscript prose as read-only; switch to Write mode before drafting chapters.",
+        "当前处于 plan（策划排纲）模式，正文/ 目录受物理只读保护，请切换至 write 模式后再落盘正文。",
+      ),
     }
   }
 
@@ -159,12 +177,14 @@ export interface ModeControllerOptions {
   readonly initialBranchName?: string
   readonly initialProviderId?: string
   readonly initialModelId?: string
+  readonly initialLocale?: StoryLocale
   readonly presetBindings?: readonly PresetBindingSpec[]
   readonly onModeChange?: (next: PrimaryMode, previous: PrimaryMode) => void
 }
 
 export interface ModeController {
   readonly mode: () => PrimaryMode
+  readonly locale: () => StoryLocale
   readonly policy: () => ModePolicy
   readonly activeBranchName: () => string
   readonly providerId: () => string
@@ -175,6 +195,7 @@ export interface ModeController {
   readonly bodyReadOnlyLocked: () => boolean
   readonly setMode: (next: PrimaryMode) => void
   readonly syncMode: (next: PrimaryMode) => void
+  readonly setLocale: (locale: StoryLocale) => void
   readonly cycleMode: (direction?: 1 | -1) => PrimaryMode
   readonly setActiveBranchName: (name: string) => void
   readonly setModelSelection: (providerId: string, modelId: string) => void
@@ -185,15 +206,16 @@ export interface ModeController {
 
 export function createModeController(options?: ModeControllerOptions): ModeController {
   const [mode, setModeSignal] = createSignal<PrimaryMode>(options?.initialMode ?? "write")
+  const [locale, setLocale] = createSignal<StoryLocale>(options?.initialLocale ?? "en")
   const [activeBranchName, setActiveBranchName] = createSignal<string>(options?.initialBranchName ?? "main")
   const [providerId, setProviderId] = createSignal<string>(options?.initialProviderId ?? "")
   const [modelId, setModelId] = createSignal<string>(options?.initialModelId ?? "")
   const [presetBindings, setPresetBindings] = createSignal<readonly PresetBindingSpec[]>(options?.presetBindings ?? [])
 
-  const policy = createMemo(() => MODE_POLICIES[mode()])
+  const policy = createMemo(() => getModePolicy(mode(), locale()))
   const bodyReadOnlyLocked = createMemo(() => policy().bodyReadOnly)
   const presetResolution = createMemo(() => resolveActivePresetBinding(presetBindings(), providerId(), modelId()))
-  const presetIndicator = createMemo(() => formatPresetIndicator(presetResolution(), mode()))
+  const presetIndicator = createMemo(() => formatPresetIndicator(presetResolution(), mode(), locale()))
 
   const setMode = (next: PrimaryMode) => {
     const prev = mode()
@@ -220,7 +242,7 @@ export function createModeController(options?: ModeControllerOptions): ModeContr
     setModelId(nextModelId)
   }
 
-  const canWritePath = (relativePath: string) => canWriteWorkspacePath(mode(), relativePath)
+  const canWritePath = (relativePath: string) => canWriteWorkspacePath(mode(), relativePath, locale())
 
   const formatStatusLine = (): string => {
     const currentPolicy = policy()
@@ -229,7 +251,7 @@ export function createModeController(options?: ModeControllerOptions): ModeContr
       parts.push(currentPolicy.lockBadge)
     }
     if (currentPolicy.mode === "tavern") {
-      parts.push(`⎇ 分支:${activeBranchName() || "trial"}`)
+      parts.push(`⎇ ${tr(locale(), "Branch", "分支")}:${activeBranchName() || "trial"}`)
     }
     parts.push(presetIndicator())
     return parts.join("  ")
@@ -237,6 +259,7 @@ export function createModeController(options?: ModeControllerOptions): ModeContr
 
   return {
     mode,
+    locale,
     policy,
     activeBranchName,
     providerId,
@@ -247,6 +270,7 @@ export function createModeController(options?: ModeControllerOptions): ModeContr
     bodyReadOnlyLocked,
     setMode,
     syncMode,
+    setLocale,
     cycleMode,
     setActiveBranchName,
     setModelSelection,

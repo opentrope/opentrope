@@ -54,7 +54,8 @@ describe("variable-panel-model: Default Web-Novel Schema & MVU stat_data trees",
 
     const summary = buildDefaultNovelSummary(nextNovel)
     expect(summary).not.toBeNull()
-    expect(summary?.positionText).toContain("第1卷 · 第12章 · 暗流破局")
+    expect(summary?.positionText).toContain("Vol.1 · Ch.12 · 暗流破局")
+    expect(buildDefaultNovelSummary(nextNovel, "zh")?.positionText).toContain("第1卷 · 第12章 · 暗流破局")
     expect(summary?.characterCount).toBe(2)
     expect(summary?.foreshadowingCounts).toEqual({ total: 3, planted: 1, progressed: 1, resolved: 1 })
     expect(summary?.timelineCount).toBe(2)

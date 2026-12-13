@@ -2,14 +2,15 @@
 // OpenTrope — @opentrope/tui-story (AGPL-3.0-only, clean-room implementation)
 // Composable Story Sidebar & Full Story Workbench containers integrating all panels.
 
-import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js"
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js"
 import { TextAttributes } from "@opentui/core"
 import type { FloorBranchController } from "../floor-branch-model"
+import { getSyncBadgeCopy, tr } from "../i18n"
 import type { ModeController } from "../mode-controller"
 import type { OutlineTreeController } from "../outline-tree"
 import type { SwitchPanelController } from "../switch-panel-model"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { StoryPanelTab, StorySyncStatus } from "../types"
+import type { StoryLocale, StoryPanelTab, StorySyncStatus } from "../types"
 import type { VariablePanelController } from "../variable-panel-model"
 import { FloorBranchPanel } from "./floor-branch-panel"
 import { ModeTabBar } from "./mode-tab-bar"
@@ -17,12 +18,20 @@ import { OutlineTreePanel } from "./outline-tree-panel"
 import { SwitchPanel } from "./switch-panel"
 import { VariablePanel } from "./variable-panel"
 
-const WORKBENCH_TABS: ReadonlyArray<{ readonly id: StoryPanelTab; readonly label: string; readonly short: string }> = [
-  { id: "variables", label: "动态变量", short: "变量" },
-  { id: "outline", label: "大纲章节", short: "大纲" },
-  { id: "branches", label: "楼层分支", short: "分支" },
-  { id: "switches", label: "预设开关", short: "开关" },
-]
+const WORKBENCH_TAB_IDS: readonly StoryPanelTab[] = ["variables", "outline", "branches", "switches"]
+
+function workbenchTabLabel(id: StoryPanelTab, locale: StoryLocale, short = false): string {
+  switch (id) {
+    case "variables":
+      return short ? tr(locale, "Vars", "变量") : tr(locale, "Variables", "动态变量")
+    case "outline":
+      return short ? tr(locale, "Outline", "大纲") : tr(locale, "Outline", "大纲章节")
+    case "branches":
+      return short ? tr(locale, "Floors", "分支") : tr(locale, "Branches", "楼层分支")
+    case "switches":
+      return short ? tr(locale, "Switches", "开关") : tr(locale, "Switches", "预设开关")
+  }
+}
 
 export interface StoryPanelsBundle {
   readonly mode: ModeController
@@ -32,21 +41,7 @@ export interface StoryPanelsBundle {
   readonly switches?: SwitchPanelController
   readonly syncStatus?: () => StorySyncStatus
   readonly syncError?: () => string | null
-}
-
-function formatSyncBadge(status: StorySyncStatus): { readonly label: string; readonly tone: "ok" | "warn" | "muted" } {
-  switch (status) {
-    case "connected":
-      return { label: "● 实时同步", tone: "ok" }
-    case "connecting":
-      return { label: "◌ 连接中", tone: "warn" }
-    case "reconnecting":
-      return { label: "◌ 重连中", tone: "warn" }
-    case "offline":
-      return { label: "○ 离线快照", tone: "muted" }
-    default:
-      return { label: "", tone: "muted" }
-  }
+  readonly locale?: () => StoryLocale
 }
 
 export interface StorySidebarProps {
@@ -56,19 +51,28 @@ export interface StorySidebarProps {
   readonly onExpandWorkbench?: (tab: StoryPanelTab) => void
   readonly onOpenStudio?: () => void
   readonly theme?: Partial<StoryThemePalette>
+  readonly locale?: StoryLocale
 }
 
 /**
  * Compact story sidebar panel tailored for OpenCode/OpenTrope `sidebar.content`.
  */
 export function StorySidebar(props: StorySidebarProps) {
+  const locale = () => props.locale ?? props.bundle.locale?.() ?? "en"
+  createEffect(() => {
+    const l = locale()
+    props.bundle.mode.setLocale(l)
+    props.bundle.variables.setLocale(l)
+    props.bundle.branches.setLocale(l)
+    props.bundle.switches?.setLocale(l)
+  })
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const [localTab, setLocalTab] = createSignal<StoryPanelTab>(props.activeTab ?? "variables")
   const activeTab = () => props.activeTab ?? localTab()
   const syncBadge = createMemo(() => {
     const status = props.bundle.syncStatus?.()
-    if (!status) return undefined
-    const badge = formatSyncBadge(status)
+    if (!status || status === "idle") return undefined
+    const badge = getSyncBadgeCopy(status, locale())
     return badge.label ? badge : undefined
   })
 
@@ -82,7 +86,7 @@ export function StorySidebar(props: StorySidebarProps) {
       <box flexDirection="row" justifyContent="space-between" gap={1}>
         <box flexDirection="row" gap={1}>
           <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-            OpenTrope 创作面板
+            {tr(locale(), "OpenTrope Panel", "OpenTrope 创作面板")}
           </text>
           <Show when={syncBadge()}>
             {(badge) => (
@@ -106,7 +110,7 @@ export function StorySidebar(props: StorySidebarProps) {
           {(expand) => (
             <box onMouseUp={() => expand()(activeTab())}>
               <text fg={palette().accentInfo} wrapMode="none">
-                [展开]
+                {tr(locale(), "[Expand]", "[展开]")}
               </text>
             </box>
           )}
@@ -114,23 +118,23 @@ export function StorySidebar(props: StorySidebarProps) {
       </box>
 
       <box flexDirection="row" gap={1} flexWrap="wrap">
-        <For each={WORKBENCH_TABS}>
-          {(tab) => {
-            const active = () => activeTab() === tab.id
+        <For each={WORKBENCH_TAB_IDS}>
+          {(tabId) => {
+            const active = () => activeTab() === tabId
             return (
               <box
-                id={`opentrope-sidebar-tab-${tab.id}`}
+                id={`opentrope-sidebar-tab-${tabId}`}
                 backgroundColor={active() ? palette().accentPlan : palette().bgBadge}
                 paddingLeft={1}
                 paddingRight={1}
-                onMouseUp={() => selectTab(tab.id)}
+                onMouseUp={() => selectTab(tabId)}
               >
                 <text
                   fg={active() ? palette().textInverted : palette().textMuted}
                   attributes={active() ? TextAttributes.BOLD : 0}
                   wrapMode="none"
                 >
-                  {tab.short}
+                  {workbenchTabLabel(tabId, locale(), true)}
                 </text>
               </box>
             )
@@ -140,20 +144,30 @@ export function StorySidebar(props: StorySidebarProps) {
 
       <Switch>
         <Match when={activeTab() === "variables"}>
-          <VariablePanel controller={props.bundle.variables} theme={props.theme} compact maxRows={14} />
+          <VariablePanel controller={props.bundle.variables} theme={props.theme} compact maxRows={14} locale={locale()} />
         </Match>
         <Match when={activeTab() === "outline"}>
-          <OutlineTreePanel controller={props.bundle.outline} theme={props.theme} compact maxRows={16} />
+          <OutlineTreePanel controller={props.bundle.outline} theme={props.theme} compact maxRows={16} locale={locale()} />
         </Match>
         <Match when={activeTab() === "branches"}>
-          <FloorBranchPanel controller={props.bundle.branches} theme={props.theme} compact maxFloors={6} />
+          <FloorBranchPanel controller={props.bundle.branches} theme={props.theme} compact maxFloors={6} locale={locale()} />
         </Match>
         <Match when={activeTab() === "switches"}>
           <Show
             when={props.bundle.switches}
-            fallback={<text fg={palette().textMuted}>当前项目尚未挂载酒馆预设与世界书</text>}
+            fallback={
+              <text fg={palette().textMuted}>
+                {tr(
+                  locale(),
+                  "No tavern preset or worldbook attached yet",
+                  "当前项目尚未挂载酒馆预设与世界书",
+                )}
+              </text>
+            }
           >
-            {(sw) => <SwitchPanel controller={sw()} theme={props.theme} compact onOpenStudio={props.onOpenStudio} />}
+            {(sw) => (
+              <SwitchPanel controller={sw()} theme={props.theme} compact locale={locale()} onOpenStudio={props.onOpenStudio} />
+            )}
           </Show>
         </Match>
       </Switch>
@@ -169,19 +183,28 @@ export interface StoryWorkbenchProps {
   readonly onToggleFullscreen?: () => void
   readonly onOpenStudio?: () => void
   readonly theme?: Partial<StoryThemePalette>
+  readonly locale?: StoryLocale
 }
 
 /**
  * Full-featured interactive Story Workbench panel for split or fullscreen TUI panes.
  */
 export function StoryWorkbench(props: StoryWorkbenchProps) {
+  const locale = () => props.locale ?? props.bundle.locale?.() ?? "en"
+  createEffect(() => {
+    const l = locale()
+    props.bundle.mode.setLocale(l)
+    props.bundle.variables.setLocale(l)
+    props.bundle.branches.setLocale(l)
+    props.bundle.switches?.setLocale(l)
+  })
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const [localTab, setLocalTab] = createSignal<StoryPanelTab>(props.activeTab ?? "variables")
   const activeTab = () => props.activeTab ?? localTab()
   const syncBadge = createMemo(() => {
     const status = props.bundle.syncStatus?.()
-    if (!status) return undefined
-    const badge = formatSyncBadge(status)
+    if (!status || status === "idle") return undefined
+    const badge = getSyncBadgeCopy(status, locale())
     return badge.label ? badge : undefined
   })
 
@@ -206,7 +229,7 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
       <box flexDirection="row" justifyContent="space-between" gap={1}>
         <box flexDirection="row" gap={1}>
           <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-            OpenTrope 写作工作台
+            {tr(locale(), "OpenTrope Writing Workbench", "OpenTrope 写作工作台")}
           </text>
           <Show when={syncBadge()}>
             {(badge) => (
@@ -231,7 +254,7 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
             {(toggleFs) => (
               <box onMouseUp={() => toggleFs()()}>
                 <text fg={palette().accentInfo} wrapMode="none">
-                  [全屏]
+                  {tr(locale(), "[Fullscreen]", "[全屏]")}
                 </text>
               </box>
             )}
@@ -240,7 +263,7 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
             {(closeFn) => (
               <box onMouseUp={() => closeFn()()}>
                 <text fg={palette().textMuted} wrapMode="none">
-                  [关闭 ✕]
+                  {tr(locale(), "[Close ✕]", "[关闭 ✕]")}
                 </text>
               </box>
             )}
@@ -248,26 +271,26 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
         </box>
       </box>
 
-      <ModeTabBar controller={props.bundle.mode} theme={props.theme} />
+      <ModeTabBar controller={props.bundle.mode} theme={props.theme} locale={locale()} />
 
       <box flexDirection="row" gap={1} flexWrap="wrap">
-        <For each={WORKBENCH_TABS}>
-          {(tab, idx) => {
-            const active = () => activeTab() === tab.id
+        <For each={WORKBENCH_TAB_IDS}>
+          {(tabId, idx) => {
+            const active = () => activeTab() === tabId
             return (
               <box
-                id={`opentrope-workbench-tab-${tab.id}`}
+                id={`opentrope-workbench-tab-${tabId}`}
                 backgroundColor={active() ? palette().accentPlan : palette().bgBadge}
                 paddingLeft={1}
                 paddingRight={1}
-                onMouseUp={() => selectTab(tab.id)}
+                onMouseUp={() => selectTab(tabId)}
               >
                 <text
                   fg={active() ? palette().textInverted : palette().textMuted}
                   attributes={active() ? TextAttributes.BOLD : 0}
                   wrapMode="none"
                 >
-                  {`[${idx() + 1}] ${tab.label}`}
+                  {`[${idx() + 1}] ${workbenchTabLabel(tabId, locale(), false)}`}
                 </text>
               </box>
             )
@@ -278,20 +301,30 @@ export function StoryWorkbench(props: StoryWorkbenchProps) {
       <scrollbox flexGrow={1} minHeight={0}>
         <Switch>
           <Match when={activeTab() === "variables"}>
-            <VariablePanel controller={props.bundle.variables} theme={props.theme} />
+            <VariablePanel controller={props.bundle.variables} theme={props.theme} locale={locale()} />
           </Match>
           <Match when={activeTab() === "outline"}>
-            <OutlineTreePanel controller={props.bundle.outline} theme={props.theme} />
+            <OutlineTreePanel controller={props.bundle.outline} theme={props.theme} locale={locale()} />
           </Match>
           <Match when={activeTab() === "branches"}>
-            <FloorBranchPanel controller={props.bundle.branches} theme={props.theme} />
+            <FloorBranchPanel controller={props.bundle.branches} theme={props.theme} locale={locale()} />
           </Match>
           <Match when={activeTab() === "switches"}>
             <Show
               when={props.bundle.switches}
-              fallback={<text fg={palette().textMuted}>当前项目尚未加载预设或世界书配置</text>}
+              fallback={
+                <text fg={palette().textMuted}>
+                  {tr(
+                    locale(),
+                    "No preset or worldbook config loaded in this project",
+                    "当前项目尚未加载预设或世界书配置",
+                  )}
+                </text>
+              }
             >
-              {(sw) => <SwitchPanel controller={sw()} theme={props.theme} onOpenStudio={props.onOpenStudio} />}
+              {(sw) => (
+                <SwitchPanel controller={sw()} theme={props.theme} locale={locale()} onOpenStudio={props.onOpenStudio} />
+              )}
             </Show>
           </Match>
         </Switch>

@@ -7,12 +7,14 @@ import {
   DEFAULT_STORY_THEME,
   isStoryWorkspace,
   scanStoryWorkspace,
+  tr,
   type GreetingOption,
   type PresetBindingSpec,
   type PresetDefinition,
   type PresetPromptBlock,
   type PresetRegexScript,
   type StoryBranchSummary,
+  type StoryLocale,
   type StoryThemePalette,
   type StoryTreeEntry,
   type StoryWorkspaceSummary,
@@ -158,7 +160,7 @@ function parsePresetFromJson(fileName: string, raw: unknown): PresetDefinition |
 /**
  * Safely hydrates OpenTrope workspace panels from disk (`设定/`, `大纲/`, `正文/`, `追踪/`).
  */
-export function loadStoryWorkspaceSnapshot(directory: string): HydratedStoryWorkspace {
+export function loadStoryWorkspaceSnapshot(directory: string, locale: StoryLocale = "en"): HydratedStoryWorkspace {
   const scanned = scanStoryWorkspace(directory)
 
   const rawVars = safeReadJson(path.join(directory, "追踪", "variables.current.json"))
@@ -217,14 +219,19 @@ export function loadStoryWorkspaceSnapshot(directory: string): HydratedStoryWork
         const data =
           cardJson?.data && typeof cardJson.data === "object" ? (cardJson.data as Record<string, unknown>) : cardJson
         if (data && typeof data.first_mes === "string" && data.first_mes.trim()) {
-          greetings.push({ index: 0, label: "默认开场白", rawText: data.first_mes, isPrimary: true })
+          greetings.push({
+            index: 0,
+            label: tr(locale, "Primary Greeting", "默认开场白"),
+            rawText: data.first_mes,
+            isPrimary: true,
+          })
         }
         if (data && Array.isArray(data.alternate_greetings)) {
           data.alternate_greetings.forEach((g, idx) => {
             if (typeof g === "string" && g.trim()) {
               greetings.push({
                 index: idx + 1,
-                label: `备选开局 #${idx + 1}`,
+                label: tr(locale, `Alternate Greeting #${idx + 1}`, `备选开局 #${idx + 1}`),
                 rawText: g,
                 isPrimary: false,
               })

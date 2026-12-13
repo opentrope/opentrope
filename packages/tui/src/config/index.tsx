@@ -259,11 +259,17 @@ export const Info = Schema.Struct({
     description: "Show the release highlights once after OpenTrope updates",
   }),
   mouse: Schema.optional(Schema.Boolean).annotate({ description: "Enable terminal mouse capture" }),
+  locale: Schema.optional(Schema.Literals(["en", "zh"])).annotate({
+    description: "Interface language ('en' or 'zh')",
+  }),
   cursor: Schema.optional(Cursor),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
-export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader" | "mouse" | "session" | "tabs"> & {
+export type Resolved = Omit<
+  Info,
+  "attention" | "cursor" | "keybinds" | "leader" | "locale" | "mouse" | "session" | "tabs"
+> & {
   attention: {
     notifications: boolean
     sound: boolean
@@ -273,6 +279,7 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
   }
   keybinds: TuiKeybind.BindingLookupView
   leader: { timeout: number }
+  locale: "en" | "zh"
   mouse: boolean
   cursor: {
     style: "block" | "underline" | "line" | "default"
@@ -322,6 +329,7 @@ export function resolve(
       bindingDefaults: TuiKeybind.bindingDefaults(),
     }),
     leader: { timeout: input.leader?.timeout ?? 2000 },
+    locale: input.locale ?? "en",
     mouse: input.mouse ?? true,
     cursor: {
       style: input.cursor?.style ?? "block",
@@ -404,6 +412,15 @@ export function useConfig() {
   const value = useContext(ConfigContext)
   if (!value) throw new Error("ConfigProvider is missing")
   return value
+}
+
+export function useOptionalConfig() {
+  return useContext(ConfigContext)
+}
+
+export function useLocale(): () => "en" | "zh" {
+  const config = useOptionalConfig()
+  return () => config?.data.locale ?? "en"
 }
 
 /**

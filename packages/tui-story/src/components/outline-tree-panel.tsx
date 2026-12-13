@@ -5,36 +5,46 @@
 
 import { For, Show, createMemo } from "solid-js"
 import { TextAttributes } from "@opentui/core"
+import { getOutlineCategoryDirLabel, tr } from "../i18n"
 import {
   formatCharCount,
   type OutlineCategoryFilter,
   type OutlineTreeController,
 } from "../outline-tree"
 import { resolveStoryTheme, type StoryThemePalette } from "../theme"
-import type { AssetBadge } from "../types"
+import type { AssetBadge, StoryLocale, StoryTreeEntry } from "../types"
 
 export interface OutlineTreePanelProps {
   readonly controller: OutlineTreeController
   readonly theme?: Partial<StoryThemePalette>
   readonly compact?: boolean
   readonly maxRows?: number
+  readonly locale?: StoryLocale
 }
 
-const FILTER_TABS: ReadonlyArray<{ readonly id: OutlineCategoryFilter; readonly label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "settings", label: "设定" },
-  { id: "outline", label: "大纲" },
-  { id: "chapters", label: "正文" },
-]
+const FILTER_IDS: readonly OutlineCategoryFilter[] = ["all", "settings", "outline", "chapters"]
 
-function assetBadgeLabel(badge: AssetBadge): string {
+function filterLabel(id: OutlineCategoryFilter, locale: StoryLocale): string {
+  switch (id) {
+    case "all":
+      return tr(locale, "All", "全部")
+    case "settings":
+      return tr(locale, "Settings", "设定")
+    case "outline":
+      return tr(locale, "Outline", "大纲")
+    case "chapters":
+      return tr(locale, "Manuscript", "正文")
+  }
+}
+
+function assetBadgeLabel(badge: AssetBadge, locale: StoryLocale): string {
   switch (badge) {
     case "card":
-      return "[角色卡]"
+      return tr(locale, "[Card]", "[角色卡]")
     case "lorebook":
-      return "[世界书]"
+      return tr(locale, "[Lorebook]", "[世界书]")
     case "preset":
-      return "[预设]"
+      return tr(locale, "[Preset]", "[预设]")
     case "json":
       return "[JSON]"
     default:
@@ -42,7 +52,24 @@ function assetBadgeLabel(badge: AssetBadge): string {
   }
 }
 
+function localizedEntryTitle(entry: StoryTreeEntry, summary: ReturnType<OutlineTreeController["summary"]>, locale: StoryLocale): string {
+  if (entry.kind !== "directory") return entry.title
+  const dirLabel = getOutlineCategoryDirLabel(entry.category, locale)
+  if (!dirLabel) return entry.title
+  if (entry.category === "settings_root") {
+    return `${dirLabel} (${summary.settingsCount})`
+  }
+  if (entry.category === "outline_root") {
+    return `${dirLabel} (${summary.outlineCount})`
+  }
+  if (entry.category === "chapters_root") {
+    return `${dirLabel} (${summary.chapterCount}${tr(locale, " ch", "章")} · ${formatCharCount(summary.totalChapterChars, locale)})`
+  }
+  return `${dirLabel} (${entry.children?.length ?? 0})`
+}
+
 export function OutlineTreePanel(props: OutlineTreePanelProps) {
+  const locale = () => props.locale ?? "en"
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const visibleRows = createMemo(() => {
     const all = props.controller.rows()
@@ -53,31 +80,31 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
     <box id="opentrope-outline-panel" flexDirection="column" gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
         <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-          大纲 · 设定 · 章节树
+          {tr(locale(), "Outline · Settings · Manuscript", "大纲 · 设定 · 章节树")}
         </text>
         <text fg={palette().textMuted} wrapMode="none">
-          {`${props.controller.summary().chapterCount}章 · ${formatCharCount(props.controller.summary().totalChapterChars)}`}
+          {`${props.controller.summary().chapterCount}${tr(locale(), " ch", "章")} · ${formatCharCount(props.controller.summary().totalChapterChars, locale())}`}
         </text>
       </box>
 
       <box flexDirection="row" gap={1} flexWrap="wrap">
-        <For each={FILTER_TABS}>
-          {(tab) => {
-            const active = () => props.controller.categoryFilter() === tab.id
+        <For each={FILTER_IDS}>
+          {(tabId) => {
+            const active = () => props.controller.categoryFilter() === tabId
             return (
               <box
-                id={`opentrope-outline-filter-${tab.id}`}
+                id={`opentrope-outline-filter-${tabId}`}
                 backgroundColor={active() ? palette().accentPlan : palette().bgBadge}
                 paddingLeft={1}
                 paddingRight={1}
-                onMouseUp={() => props.controller.setCategoryFilter(tab.id)}
+                onMouseUp={() => props.controller.setCategoryFilter(tabId)}
               >
                 <text
                   fg={active() ? palette().textInverted : palette().textMuted}
                   attributes={active() ? TextAttributes.BOLD : 0}
                   wrapMode="none"
                 >
-                  {tab.label}
+                  {filterLabel(tabId, locale())}
                 </text>
               </box>
             )
@@ -85,14 +112,24 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
         </For>
         <Show when={!props.compact}>
           <text fg={palette().textMuted} wrapMode="none">
-            {`角色${props.controller.summary().characterCount} · 势力${props.controller.summary().factionCount} · 世界观${props.controller.summary().worldCount} · 卷纲${props.controller.summary().volumeCount}`}
+            {locale() === "zh"
+              ? `角色${props.controller.summary().characterCount} · 势力${props.controller.summary().factionCount} · 世界观${props.controller.summary().worldCount} · 卷纲${props.controller.summary().volumeCount}`
+              : `Chars ${props.controller.summary().characterCount} · Factions ${props.controller.summary().factionCount} · World ${props.controller.summary().worldCount} · Volumes ${props.controller.summary().volumeCount}`}
           </text>
         </Show>
       </box>
 
       <Show
         when={visibleRows().length > 0}
-        fallback={<text fg={palette().textMuted}>当前目录未发现 设定/、大纲/ 或 正文/ 文件</text>}
+        fallback={
+          <text fg={palette().textMuted}>
+            {tr(
+              locale(),
+              "No Settings, Outline, or Manuscript files found in this workspace",
+              "当前目录未发现 设定/、大纲/ 或 正文/ 文件",
+            )}
+          </text>
+        }
       >
         <box flexDirection="column" gap={0}>
           <For each={visibleRows()}>
@@ -107,7 +144,8 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
                       : "▶ "
                     : "▫ "
                   : "• "
-              const badge = assetBadgeLabel(row.entry.badge)
+              const badge = assetBadgeLabel(row.entry.badge, locale())
+              const titleText = localizedEntryTitle(row.entry, props.controller.summary(), locale())
 
               return (
                 <box
@@ -136,7 +174,7 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
                     attributes={row.entry.kind === "directory" ? TextAttributes.BOLD : 0}
                     wrapMode="none"
                   >
-                    {`${indent}${prefix}${row.entry.title}`}
+                    {`${indent}${prefix}${titleText}`}
                     <Show when={badge}>
                       <span style={{ fg: palette().accentInfo }}>{` ${badge}`}</span>
                     </Show>
@@ -147,7 +185,7 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
 
                   <Show when={row.entry.kind === "file" && row.entry.charCount !== undefined}>
                     <text fg={palette().accentWrite} wrapMode="none" flexShrink={0}>
-                      {formatCharCount(row.entry.charCount ?? 0)}
+                      {formatCharCount(row.entry.charCount ?? 0, locale())}
                     </text>
                   </Show>
                 </box>

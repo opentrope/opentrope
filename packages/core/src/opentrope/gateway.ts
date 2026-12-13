@@ -103,7 +103,7 @@ export const PROVIDER_TEMPLATES: Readonly<Record<string, ProviderGatewayTemplate
   },
   siliconflow: {
     id: "siliconflow",
-    name: "SiliconFlow (硅基流动)",
+    name: "SiliconFlow",
     description: "SiliconFlow hosted open-weight models (DeepSeek, Qwen, GLM)",
     protocol: "openai-compatible",
     defaultBaseURL: "https://api.siliconflow.cn/v1",
@@ -116,7 +116,7 @@ export const PROVIDER_TEMPLATES: Readonly<Record<string, ProviderGatewayTemplate
   },
   "volcengine-ark": {
     id: "volcengine-ark",
-    name: "Volcano Engine Ark (火山方舟)",
+    name: "Volcano Engine Ark",
     description: "Volcano Engine Ark inference endpoints (Doubao / DeepSeek via Ark)",
     protocol: "openai-compatible",
     defaultBaseURL: "https://ark.cn-beijing.volces.com/api/v3",
@@ -130,7 +130,7 @@ export const PROVIDER_TEMPLATES: Readonly<Record<string, ProviderGatewayTemplate
   },
   "zhipu-coding-plan": {
     id: "zhipu-coding-plan",
-    name: "Zhipu GLM Coding Plan (智谱 Coding Plan)",
+    name: "Zhipu GLM Coding Plan",
     description: "Zhipu BigModel GLM Coding Plan endpoint (OpenAI-compatible; supports Anthropic override)",
     protocol: "openai-compatible",
     defaultBaseURL: "https://open.bigmodel.cn/api/coding/paas/v4",
@@ -144,7 +144,7 @@ export const PROVIDER_TEMPLATES: Readonly<Record<string, ProviderGatewayTemplate
   },
   "bailian-coding-plan": {
     id: "bailian-coding-plan",
-    name: "Qwen / Bailian Coding Plan (阿里云百炼 Coding Plan)",
+    name: "Qwen / Bailian Coding Plan",
     description: "Alibaba Cloud Bailian / DashScope Qwen Coding Plan endpoint",
     protocol: "openai-compatible",
     defaultBaseURL: "https://coding.dashscope.aliyuncs.com/v1",
