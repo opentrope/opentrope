@@ -19,6 +19,7 @@ import {
   StoryWorkbench,
   tr,
   type GreetingOption,
+  type ModeController,
   type OverlayProfile,
   type PresetDefinition,
   type PresetFileOption,
@@ -34,9 +35,11 @@ import {
 import { useOptionalConfig } from "../../config"
 import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
-import { useLocal } from "../../context/local"
+import { useOptionalLocal } from "../../context/local"
+import { DialogModePicker, type SelectableMode } from "./dialog-mode-picker"
 import { DialogOpenTropeConfig, type OpenTropeConfigTab } from "./dialog-opentrope-config"
 import { DialogPresetStudio } from "./dialog-preset-studio"
+import { OpenTropeKeybindIds } from "./keybinds"
 import {
   createStoryLiveBridge,
   type StoryLiveBridge,
@@ -47,10 +50,23 @@ import {
   extractOpenTropeConfig,
   getGlobalStoryModeOverride,
   isStorySessionActive,
+  isTuiLocaleExplicit,
   setGlobalStoryModeOverrideValue,
+  setStorySyncState,
 } from "./state"
 
 const STORY_PANEL_NAME = "story-workbench"
+const STORY_MODE_ORDER: readonly PrimaryMode[] = ["plan", "write", "tavern"]
+
+function parseWorkbenchTabArg(raw: string | undefined): StoryPanelTab | undefined {
+  const clean = raw?.trim().toLowerCase()
+  if (!clean) return undefined
+  if (clean === "variables" || clean === "vars" || clean === "var") return "variables"
+  if (clean === "outline" || clean === "chapters") return "outline"
+  if (clean === "branches" || clean === "floors") return "branches"
+  if (clean === "switches" || clean === "presets" || clean === "lorebook") return "switches"
+  return undefined
+}
 
 export interface StoryRuntimeOptions {
   readonly getConnection?: () => StoryServerConnection | undefined
@@ -74,12 +90,16 @@ export interface StorySessionRuntime {
   readonly activeTab: () => StoryPanelTab
   readonly setActiveTab: (tab: StoryPanelTab) => void
   readonly storyActive: () => boolean
+  readonly setStoryMode: (mode: PrimaryMode) => void
+  readonly setAgent: (id: string) => void
+  readonly syncServerMode: (mode: PrimaryMode, options?: { readonly persistToServer?: boolean }) => void
+  readonly consumePendingModeSync: (mode: PrimaryMode) => boolean
   readonly setModeSynced: (mode: PrimaryMode) => void
   readonly cycleModeSynced: () => PrimaryMode
   readonly refreshWorkspace: (dir?: string) => Promise<boolean>
   readonly attachServerConnection: (connection: StoryServerConnection | undefined) => void
   readonly attachConfigDocuments: (docs: readonly { readonly type: string; readonly info?: unknown }[] | undefined) => void
-  readonly attachAgentSetter: (setter: ((id: string) => void) | undefined) => void
+  readonly attachAgentSetter: (setter: ((id: string) => boolean) | undefined) => void
   readonly setActiveSessionDirectory: (dir: string | undefined) => void
   readonly dispose: () => void
 }
@@ -125,7 +145,8 @@ export function createStoryRuntime(
 
   const hostDataDirect = useContext(DataContext)
   const hostClientDirect = useContext(ClientContext)
-  let attachedAgentSetter: ((id: string) => void) | undefined
+  let attachedAgentSetter: ((id: string) => boolean) | undefined
+  let pendingModeSync: PrimaryMode | undefined
 
   const resolveConnection = (): StoryServerConnection | undefined => {
     const injected = options?.getConnection?.()
@@ -169,18 +190,78 @@ export function createStoryRuntime(
 
   let live!: StoryLiveBridge
 
-  const mode = createModeController({
+  const rawMode = createModeController({
     initialMode: "write",
     initialLocale: locale(),
-    onModeChange(next) {
-      setGlobalStoryModeOverrideValue(true)
-      void live.setModeOnServer(next)
-    },
   })
+
+  const syncServerMode = (next: PrimaryMode, opts?: { readonly persistToServer?: boolean }) => {
+    rawMode.syncMode(next)
+    const sw = switchController()
+    if (sw) sw.setActiveOverlayMode(next)
+    if (opts?.persistToServer !== false) {
+      if (storyActive()) {
+        setGlobalStoryModeOverrideValue(true)
+        void live.setModeOnServer(next)
+      } else {
+        // Persist mode before enabling live SSE/hydration so initial GET /state cannot race ahead of POST /mode.
+        void live.setModeOnServer(next).finally(() => {
+          setGlobalStoryModeOverrideValue(true)
+        })
+      }
+    }
+  }
+
+  const setStoryMode = (next: PrimaryMode) => {
+    syncServerMode(next, { persistToServer: true })
+    if (attachedAgentSetter) {
+      pendingModeSync = next
+      const applied = attachedAgentSetter(next)
+      if (!applied) pendingModeSync = undefined
+    }
+  }
+
+  const setAgent = (id: string) => {
+    if (isPrimaryMode(id)) {
+      setStoryMode(id)
+      return
+    }
+    attachedAgentSetter?.(id)
+  }
+
+  const consumePendingModeSync = (modeId: PrimaryMode): boolean => {
+    if (pendingModeSync === modeId) {
+      pendingModeSync = undefined
+      return true
+    }
+    return false
+  }
+
+  const cycleModeSynced = (): PrimaryMode => {
+    const idx = STORY_MODE_ORDER.indexOf(rawMode.mode())
+    const next = STORY_MODE_ORDER[(idx + 1) % STORY_MODE_ORDER.length]!
+    setStoryMode(next)
+    return next
+  }
+
+  // Wrap mode controller once at the bundle root so StoryWorkbench, StorySidebar,
+  // and StoryComposerModeBar all go through the single source of truth `setStoryMode`.
+  const mode: ModeController = {
+    ...rawMode,
+    setMode(next) {
+      setStoryMode(next)
+    },
+    cycleMode(delta = 1) {
+      const idx = STORY_MODE_ORDER.indexOf(rawMode.mode())
+      const next = STORY_MODE_ORDER[(idx + delta + STORY_MODE_ORDER.length) % STORY_MODE_ORDER.length]!
+      setStoryMode(next)
+      return next
+    },
+  }
 
   const variables = createVariablePanelController({ initialLocale: locale() })
   const outline = createOutlineTreeController({
-    mode: mode.mode,
+    mode: rawMode.mode,
     onSelectFile(entry) {
       context.ui.toast.show({
         variant: "info",
@@ -196,11 +277,11 @@ export function createStoryRuntime(
       { id: "main", name: "main", isMain: true, floorCount: 0, variableDiffCount: 0 },
     ],
     onSwitchBranch(branch) {
-      mode.setActiveBranchName(branch.name)
+      rawMode.setActiveBranchName(branch.name)
       void live.switchBranchOnServer(branch)
     },
     onForkBranch(input) {
-      mode.setActiveBranchName(input.newBranch.name)
+      rawMode.setActiveBranchName(input.newBranch.name)
       void live.forkBranchOnServer(input)
     },
     onSwitchSwipe(input) {
@@ -346,7 +427,7 @@ export function createStoryRuntime(
       setSwitchController(
         createWiredSwitchController({
           preset,
-          initialMode: mode.policy().overlayProfile,
+          initialMode: rawMode.mode(),
           initialWorldbookGroups: input.worldbookGroups,
           initialGreetings: input.greetings,
         }),
@@ -364,7 +445,7 @@ export function createStoryRuntime(
     getConnection: resolveConnection,
     getDirectory: () => activeDirectory() || undefined,
     getLocale: locale,
-    mode,
+    mode: rawMode,
     variables,
     outline,
     branches,
@@ -376,17 +457,21 @@ export function createStoryRuntime(
   })
 
   createEffect(() => {
+    setStorySyncState(live.syncStatus(), live.syncError())
+  })
+
+  createEffect(() => {
     const cfg = configInfo()
-    mode.setPresetBindings(cfg.presetBindings)
+    rawMode.setPresetBindings(cfg.presetBindings)
     if (cfg.defaultMode && !getGlobalStoryModeOverride()) {
-      mode.syncMode(cfg.defaultMode)
+      rawMode.syncMode(cfg.defaultMode)
     }
   })
 
   createEffect(() => {
     const currentModel = context.ui.model.current()
     if (currentModel) {
-      mode.setModelSelection(currentModel.providerID, currentModel.modelID)
+      rawMode.setModelSelection(currentModel.providerID, currentModel.modelID)
     }
   })
 
@@ -418,7 +503,7 @@ export function createStoryRuntime(
 
   const setLocale = (next: StoryLocale) => {
     setLocaleSignal(next)
-    mode.setLocale(next)
+    rawMode.setLocale(next)
     variables.setLocale(next)
     branches.setLocale(next)
     switchController()?.setLocale(next)
@@ -435,21 +520,6 @@ export function createStoryRuntime(
     syncStatus: live.syncStatus,
     syncError: live.syncError,
     locale,
-  }
-
-  const setModeSynced = (next: PrimaryMode) => {
-    mode.setMode(next)
-    attachedAgentSetter?.(next)
-    const sw = switchController()
-    if (sw) sw.setActiveOverlayMode(next === "tavern" ? "tavern" : "write")
-  }
-
-  const cycleModeSynced = (): PrimaryMode => {
-    const next = mode.cycleMode(1)
-    attachedAgentSetter?.(next)
-    const sw = switchController()
-    if (sw) sw.setActiveOverlayMode(next === "tavern" ? "tavern" : "write")
-    return next
   }
 
   const refreshWorkspace = async (directory?: string): Promise<boolean> => {
@@ -470,7 +540,11 @@ export function createStoryRuntime(
     activeTab,
     setActiveTab,
     storyActive,
-    setModeSynced,
+    setStoryMode,
+    setAgent,
+    syncServerMode,
+    consumePendingModeSync,
+    setModeSynced: setStoryMode,
     cycleModeSynced,
     refreshWorkspace,
     attachServerConnection: setAttachedConnection,
@@ -484,8 +558,9 @@ export function createStoryRuntime(
 }
 
 /**
- * Headless connector mounted in the `app` slot (inside `ClientProvider` & `DataProvider`)
- * so the story runtime receives reactive server URL, auth credentials, and host config documents.
+ * Headless connector mounted in the `app` slot (inside `ClientProvider`, `DataProvider`, and `LocalProvider`)
+ * so the story runtime receives reactive server URL, auth credentials, host config documents,
+ * and unified agent/mode synchronization across both Home and Session routes.
  */
 export function StoryRuntimeConnector(props: {
   readonly context: Plugin.Context
@@ -494,6 +569,9 @@ export function StoryRuntimeConnector(props: {
   const clientCtx = useContext(ClientContext)
   const hostData = useContext(DataContext)
   const hostConfig = useOptionalConfig()
+  const local = useOptionalLocal()
+  let legacyLocaleChecked = false
+  let lastObservedAgent: string | undefined
 
   createEffect(() => {
     props.runtime.setLocale(normalizeStoryLocale(hostConfig?.data.locale))
@@ -517,11 +595,56 @@ export function StoryRuntimeConnector(props: {
     const loc = props.context.location ?? props.context.data.location.default()
     const docs = hostData?.location.config.list(loc)
     props.runtime.attachConfigDocuments(docs)
+
+    // One-time legacy fallback: respect legacy `opentrope.locale` when TUI `locale` was never explicitly set.
+    if (!legacyLocaleChecked && docs !== undefined) {
+      legacyLocaleChecked = true
+      const legacyLocale = extractOpenTropeConfig(docs).legacyLocale
+      if (!isTuiLocaleExplicit() && hostConfig?.data.locale === "en" && legacyLocale === "zh") {
+        props.runtime.setLocale("zh")
+        void hostConfig
+          .update((draft) => {
+            if (draft.locale === undefined) draft.locale = "zh"
+          })
+          .catch(() => {})
+      }
+    }
+  })
+
+  // Single source of truth for agent/mode switching across Home AND Session routes (fixes Bugs #2 & #3).
+  createEffect(() => {
+    if (!local) {
+      props.runtime.attachAgentSetter(undefined)
+      return
+    }
+    props.runtime.attachAgentSetter((id) => {
+      if (!local.agent.list().some((a) => a.id === id)) return false
+      const changed = local.agent.current()?.id !== id
+      local.agent.set(id)
+      return changed
+    })
+    onCleanup(() => {
+      props.runtime.attachAgentSetter(undefined)
+    })
+  })
+
+  createEffect(() => {
+    if (!local) return
+    const id = local.agent.current()?.id
+    if (!id || id === lastObservedAgent) return
+    const prev = lastObservedAgent
+    lastObservedAgent = id
+    if (!isPrimaryMode(id)) return
+    if (props.runtime.consumePendingModeSync(id)) return
+    // In non-story coding workspaces, switching to upstream `plan` must not trigger OpenTrope sidecar requests.
+    if (id === "plan" && !props.runtime.storyActive()) return
+    props.runtime.syncServerMode(id, { persistToServer: prev !== undefined })
   })
 
   onCleanup(() => {
     props.runtime.attachServerConnection(undefined)
     props.runtime.attachConfigDocuments(undefined)
+    props.runtime.attachAgentSetter(undefined)
   })
 
   return null
@@ -531,33 +654,16 @@ export function StoryComposerModeBar(props: {
   readonly context: Plugin.Context
   readonly runtime: StorySessionRuntime
   readonly sessionID: string
+  readonly onOpenWorkbench?: () => void
 }) {
-  const local = useLocal()
+  const local = useOptionalLocal()
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
   const directory = createMemo(() => session()?.location.directory ?? props.context.location?.directory)
-  const activeAgentId = createMemo(() => local.agent.current()?.id)
+  const activeAgentId = createMemo(() => local?.agent.current()?.id)
 
   createEffect(() => {
     const dir = directory()
     if (dir) props.runtime.setActiveSessionDirectory(dir)
-  })
-
-  createEffect(() => {
-    props.runtime.attachAgentSetter((id) => {
-      if (local.agent.list().some((a) => a.id === id)) {
-        local.agent.set(id)
-      }
-    })
-    onCleanup(() => {
-      props.runtime.attachAgentSetter(undefined)
-    })
-  })
-
-  createEffect(() => {
-    const id = activeAgentId()
-    if (isPrimaryMode(id) && props.runtime.storyActive()) {
-      props.runtime.bundle.mode.syncMode(id)
-    }
   })
 
   const visible = createMemo(() =>
@@ -575,20 +681,17 @@ export function StoryComposerModeBar(props: {
     <Show when={visible()}>
       <box paddingBottom={1}>
         <Show when={isBuildIsolated()}>
-          <text fg={theme().textMuted}>[build · isolated preset mode]</text>
+          <text fg={theme().textMuted}>
+            {tr(props.runtime.locale(), "[build · isolated preset mode]", "[build · 工程无预设隔离模式]")}
+          </text>
         </Show>
         <ModeTabBar
-          controller={{
-            ...props.runtime.bundle.mode,
-            setMode(next) {
-              props.runtime.setModeSynced(next)
-            },
-          }}
+          controller={props.runtime.bundle.mode}
           theme={theme()}
           locale={props.runtime.locale()}
           compact
-          onOpenWorkbench={() => props.context.ui.panel.open(STORY_PANEL_NAME)}
-          onToggleSidebar={props.runtime.toggleSidebar}
+          onSelectMode={props.runtime.setStoryMode}
+          onOpenWorkbench={props.onOpenWorkbench ?? (() => props.context.ui.panel.open(STORY_PANEL_NAME))}
         />
       </box>
     </Show>
@@ -600,8 +703,9 @@ export function StorySidebarSlot(props: {
   readonly runtime: StorySessionRuntime
   readonly sessionID: string
   readonly onOpenStudio?: () => void
+  readonly onExpandWorkbench?: (tab: StoryPanelTab) => void
 }) {
-  const local = useLocal()
+  const local = useOptionalLocal()
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
   const directory = createMemo(() => session()?.location.directory ?? props.context.location?.directory)
 
@@ -614,7 +718,7 @@ export function StorySidebarSlot(props: {
     () =>
       props.runtime.sidebarOpen() &&
       isStorySessionActive({
-        agentId: local.agent.current()?.id,
+        agentId: local?.agent.current()?.id,
         directory: directory(),
         manualOverride: props.runtime.storyActive(),
       }),
@@ -629,6 +733,10 @@ export function StorySidebarSlot(props: {
         activeTab={props.runtime.activeTab()}
         onTabChange={props.runtime.setActiveTab}
         onExpandWorkbench={(tab) => {
+          if (props.onExpandWorkbench) {
+            props.onExpandWorkbench(tab)
+            return
+          }
           props.runtime.setActiveTab(tab)
           props.context.ui.panel.open(STORY_PANEL_NAME)
         }}
@@ -667,17 +775,42 @@ export default Plugin.define({
       context.ui.dialog.set({ size: "xlarge", centered: true })
     }
 
+    const openModePicker = () => {
+      context.ui.dialog.show(() => (
+        <DialogModePicker
+          currentMode={runtime.bundle.mode.mode()}
+          locale={runtime.locale()}
+          onSelect={(selected: SelectableMode) => {
+            runtime.setAgent(selected)
+          }}
+        />
+      ))
+      context.ui.dialog.set({ size: "medium", centered: true })
+    }
+
     const runtime = createRoot((dispose) => {
       disposeRoot = dispose
       return createStoryRuntime(context, { onOpenStudio: openPresetStudio })
     })
 
     const openWorkbench = (tab?: StoryPanelTab) => {
+      if (tab) runtime.setActiveTab(tab)
+      const opened = context.ui.panel.open(STORY_PANEL_NAME)
+      if (!opened) {
+        context.ui.toast.show({
+          variant: "info",
+          message: tr(
+            runtime.locale(),
+            "Open or start a session first to view the Story Workbench",
+            "请先打开或新建会话再查看写作工作台",
+          ),
+          duration: 3000,
+        })
+        return
+      }
       setGlobalStoryModeOverrideValue(true)
       const dir = context.location?.directory ?? context.data.location.default().directory
       if (dir) void runtime.refreshWorkspace(dir)
-      if (tab) runtime.setActiveTab(tab)
-      context.ui.panel.open(STORY_PANEL_NAME)
     }
 
     context.ui.slot({
@@ -687,13 +820,26 @@ export default Plugin.define({
 
     context.ui.slot({
       prepend: "session.composer.top",
-      render: (props) => <StoryComposerModeBar context={context} runtime={runtime} sessionID={props.sessionID} />,
+      render: (props) => (
+        <StoryComposerModeBar
+          context={context}
+          runtime={runtime}
+          sessionID={props.sessionID}
+          onOpenWorkbench={() => openWorkbench()}
+        />
+      ),
     })
 
     context.ui.slot({
       prepend: "sidebar.content",
       render: (props) => (
-        <StorySidebarSlot context={context} runtime={runtime} sessionID={props.sessionID} onOpenStudio={openPresetStudio} />
+        <StorySidebarSlot
+          context={context}
+          runtime={runtime}
+          sessionID={props.sessionID}
+          onOpenStudio={openPresetStudio}
+          onExpandWorkbench={(tab) => openWorkbench(tab)}
+        />
       ),
     })
 
@@ -705,6 +851,7 @@ export default Plugin.define({
             bundle={runtime.bundle}
             activeTab={runtime.activeTab()}
             onTabChange={runtime.setActiveTab}
+            onSelectMode={runtime.setStoryMode}
             onClose={panel.close}
             onToggleFullscreen={panel.toggleFullscreen}
             onOpenStudio={openPresetStudio}
@@ -719,44 +866,77 @@ export default Plugin.define({
       mode: "global",
       commands: [
         {
+          id: "opentrope.mode.picker",
+          title: tr(runtime.locale(), "Switch mode", "切换模式"),
+          group: "OpenTrope",
+          slash: { name: "mode", arguments: true },
+          palette: true,
+          bind: false,
+          run: (input?: string) => {
+            const arg = input?.trim().toLowerCase()
+            if (!arg) {
+              openModePicker()
+              return
+            }
+            if (arg === "plan" || arg === "write" || arg === "tavern") {
+              runtime.setStoryMode(arg)
+              return
+            }
+            if (arg === "build") {
+              runtime.setAgent("build")
+              return
+            }
+            context.ui.toast.show({
+              variant: "warning",
+              message: tr(
+                runtime.locale(),
+                `Unknown mode "${arg}". Available: plan, write, tavern, build`,
+                `未知模式「${arg}」，可选模式：plan、write、tavern、build`,
+              ),
+              duration: 3000,
+            })
+          },
+        },
+        {
           id: "opentrope.mode.plan",
-          title: tr(runtime.locale(), "OpenTrope: Switch to Plan mode (body read-only)", "OpenTrope: 切换至 Plan 模式 (策划排纲 · 正文只读)"),
+          title: tr(runtime.locale(), "Switch to Plan mode (prose read-only)", "切换至策划模式（正文只读）"),
           group: "OpenTrope",
           palette: true,
           bind: false,
-          run: () => runtime.setModeSynced("plan"),
+          run: () => runtime.setStoryMode("plan"),
         },
         {
           id: "opentrope.mode.write",
-          title: tr(runtime.locale(), "OpenTrope: Switch to Write mode (manuscript prose)", "OpenTrope: 切换至 Write 模式 (正文落盘)"),
+          title: tr(runtime.locale(), "Switch to Write mode (manuscript prose)", "切换至正文模式（成稿落盘）"),
           group: "OpenTrope",
           palette: true,
           bind: false,
-          run: () => runtime.setModeSynced("write"),
+          run: () => runtime.setStoryMode("write"),
         },
         {
           id: "opentrope.mode.tavern",
-          title: tr(runtime.locale(), "OpenTrope: Switch to Tavern mode (branch roleplay)", "OpenTrope: 切换至 Tavern 模式 (剧场推演)"),
+          title: tr(runtime.locale(), "Switch to Tavern mode (branch roleplay)", "切换至剧场模式（分支推演）"),
           group: "OpenTrope",
           palette: true,
           bind: false,
-          run: () => runtime.setModeSynced("tavern"),
+          run: () => runtime.setStoryMode("tavern"),
         },
         {
-          id: "opentrope.mode.cycle",
-          title: tr(runtime.locale(), "OpenTrope: Cycle Story Mode (plan / write / tavern)", "OpenTrope: 轮换创作模式 (plan / write / tavern)"),
+          id: "opentrope.workbench.open",
+          title: tr(runtime.locale(), "Open workbench", "打开工作台"),
           group: "OpenTrope",
+          slash: { name: "workbench", arguments: true },
           palette: true,
           bind: false,
-          run: () => {
-            runtime.cycleModeSynced()
+          run: (input?: string) => {
+            openWorkbench(parseWorkbenchTabArg(input))
           },
         },
         {
           id: "opentrope.sidebar.toggle",
           title: runtime.sidebarOpen()
-            ? tr(runtime.locale(), "OpenTrope: Hide story sidebar panels", "OpenTrope: 隐藏创作侧栏")
-            : tr(runtime.locale(), "OpenTrope: Show story sidebar panels", "OpenTrope: 显示创作侧栏"),
+            ? tr(runtime.locale(), "Hide story sidebar", "隐藏创作侧栏")
+            : tr(runtime.locale(), "Show story sidebar", "显示创作侧栏"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -767,7 +947,7 @@ export default Plugin.define({
         },
         {
           id: "opentrope.sync.refresh",
-          title: tr(runtime.locale(), "OpenTrope: Refresh live story state from server", "OpenTrope: 从服务端刷新故事状态"),
+          title: tr(runtime.locale(), "Refresh story state from server", "从服务端刷新故事状态"),
           group: "OpenTrope",
           palette: true,
           bind: false,
@@ -777,64 +957,30 @@ export default Plugin.define({
           },
         },
         {
-          id: "opentrope.workbench.open",
-          title: tr(runtime.locale(), "OpenTrope: Open Story Workbench", "OpenTrope: 打开写作工作台"),
-          group: "OpenTrope",
-          palette: true,
-          bind: false,
-          run: () => openWorkbench(),
-        },
-        {
-          id: "opentrope.workbench.variables",
-          title: tr(runtime.locale(), "OpenTrope: Open Variable Panel", "OpenTrope: 打开动态变量面板"),
-          group: "OpenTrope",
-          palette: true,
-          bind: false,
-          run: () => openWorkbench("variables"),
-        },
-        {
-          id: "opentrope.workbench.outline",
-          title: tr(runtime.locale(), "OpenTrope: Open Outline & Chapter Tree", "OpenTrope: 打开大纲章节树"),
-          group: "OpenTrope",
-          palette: true,
-          bind: false,
-          run: () => openWorkbench("outline"),
-        },
-        {
-          id: "opentrope.workbench.branches",
-          title: tr(runtime.locale(), "OpenTrope: Open Floor Log & Branches", "OpenTrope: 打开楼层与分支面板"),
-          group: "OpenTrope",
-          palette: true,
-          bind: false,
-          run: () => openWorkbench("branches"),
-        },
-        {
-          id: "opentrope.workbench.switches",
-          title: tr(runtime.locale(), "OpenTrope: Open Preset & Worldbook Switches", "OpenTrope: 打开预设与世界书开关"),
-          group: "OpenTrope",
-          palette: true,
-          bind: false,
-          run: () => openWorkbench("switches"),
-        },
-        {
           id: "opentrope.config.open",
-          title: tr(runtime.locale(), "OpenTrope: Open Config Hub (Providers / Slots / Presets)", "OpenTrope: 打开配置中心（渠道 / 槽位 / 预设绑定）"),
+          title: tr(runtime.locale(), "Providers & Models Hub", "渠道与模型中心"),
           group: "OpenTrope",
-          slash: { name: "opentrope-config" },
+          slash: { name: "hub", aliases: ["opentrope-config"] },
           palette: true,
           bind: false,
           run: () => openConfigHub("providers"),
         },
         {
           id: "opentrope.studio.open",
-          title: tr(runtime.locale(), "OpenTrope: Open Preset Studio", "OpenTrope: 打开预设工坊 (Preset Studio)"),
+          title: tr(runtime.locale(), "Preset Studio", "预设工坊"),
           group: "OpenTrope",
-          slash: { name: "opentrope-studio" },
+          slash: { name: "studio", aliases: ["opentrope-studio"] },
           palette: true,
           bind: false,
           run: () => openPresetStudio(),
         },
       ],
+    }))
+
+    // Bind OpenTrope shortcuts in base mode from TuiKeybind.Definitions (customizable in tui.json).
+    context.keymap.layer(() => ({
+      commands: [],
+      bindings: OpenTropeKeybindIds,
     }))
 
     return () => {

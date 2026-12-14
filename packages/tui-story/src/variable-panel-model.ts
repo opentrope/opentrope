@@ -2,7 +2,7 @@
 // Native Terminal Variable Panel view-model supporting Default Web-Novel Schema
 // and MVU stat_data trees with RFC 6902 diff highlights, search/filter, and HTML degradation.
 
-import { createMemo, createSignal } from "solid-js"
+import { batch, createMemo, createSignal } from "solid-js"
 import { degradeValuePreview } from "./degrader"
 import { getVariableRootLabel, tr } from "./i18n"
 import type {
@@ -82,6 +82,77 @@ export function detectVariableSchemaFlavor(tree: VariableTree): VariableSchemaFl
   if (hasNovelKeys) return "default_novel"
   if (hasStatData) return "mvu_stat_data"
   return "generic"
+}
+
+export function escapeJsonPointerSegment(segment: string): string {
+  return segment.replace(/~/g, "~0").replace(/\//g, "~1")
+}
+
+export function dotPathToJsonPointer(dotPath: string): string {
+  if (!dotPath) return ""
+  const segments: string[] = []
+  for (const part of dotPath.split(".")) {
+    const arrayMatch = /^([^\[]+)((\[\d+\])+)$/.exec(part)
+    if (arrayMatch) {
+      segments.push(arrayMatch[1])
+      for (const idxMatch of arrayMatch[2].matchAll(/\[(\d+)\]/g)) {
+        segments.push(idxMatch[1])
+      }
+      continue
+    }
+    if (/^\[\d+\]$/.test(part)) {
+      segments.push(part.slice(1, -1))
+      continue
+    }
+    segments.push(part)
+  }
+  return `/${segments.map(escapeJsonPointerSegment).join("/")}`
+}
+
+export function isEditableVariableLeaf(node: VariableTreeNode | undefined): boolean {
+  if (!node || node.expandable || node.diffStatus === "removed") return false
+  return (
+    node.valueKind === "string" ||
+    node.valueKind === "number" ||
+    node.valueKind === "boolean" ||
+    node.valueKind === "null"
+  )
+}
+
+export function formatInlineEditSeed(node: VariableTreeNode): string {
+  if (node.valueKind === "null") return "null"
+  if (node.valueKind === "boolean") return node.rawValue ? "true" : "false"
+  if (node.valueKind === "number") return String(node.rawValue)
+  if (node.valueKind === "string") return typeof node.rawValue === "string" ? node.rawValue : String(node.rawValue ?? "")
+  return node.displayValue
+}
+
+const JSON_NUMBER_SCALAR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+
+/**
+ * Parses an inline variable edit string into a typed JSON scalar:
+ * - `"true"` / `"false"` -> boolean
+ * - `"null"` -> null
+ * - valid JSON numeric literal -> number (always when numeric or previously numeric)
+ * - everything else -> string
+ */
+export function parseInlineVariableInput(
+  rawInput: string,
+  previousKind: VariableTreeNode["valueKind"] = "string",
+): unknown {
+  const trimmed = rawInput.trim()
+  if (trimmed === "true") return true
+  if (trimmed === "false") return false
+  if (trimmed === "null") return null
+  if (trimmed.length > 0 && JSON_NUMBER_SCALAR_RE.test(trimmed)) {
+    const parsed = Number(trimmed)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  if (previousKind === "number" && trimmed.length > 0) {
+    const fallbackNum = Number(trimmed)
+    if (Number.isFinite(fallbackNum)) return fallbackNum
+  }
+  return rawInput
 }
 
 export function jsonPointerToDotPath(pointer: string): string {
@@ -405,6 +476,7 @@ export function flattenVariableTree(
   const buildBranch = (
     key: string,
     path: string,
+    jsonPointer: string,
     value: unknown,
     depth: number,
     rootSection: VariableTreeNode["section"],
@@ -441,12 +513,14 @@ export function flattenVariableTree(
 
       for (const childKey of currKeys) {
         const childPath = path ? `${path}.${childKey}` : childKey
-        children.push(buildBranch(childKey, childPath, value[childKey], depth + 1, rootSection))
+        const childPointer = `${jsonPointer}/${escapeJsonPointerSegment(childKey)}`
+        children.push(buildBranch(childKey, childPath, childPointer, value[childKey], depth + 1, rootSection))
       }
       for (const removedKey of removedKeys) {
         const childPath = path ? `${path}.${removedKey}` : removedKey
+        const childPointer = `${jsonPointer}/${escapeJsonPointerSegment(removedKey)}`
         children.push(
-          buildBranch(removedKey, childPath, undefined, depth + 1, rootSection, {
+          buildBranch(removedKey, childPath, childPointer, undefined, depth + 1, rootSection, {
             previousValue: (prevObj as Record<string, unknown>)[removedKey],
           }),
         )
@@ -454,11 +528,12 @@ export function flattenVariableTree(
     } else if (!forcedRemoved && Array.isArray(value)) {
       value.forEach((item, idx) => {
         const childPath = `${path}[${idx}]`
+        const childPointer = `${jsonPointer}/${idx}`
         const itemLabel =
           isPlainObject(item) && (typeof item.title === "string" || typeof item.name === "string" || typeof item.event === "string")
             ? `[${idx}] ${String(item.title ?? item.name ?? item.event)}`
             : `[${idx}]`
-        children.push(buildBranch(itemLabel, childPath, item, depth + 1, rootSection))
+        children.push(buildBranch(itemLabel, childPath, childPointer, item, depth + 1, rootSection))
       })
     }
 
@@ -482,6 +557,7 @@ export function flattenVariableTree(
     const node: VariableTreeNode = {
       id: path,
       path,
+      jsonPointer,
       key,
       label,
       depth,
@@ -531,11 +607,11 @@ export function flattenVariableTree(
 
   const roots: InternalNode[] = []
   for (const k of orderedPresent) {
-    roots.push(buildBranch(k, k, tree[k], 0, resolveSectionTag(k)))
+    roots.push(buildBranch(k, k, `/${escapeJsonPointerSegment(k)}`, tree[k], 0, resolveSectionTag(k)))
   }
   for (const k of removedRootKeys) {
     roots.push(
-      buildBranch(k, k, undefined, 0, resolveSectionTag(k), {
+      buildBranch(k, k, `/${escapeJsonPointerSegment(k)}`, undefined, 0, resolveSectionTag(k), {
         previousValue: options?.previousTree?.[k],
       }),
     )
@@ -563,6 +639,13 @@ export function flattenVariableTree(
   }
 }
 
+export type VariablePatchHandler = (
+  patch: readonly JsonPatchOperation[],
+  summaryNote?: string,
+) => void | Promise<unknown>
+
+export type VariableUndoHandler = () => void | Promise<unknown>
+
 export interface VariablePanelControllerOptions {
   readonly initialTree?: VariableTree
   readonly previousTree?: VariableTree
@@ -570,6 +653,14 @@ export interface VariablePanelControllerOptions {
   readonly initialViewMode?: "tree" | "table"
   readonly initialExpandedPaths?: readonly string[]
   readonly initialLocale?: StoryLocale
+  readonly onPatchVariables?: VariablePatchHandler
+  readonly onUndoVariables?: VariableUndoHandler
+}
+
+export interface VariableEditCommitResult {
+  readonly node: VariableTreeNode
+  readonly value: unknown
+  readonly patch: readonly JsonPatchOperation[]
 }
 
 export interface VariablePanelController {
@@ -586,8 +677,20 @@ export interface VariablePanelController {
   readonly viewMode: () => "tree" | "table"
   readonly selectedIndex: () => number
   readonly selectedNode: () => VariableTreeNode | undefined
+  readonly editingPath: () => string | null
+  readonly editingNode: () => VariableTreeNode | undefined
+  readonly editingDraft: () => string
+  readonly busyAction: () => string | null
+  readonly actionError: () => string | null
+  readonly canPatchVariables: () => boolean
+  readonly canUndoVariables: () => boolean
   readonly setLocale: (locale: StoryLocale) => void
   readonly setSnapshot: (nextTree: VariableTree, opts?: { previousTree?: VariableTree; patches?: readonly JsonPatchOperation[] }) => void
+  readonly setPatchHandlers: (handlers: {
+    readonly onPatchVariables?: VariablePatchHandler
+    readonly onUndoVariables?: VariableUndoHandler
+  }) => void
+  readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
   readonly setSearchQuery: (query: string) => void
   readonly toggleOnlyChanged: () => void
   readonly setViewMode: (mode: "tree" | "table") => void
@@ -596,7 +699,19 @@ export interface VariablePanelController {
   readonly expandAll: () => void
   readonly collapseAll: () => void
   readonly moveSelection: (delta: number) => void
+  readonly selectIndex: (index: number) => void
   readonly toggleSelected: () => void
+  readonly startEditingNode: (node: VariableTreeNode) => boolean
+  readonly startEditingSelected: () => VariableTreeNode | null
+  readonly setEditingDraft: (value: string) => void
+  readonly cancelEditing: () => void
+  readonly commitEditing: (opts?: {
+    readonly draft?: string
+    readonly summaryNote?: string
+    readonly onPatchVariables?: VariablePatchHandler
+  }) => VariableEditCommitResult | null
+  readonly patchVariables: (patch: readonly JsonPatchOperation[], summaryNote?: string) => void
+  readonly undoVariables: (overrideHandler?: VariableUndoHandler) => boolean
 }
 
 function collectExpandablePaths(value: unknown, prefix = "", acc: Set<string> = new Set()): Set<string> {
@@ -630,6 +745,15 @@ export function createVariablePanelController(options?: VariablePanelControllerO
   const [onlyChanged, setOnlyChanged] = createSignal(false)
   const [viewMode, setViewMode] = createSignal<"tree" | "table">(options?.initialViewMode ?? "tree")
   const [selectedIndex, setSelectedIndex] = createSignal(0)
+  const [editingPath, setEditingPath] = createSignal<string | null>(null)
+  const [editingDraft, setEditingDraft] = createSignal("")
+  const [busyAction, setBusyAction] = createSignal<string | null>(null)
+  const [actionError, setActionError] = createSignal<string | null>(null)
+  const [hasPatchHandler, setHasPatchHandler] = createSignal(Boolean(options?.onPatchVariables))
+  const [hasUndoHandler, setHasUndoHandler] = createSignal(Boolean(options?.onUndoVariables))
+
+  let patchHandler: VariablePatchHandler | undefined = options?.onPatchVariables
+  let undoHandler: VariableUndoHandler | undefined = options?.onUndoVariables
 
   const flavor = createMemo(() => detectVariableSchemaFlavor(tree()))
   const summary = createMemo(() => buildDefaultNovelSummary(tree(), locale()))
@@ -653,6 +777,32 @@ export function createVariablePanelController(options?: VariablePanelControllerO
     const clamped = Math.max(0, Math.min(selectedIndex(), list.length - 1))
     return list[clamped]
   })
+  const editingNode = createMemo(() => {
+    const targetPath = editingPath()
+    if (!targetPath) return undefined
+    return nodes().find((n) => n.path === targetPath)
+  })
+
+  const setPatchHandlers = (handlers: {
+    readonly onPatchVariables?: VariablePatchHandler
+    readonly onUndoVariables?: VariableUndoHandler
+  }) => {
+    if ("onPatchVariables" in handlers) {
+      patchHandler = handlers.onPatchVariables
+      setHasPatchHandler(Boolean(handlers.onPatchVariables))
+    }
+    if ("onUndoVariables" in handlers) {
+      undoHandler = handlers.onUndoVariables
+      setHasUndoHandler(Boolean(handlers.onUndoVariables))
+    }
+  }
+
+  const setActionState = (state: { readonly busy?: string | null; readonly error?: string | null }) => {
+    batch(() => {
+      if ("busy" in state) setBusyAction(state.busy ?? null)
+      if ("error" in state) setActionError(state.error ?? null)
+    })
+  }
 
   const setSnapshot = (
     nextTree: VariableTree,
@@ -712,9 +862,76 @@ export function createVariablePanelController(options?: VariablePanelControllerO
     setSelectedIndex((curr) => Math.max(0, Math.min(count - 1, curr + delta)))
   }
 
+  const selectIndex = (index: number) => {
+    const count = nodes().length
+    if (count === 0) {
+      setSelectedIndex(0)
+      return
+    }
+    setSelectedIndex(Math.max(0, Math.min(count - 1, index)))
+  }
+
   const toggleSelected = () => {
     const node = selectedNode()
     if (node?.expandable) toggleExpand(node.path)
+  }
+
+  const startEditingNode = (node: VariableTreeNode): boolean => {
+    if (!isEditableVariableLeaf(node)) return false
+    const idx = nodes().findIndex((n) => n.path === node.path)
+    batch(() => {
+      if (idx >= 0) setSelectedIndex(idx)
+      setEditingPath(node.path)
+      setEditingDraft(formatInlineEditSeed(node))
+      setActionError(null)
+    })
+    return true
+  }
+
+  const startEditingSelected = (): VariableTreeNode | null => {
+    const node = selectedNode()
+    if (!node || !isEditableVariableLeaf(node)) return null
+    startEditingNode(node)
+    return node
+  }
+
+  const cancelEditing = () => {
+    batch(() => {
+      setEditingPath(null)
+      setEditingDraft("")
+    })
+  }
+
+  const patchVariables = (patch: readonly JsonPatchOperation[], summaryNote?: string) => {
+    void patchHandler?.(patch, summaryNote)
+  }
+
+  const commitEditing = (opts?: {
+    readonly draft?: string
+    readonly summaryNote?: string
+    readonly onPatchVariables?: VariablePatchHandler
+  }): VariableEditCommitResult | null => {
+    const node = editingNode()
+    if (!node) {
+      cancelEditing()
+      return null
+    }
+    const rawDraft = opts?.draft !== undefined ? opts.draft : editingDraft()
+    const parsedValue = parseInlineVariableInput(rawDraft, node.valueKind)
+    const patch: readonly JsonPatchOperation[] = [{ op: "replace", path: node.jsonPointer, value: parsedValue }]
+    const summaryNote = opts?.summaryNote ?? "Manual edit"
+    cancelEditing()
+    const handler = opts?.onPatchVariables ?? patchHandler
+    void handler?.(patch, summaryNote)
+    return { node, value: parsedValue, patch }
+  }
+
+  const undoVariables = (overrideHandler?: VariableUndoHandler): boolean => {
+    const handler = overrideHandler ?? undoHandler
+    if (!handler) return false
+    cancelEditing()
+    void handler()
+    return true
   }
 
   return {
@@ -731,8 +948,17 @@ export function createVariablePanelController(options?: VariablePanelControllerO
     viewMode,
     selectedIndex,
     selectedNode,
+    editingPath,
+    editingNode,
+    editingDraft,
+    busyAction,
+    actionError,
+    canPatchVariables: hasPatchHandler,
+    canUndoVariables: hasUndoHandler,
     setLocale,
     setSnapshot,
+    setPatchHandlers,
+    setActionState,
     setSearchQuery,
     toggleOnlyChanged,
     setViewMode,
@@ -741,6 +967,14 @@ export function createVariablePanelController(options?: VariablePanelControllerO
     expandAll,
     collapseAll,
     moveSelection,
+    selectIndex,
     toggleSelected,
+    startEditingNode,
+    startEditingSelected,
+    setEditingDraft,
+    cancelEditing,
+    commitEditing,
+    patchVariables,
+    undoVariables,
   }
 }

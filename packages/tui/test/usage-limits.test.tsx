@@ -60,7 +60,7 @@ test("shows what the workspace's limits leave and why a refused turn stopped", a
     height: 36,
     state: state.path,
     args: { sessionID: session.id },
-    config: { animations: false, tabs: { mode: "off" }, experimental: { "new-designs": true } },
+    config: { animations: false, tabs: { mode: "off" }, show_advanced_commands: true, experimental: { "new-designs": true } },
     fetch: (url) => {
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
@@ -186,7 +186,7 @@ test("/usage lists the Go allowance above the Console limits once the workspace 
       height: 30,
       state: state.path,
       args: { sessionID: session.id },
-      config: { animations: false, tabs: { mode: "off" }, experimental: { "new-designs": true } },
+      config: { animations: false, tabs: { mode: "off" }, show_advanced_commands: true, experimental: { "new-designs": true } },
       fetch: (url) => {
         if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
         if (url.pathname === `/api/session/${session.id}`) return json({ data: session })

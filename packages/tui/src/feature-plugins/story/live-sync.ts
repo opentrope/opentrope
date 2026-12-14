@@ -6,6 +6,7 @@ import {
   createOpenTropeClient,
   OpenTropeApiError,
   type BranchesStateResponse,
+  type ConfigSlotsResponse,
   type OpenTropeClient,
   type OpenTropeEventSubscription,
   type OpenTropeSseEvent,
@@ -19,6 +20,7 @@ import {
   type FloorBranchController,
   type FloorConversionRequest,
   type GreetingOption,
+  type JsonPatchOperation,
   type ModeController,
   type OutlineTreeController,
   type OverlayProfile,
@@ -78,10 +80,17 @@ export interface StoryLiveBridge {
   readonly syncStatus: () => StorySyncStatus
   readonly syncError: () => string | null
   readonly lastEventSeq: () => number
+  readonly resolvedDistillModel: () => string | null
+  readonly resolvedPolishModel: () => string | null
   readonly hydrateAll: (overrideDir?: string) => Promise<boolean>
   readonly connect: (dir: string) => () => void
   readonly disconnect: () => void
   readonly setModeOnServer: (mode: PrimaryMode) => Promise<boolean>
+  readonly patchVariablesOnServer: (
+    patch: readonly JsonPatchOperation[],
+    summaryNote?: string,
+  ) => Promise<boolean>
+  readonly undoVariablesOnServer: () => Promise<boolean>
   readonly forkBranchOnServer: (input: {
     readonly snapshot: ChapterSnapshotSummary
     readonly newBranch: StoryBranchSummary
@@ -119,6 +128,20 @@ export interface StoryLiveBridge {
 
 type SliceName = "state" | "outline" | "branches" | "switches"
 
+function resolveSlotModelKey(res: ConfigSlotsResponse, slot: "planner" | "main"): string | null {
+  const direct = res.effectiveSlots?.[slot]?.trim()
+  if (direct) return direct
+  const previewHit = res.preview
+    ?.find((entry) => entry.requestedSlot === slot && entry.modelKey.trim().length > 0)
+    ?.modelKey.trim()
+  if (previewHit) return previewHit
+  if (slot === "planner") {
+    const mainFallback = res.effectiveSlots?.main?.trim()
+    if (mainFallback) return mainFallback
+  }
+  return null
+}
+
 function formatErrorMessage(error: unknown): string {
   if (error instanceof OpenTropeApiError) {
     return error.message
@@ -133,6 +156,8 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
   const [syncStatus, setSyncStatus] = createSignal<StorySyncStatus>("idle")
   const [syncError, setSyncError] = createSignal<string | null>(null)
   const [lastEventSeq, setLastEventSeq] = createSignal<number>(0)
+  const [resolvedDistillModel, setResolvedDistillModel] = createSignal<string | null>(null)
+  const [resolvedPolishModel, setResolvedPolishModel] = createSignal<string | null>(null)
 
   const initialReconnectMs = Math.max(10, options.reconnect?.initialDelayMs ?? 600)
   const maxReconnectMs = Math.max(initialReconnectMs, options.reconnect?.maxDelayMs ?? 10_000)
@@ -223,6 +248,23 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
   const applySwitchesResponse = (switchesRes: SwitchesStateResponse) => {
     lastSwitchesState = switchesRes
     options.syncSwitches(switchesRes)
+  }
+
+  const refreshConfigSlots = async (overrideDir?: string): Promise<void> => {
+    const resolved = getClient(overrideDir)
+    if (!resolved) return
+    try {
+      const res = await resolved.client.getConfigSlots({ dir: resolved.dir })
+      const distillModel = resolveSlotModelKey(res, "planner")
+      const polishModel = resolveSlotModelKey(res, "main")
+      batch(() => {
+        setResolvedDistillModel(distillModel)
+        setResolvedPolishModel(polishModel)
+        options.branches.setResolvedModels({ distillModel, polishModel })
+      })
+    } catch {
+      // Optional config slots metadata; keep current cached values if endpoint is unavailable
+    }
   }
 
   const hydrateFromDiskFallback = (dir: string) => {
@@ -330,6 +372,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       refreshSlice("branches", dir),
       refreshSlice("switches", dir),
     ])
+    void refreshConfigSlots(dir)
 
     const anySucceeded = results.some(Boolean)
     const allSucceeded = results.every(Boolean)
@@ -388,6 +431,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
       case "opentrope.config.updated": {
         void refreshSlice("switches", dir)
         void refreshSlice("state", dir)
+        void refreshConfigSlots(dir)
         break
       }
     }
@@ -599,12 +643,116 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     }
   }
 
+  const patchVariablesOnServer = async (
+    patch: readonly JsonPatchOperation[],
+    summaryNote?: string,
+  ): Promise<boolean> => {
+    const locale = getLocale()
+    const resolved = requireClientForAction(tr(locale, "Edit Variable", "编辑变量"), (msg) =>
+      options.variables.setActionState({ busy: null, error: msg }),
+    )
+    if (!resolved) return false
+
+    const branchId = options.branches.activeBranchId() || undefined
+    options.variables.setActionState({
+      busy: tr(locale, "Saving variable edit…", "正在保存变量修改…"),
+      error: null,
+    })
+    try {
+      const res = await resolved.client.patchVariables({
+        dir: resolved.dir,
+        ...(branchId ? { branchId } : {}),
+        patch,
+        summaryNote: summaryNote ?? "Manual edit",
+      })
+      options.variables.setSnapshot(res.variables, {
+        ...(res.previousVariables !== undefined ? { previousTree: res.previousVariables } : {}),
+        patches: res.patchFromParent,
+      })
+      hasHydratedVariables = true
+      await refreshSlice("state", resolved.dir)
+      options.variables.setActionState({ busy: null, error: null })
+      options.showToast({
+        variant: "success",
+        message: tr(locale, "Variable updated", "变量已更新"),
+        duration: 2200,
+      })
+      return true
+    } catch (error) {
+      const msg = formatErrorMessage(error)
+      options.variables.setActionState({
+        busy: null,
+        error: `${tr(locale, "Variable edit failed", "变量修改失败")}: ${msg}`,
+      })
+      options.showToast({
+        variant: "error",
+        message: `${tr(locale, "Variable edit failed", "变量修改失败")}: ${msg}`,
+        duration: 3200,
+      })
+      return false
+    }
+  }
+
+  const undoVariablesOnServer = async (): Promise<boolean> => {
+    const locale = getLocale()
+    const resolved = requireClientForAction(tr(locale, "Undo Variable", "撤销变量"), (msg) =>
+      options.variables.setActionState({ busy: null, error: msg }),
+    )
+    if (!resolved) return false
+
+    const branchId = options.branches.activeBranchId() || undefined
+    options.variables.setActionState({
+      busy: tr(locale, "Reverting variable snapshot…", "正在撤销变量快照…"),
+      error: null,
+    })
+    try {
+      const res = await resolved.client.patchVariables({
+        dir: resolved.dir,
+        ...(branchId ? { branchId } : {}),
+        undo: true,
+      })
+      options.variables.setSnapshot(res.variables, {
+        ...(res.previousVariables !== undefined ? { previousTree: res.previousVariables } : {}),
+        patches: res.patchFromParent,
+      })
+      hasHydratedVariables = true
+      await refreshSlice("state", resolved.dir)
+      options.variables.setActionState({ busy: null, error: null })
+      options.showToast({
+        variant: res.undone === false ? "info" : "success",
+        message:
+          res.undone === false
+            ? tr(locale, "No earlier variable snapshot to undo", "没有可撤销的上一版变量快照")
+            : tr(locale, "Reverted to previous variable snapshot", "已撤销至上一版变量快照"),
+        duration: 2400,
+      })
+      return true
+    } catch (error) {
+      const msg = formatErrorMessage(error)
+      options.variables.setActionState({
+        busy: null,
+        error: `${tr(locale, "Variable undo failed", "撤销变量失败")}: ${msg}`,
+      })
+      options.showToast({
+        variant: "error",
+        message: `${tr(locale, "Variable undo failed", "撤销变量失败")}: ${msg}`,
+        duration: 3200,
+      })
+      return false
+    }
+  }
+
+  options.variables.setPatchHandlers({
+    onPatchVariables: patchVariablesOnServer,
+    onUndoVariables: undoVariablesOnServer,
+  })
+
   const forkBranchOnServer = async (input: {
     readonly snapshot: ChapterSnapshotSummary
     readonly newBranch: StoryBranchSummary
   }): Promise<boolean> => {
     const locale = getLocale()
-    const resolved = requireClientForAction(tr(locale, "Fork Branch", "Fork 试戏分支"), (msg) =>
+    const resolved = requireClientForAction(tr(locale, "Fork Branch", "创建试戏分支"), (msg) =>
       options.branches.setActionState({ busy: null, error: msg }),
     )
     if (!resolved) {
@@ -613,7 +761,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     }
 
     options.branches.setActionState({
-      busy: tr(locale, `Forking branch ${input.newBranch.name}…`, `正在 Fork 分支 ${input.newBranch.name}…`),
+      busy: tr(locale, `Forking branch ${input.newBranch.name}…`, `正在创建分支 ${input.newBranch.name}…`),
       error: null,
     })
     try {
@@ -631,7 +779,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
         message: tr(
           locale,
           `Forked branch from chapter snapshot: ${res.branch.name}`,
-          `已从章节快照 Fork 试戏分支: ${res.branch.name}`,
+          `已从章节快照创建试戏分支：${res.branch.name}`,
         ),
         duration: 2800,
       })
@@ -639,10 +787,10 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     } catch (error) {
       const msg = formatErrorMessage(error)
       restoreBranchesFallback()
-      options.branches.setActionState({ busy: null, error: `${tr(locale, "Fork failed", "Fork 失败")}: ${msg}` })
+      options.branches.setActionState({ busy: null, error: `${tr(locale, "Fork failed", "创建分支失败")}: ${msg}` })
       options.showToast({
         variant: "error",
-        message: `${tr(locale, "Branch fork failed", "Fork 分支失败")}: ${msg}`,
+        message: `${tr(locale, "Branch fork failed", "创建分支失败")}: ${msg}`,
         duration: 3400,
       })
       return false
@@ -702,7 +850,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     readonly swipeIndex: number
   }): Promise<boolean> => {
     const locale = getLocale()
-    const resolved = requireClientForAction(tr(locale, "Switch Swipe", "切换 Swipe"), (msg) =>
+    const resolved = requireClientForAction(tr(locale, "Switch Swipe", "切换楼层变体"), (msg) =>
       options.branches.setActionState({ busy: null, error: msg }),
     )
     if (!resolved) {
@@ -711,7 +859,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     }
 
     options.branches.setActionState({
-      busy: tr(locale, "Syncing swipe variant…", "正在同步 Swipe 变体…"),
+      busy: tr(locale, "Syncing swipe variant…", "正在同步楼层变体…"),
       error: null,
     })
     try {
@@ -734,10 +882,10 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     } catch (error) {
       const msg = formatErrorMessage(error)
       restoreBranchesFallback()
-      options.branches.setActionState({ busy: null, error: `${tr(locale, "Swipe sync failed", "Swipe 同步失败")}: ${msg}` })
+      options.branches.setActionState({ busy: null, error: `${tr(locale, "Swipe sync failed", "楼层变体同步失败")}: ${msg}` })
       options.showToast({
         variant: "error",
-        message: `${tr(locale, "Swipe switch failed", "Swipe 切换失败")}: ${msg}`,
+        message: `${tr(locale, "Swipe switch failed", "楼层变体切换失败")}: ${msg}`,
         duration: 3200,
       })
       return false
@@ -829,15 +977,22 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
           branchId: request.branchId,
           fromFloor: request.fromFloor,
           toFloor: request.toFloor,
+          ...(request.useLlm !== undefined ? { useLlm: request.useLlm } : {}),
         })
         await refreshSlice("outline", resolved.dir)
         options.branches.setActionState({ busy: null, error: null })
+        const modeTag =
+          res.usedLlm && res.resolvedModel
+            ? ` [${res.resolvedModel}]`
+            : res.usedLlm === false
+              ? tr(locale, " [local rules]", " [本地规则]")
+              : ""
         options.showToast({
           variant: "success",
           message: tr(
             locale,
-            `Distilled outline (Ch.${res.chapterNumber} · ${res.floorCount} fl) -> ${res.outlinePath}`,
-            `已提炼细纲（第${res.chapterNumber}章 · ${res.floorCount}楼）-> ${res.outlinePath}`,
+            `Distilled outline (Ch.${res.chapterNumber} · ${res.floorCount} fl)${modeTag} -> ${res.outlinePath}`,
+            `已提炼细纲（第${res.chapterNumber}章 · ${res.floorCount}楼）${modeTag} -> ${res.outlinePath}`,
           ),
           duration: 3400,
         })
@@ -854,6 +1009,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
           toFloor: request.toFloor,
           ...(providerId ? { providerId } : {}),
           ...(modelId ? { modelId } : {}),
+          ...(request.useLlm !== undefined ? { useLlm: request.useLlm } : {}),
         })
         await Promise.all([
           refreshSlice("outline", resolved.dir),
@@ -861,12 +1017,18 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
           refreshSlice("state", resolved.dir),
         ])
         options.branches.setActionState({ busy: null, error: null })
+        const modeTag =
+          res.usedLlm && res.resolvedModel
+            ? ` [${res.resolvedModel}]`
+            : res.usedLlm === false
+              ? tr(locale, " [local rules]", " [本地规则]")
+              : ""
         options.showToast({
           variant: "success",
           message: tr(
             locale,
-            `Polished chapter (Ch.${res.chapterNumber}) -> ${res.chapterPath}`,
-            `已润色收编为正文（第${res.chapterNumber}章）-> ${res.chapterPath}`,
+            `Polished chapter (Ch.${res.chapterNumber})${modeTag} -> ${res.chapterPath}`,
+            `已润色收编为正文（第${res.chapterNumber}章）${modeTag} -> ${res.chapterPath}`,
           ),
           duration: 3400,
         })
@@ -920,7 +1082,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
   ): Promise<boolean> => {
     const locale = getLocale()
     const sw = options.getSwitches()
-    const resolved = requireClientForAction(tr(locale, "Save Preset Overlay", "保存预设 Overlay"), (msg) =>
+    const resolved = requireClientForAction(tr(locale, "Save Preset Overlay", "保存预设覆写"), (msg) =>
       sw?.setActionState({ busy: null, error: msg }),
     )
     if (!resolved) {
@@ -932,7 +1094,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     const modeOverlay = bundle[mode]
     if (!modeOverlay) return false
     sw?.setActionState({
-      busy: tr(locale, `Saving ${mode} overlay…`, `正在保存 ${mode} 档无损 Overlay…`),
+      busy: tr(locale, `Saving ${mode} overlay…`, `正在保存 ${mode} 模式预设覆写…`),
       error: null,
     })
 
@@ -954,10 +1116,10 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     } catch (error) {
       const msg = formatErrorMessage(error)
       restoreSwitchesFallback()
-      sw?.setActionState({ busy: null, error: `${tr(locale, "Save overlay failed", "保存 Overlay 失败")}: ${msg}` })
+      sw?.setActionState({ busy: null, error: `${tr(locale, "Save overlay failed", "保存预设覆写失败")}: ${msg}` })
       options.showToast({
         variant: "error",
-        message: `${tr(locale, "Failed to save preset overlay", "保存预设 Overlay 失败")}: ${msg}`,
+        message: `${tr(locale, "Failed to save preset overlay", "保存预设覆写失败")}: ${msg}`,
         duration: 3400,
       })
       return false
@@ -970,14 +1132,14 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
   ): Promise<boolean> => {
     const locale = getLocale()
     const sw = options.getSwitches()
-    const resolved = requireClientForAction(tr(locale, "Save Global Default", "保存全局默认 Overlay"), (msg) =>
+    const resolved = requireClientForAction(tr(locale, "Save Global Default", "保存全局默认预设"), (msg) =>
       sw?.setActionState({ busy: null, error: msg }),
     )
     if (!resolved) return false
     const modeOverlay = bundle[mode]
     if (!modeOverlay) return false
     sw?.setActionState({
-      busy: tr(locale, `Saving ${mode} global default…`, `正在保存 ${mode} 全局默认 Overlay…`),
+      busy: tr(locale, `Saving ${mode} global default…`, `正在保存 ${mode} 模式全局默认…`),
       error: null,
     })
     try {
@@ -1000,7 +1162,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
         message: tr(
           locale,
           `Saved ${bundle.presetName} (${mode}) as global default`,
-          `已将 ${bundle.presetName} (${mode}) 设为全局默认`,
+          `已将 ${bundle.presetName}（${mode} 模式）设为全局默认`,
         ),
         duration: 2800,
       })
@@ -1019,12 +1181,12 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
   ): Promise<boolean> => {
     const locale = getLocale()
     const sw = options.getSwitches()
-    const resolved = requireClientForAction(tr(locale, "Reset Overlay", "重置本档 Overlay"), (msg) =>
+    const resolved = requireClientForAction(tr(locale, "Reset Overlay", "重置本档预设覆写"), (msg) =>
       sw?.setActionState({ busy: null, error: msg }),
     )
     if (!resolved) return false
     sw?.setActionState({
-      busy: tr(locale, `Resetting ${mode} overlay…`, `正在重置 ${mode} 档 Overlay…`),
+      busy: tr(locale, `Resetting ${mode} overlay…`, `正在重置 ${mode} 模式预设覆写…`),
       error: null,
     })
     try {
@@ -1083,7 +1245,7 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     }
 
     sw?.setActionState({
-      busy: tr(locale, "Saving worldbook switches…", "正在保存世界书开关 Overlay…"),
+      busy: tr(locale, "Saving worldbook switches…", "正在保存世界书开关…"),
       error: null,
     })
     try {
@@ -1138,10 +1300,14 @@ export function createStoryLiveBridge(options: StoryLiveBridgeOptions): StoryLiv
     syncStatus,
     syncError,
     lastEventSeq,
+    resolvedDistillModel,
+    resolvedPolishModel,
     hydrateAll,
     connect,
     disconnect,
     setModeOnServer,
+    patchVariablesOnServer,
+    undoVariablesOnServer,
     forkBranchOnServer,
     switchBranchOnServer,
     swipeFloorOnServer,

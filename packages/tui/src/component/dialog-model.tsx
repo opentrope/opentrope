@@ -4,14 +4,17 @@ import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
 import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
-import { DialogIntegration } from "./dialog-integration"
+import { tr } from "@opentrope/tui-story"
 import { DialogVariant } from "./dialog-variant"
+import { Keymap } from "../context/keymap"
+import { DialogModelApplyScope } from "../feature-plugins/story/dialog-model-scope"
+import { DialogOpenTropeConfig } from "../feature-plugins/story/dialog-opentrope-config"
 import * as fuzzysort from "fuzzysort"
 import { useConnected } from "./use-connected"
 import { useData } from "../context/data"
 import { modelPreferenceKey } from "../model-preference"
 import { useLocation } from "../context/location"
-import { useNewDesigns } from "../config"
+import { useLocale, useNewDesigns } from "../config"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 import { Spinner } from "./spinner"
@@ -38,11 +41,12 @@ export function openAfterSignIn(
 export function DialogModel(props: { integrationID?: string }) {
   const local = useLocal()
   const dialog = useDialog()
+  const keymap = Keymap.use()
+  const keymapCommands = Keymap.useCommands()
   const newDesigns = useNewDesigns()
   const connected = useConnected()
 
-  function select(providerID: string, modelID: string) {
-    local.model.set({ providerID, modelID }, { recent: true })
+  function finishSelection() {
     const list = local.model.variant.list()
     const cur = local.model.variant.current()
     if (cur && list.includes(cur)) {
@@ -56,10 +60,31 @@ export function DialogModel(props: { integrationID?: string }) {
     dialog.clear()
   }
 
+  function select(providerID: string, modelID: string) {
+    const activeAgent = local.agent.current()?.id
+    const hasStoryModes = local.agent.list().some((agent) => agent.id === "write" || agent.id === "tavern")
+    if (activeAgent === "write" || activeAgent === "tavern" || (activeAgent === "plan" && hasStoryModes)) {
+      dialog.replace(() => (
+        <DialogModelApplyScope
+          mode={activeAgent}
+          providerID={providerID}
+          modelID={modelID}
+          onDone={finishSelection}
+          onCancel={() => dialog.replace(() => <DialogModel integrationID={props.integrationID} />)}
+        />
+      ))
+      return
+    }
+    local.model.set({ providerID, modelID }, { recent: true })
+    finishSelection()
+  }
+
   function connect() {
-    dialog.replace(() => (
-      <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
-    ))
+    if (keymapCommands().some((command) => command.id === "opentrope.config.open")) {
+      keymap.dispatch("opentrope.config.open")
+      return
+    }
+    dialog.replace(() => <DialogOpenTropeConfig initialTab="providers" />)
   }
 
   return (
@@ -80,6 +105,7 @@ function DialogConnectedModels(props: {
 }) {
   const local = useLocal()
   const newDesigns = useNewDesigns()
+  const locale = useLocale()
   const data = useData()
   const location = useLocation()
   const [query, setQuery] = createSignal("")
@@ -237,12 +263,8 @@ function DialogConnectedModels(props: {
         {
           command: "model.dialog.provider",
           title: newDesigns()
-            ? connected()
-              ? "connect integration"
-              : "view all integrations"
-            : connected()
-              ? "Connect an integration"
-              : "View all integrations",
+            ? tr(locale(), "providers hub", "渠道与模型中心")
+            : tr(locale(), "Providers & Models Hub", "渠道与模型中心"),
           selection: "none",
           onTrigger: props.onConnect,
         },

@@ -6,7 +6,11 @@ import {
   computeVariableDiffMap,
   createVariablePanelController,
   detectVariableSchemaFlavor,
+  dotPathToJsonPointer,
+  escapeJsonPointerSegment,
   flattenVariableTree,
+  isEditableVariableLeaf,
+  parseInlineVariableInput,
 } from "../src/variable-panel-model"
 import type { DefaultNovelState, JsonPatchOperation } from "../src/types"
 
@@ -135,5 +139,91 @@ describe("variable-panel-model: Default Web-Novel Schema & MVU stat_data trees",
     expect(flattened.nodes.some((n) => n.key === "$meta")).toBe(false)
     expect(flattened.nodes.find((n) => n.path === "stat_data.临时状态")?.diffStatus).toBe("removed")
     expect(flattened.diffCounts.removed).toBe(1)
+  })
+
+  test("computes RFC 6901 JSON Pointers, parses inline edit scalars, and dispatches manual patch & undo", () => {
+    expect(escapeJsonPointerSegment("a/b~c")).toBe("a~1b~0c")
+    expect(dotPathToJsonPointer("characters.林尘.assets[1]")).toBe("/characters/林尘/assets/1")
+    expect(dotPathToJsonPointer("foreshadowing[0].status")).toBe("/foreshadowing/0/status")
+
+    expect(parseInlineVariableInput("true", "string")).toBe(true)
+    expect(parseInlineVariableInput("false", "boolean")).toBe(false)
+    expect(parseInlineVariableInput("null", "string")).toBeNull()
+    expect(parseInlineVariableInput("42", "number")).toBe(42)
+    expect(parseInlineVariableInput("-3.5", "string")).toBe(-3.5)
+    expect(parseInlineVariableInput("0012", "string")).toBe("0012")
+    expect(parseInlineVariableInput("青云大殿", "string")).toBe("青云大殿")
+    expect(parseInlineVariableInput("", "string")).toBe("")
+
+    createRoot((dispose) => {
+      try {
+        const patches: Array<{ readonly patch: readonly JsonPatchOperation[]; readonly note?: string }> = []
+        let undoCount = 0
+        const ctrl = createVariablePanelController({
+          initialTree: {
+            position: { chapter: 12, active: true, note: null },
+            "slash/key": { "tilde~val": "hello" },
+            tags: ["alpha", "beta"],
+          },
+          onPatchVariables: (patch, summaryNote) => {
+            patches.push({ patch, note: summaryNote })
+          },
+          onUndoVariables: () => {
+            undoCount += 1
+          },
+        })
+        ctrl.expandAll()
+
+        const rootNode = ctrl.nodes().find((n) => n.path === "position")
+        expect(isEditableVariableLeaf(rootNode)).toBe(false)
+
+        const chapterNode = ctrl.nodes().find((n) => n.path === "position.chapter")!
+        expect(chapterNode.jsonPointer).toBe("/position/chapter")
+        expect(isEditableVariableLeaf(chapterNode)).toBe(true)
+
+        const escapedNode = ctrl.nodes().find((n) => n.jsonPointer === "/slash~1key/tilde~0val")
+        expect(escapedNode).toBeDefined()
+
+        const arrayLeaf = ctrl.nodes().find((n) => n.path === "tags[1]")!
+        expect(arrayLeaf.jsonPointer).toBe("/tags/1")
+
+        // Inline edit lifecycle: start -> draft -> commit
+        expect(ctrl.startEditingNode(chapterNode)).toBe(true)
+        expect(ctrl.editingPath()).toBe("position.chapter")
+        expect(ctrl.editingDraft()).toBe("12")
+
+        ctrl.setEditingDraft("18")
+        const committed = ctrl.commitEditing()
+        expect(committed?.value).toBe(18)
+        expect(committed?.patch).toEqual([{ op: "replace", path: "/position/chapter", value: 18 }])
+        expect(ctrl.editingPath()).toBeNull()
+        expect(patches).toEqual([
+          { patch: [{ op: "replace", path: "/position/chapter", value: 18 }], note: "Manual edit" },
+        ])
+
+        // Cancel editing does not dispatch
+        expect(ctrl.startEditingNode(arrayLeaf)).toBe(true)
+        ctrl.setEditingDraft("gamma")
+        ctrl.cancelEditing()
+        expect(ctrl.editingPath()).toBeNull()
+        expect(patches).toHaveLength(1)
+
+        // Undo dispatches handler cleanly
+        expect(ctrl.undoVariables()).toBe(true)
+        expect(undoCount).toBe(1)
+
+        // setPatchHandlers rewires handlers dynamically (used by live-sync.ts)
+        let rewiredUndo = 0
+        ctrl.setPatchHandlers({
+          onUndoVariables: () => {
+            rewiredUndo += 1
+          },
+        })
+        ctrl.undoVariables()
+        expect(rewiredUndo).toBe(1)
+      } finally {
+        dispose()
+      }
+    })
   })
 })

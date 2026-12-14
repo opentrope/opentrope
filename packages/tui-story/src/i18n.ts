@@ -65,14 +65,14 @@ export function getLocalizedModeCopy(mode: PrimaryMode, locale: StoryLocale = "e
         return {
           label: "正文落盘",
           shortLabel: "write",
-          description: "写章 · 日更 · 回炉 · 审稿 · 去AI味（Stream-to-Disk 推进主线）",
+          description: "写章 · 日更 · 回炉 · 审稿 · 去AI味（主线正文自动落盘）",
           lockBadge: null,
         }
       case "tavern":
         return {
           label: "剧场推演",
           shortLabel: "tavern",
-          description: "CoW 快照分支 · 楼层扮演 · 试戏回滚 · 一键提炼细纲/收编正文",
+          description: "快照分支 · 楼层扮演 · 试戏回滚 · 一键提炼细纲/收编正文",
           lockBadge: null,
         }
     }
@@ -107,21 +107,21 @@ export function getVariableRootLabel(key: string, locale: StoryLocale = "en"): s
   if (locale === "zh") {
     switch (key) {
       case "position":
-        return "位置与时间锚点 (position)"
+        return "位置与时间锚点"
       case "characters":
-        return "角色实时状态 (characters)"
+        return "角色实时状态"
       case "foreshadowing":
-        return "伏笔生命周期 (foreshadowing)"
+        return "伏笔生命周期"
       case "timeline_events":
-        return "时间线事件 (timeline_events)"
+        return "时间线事件"
       case "long_term_constraints":
-        return "长期设定约束 (long_term_constraints)"
+        return "长期设定约束"
       case "next_chapter_commitments":
-        return "下章细纲承诺 (next_chapter_commitments)"
+        return "下章细纲承诺"
       case "reader_info_gap":
-        return "读者信息差 (reader_info_gap)"
+        return "读者信息差"
       case "stat_data":
-        return "MVU 动态变量树 (stat_data)"
+        return "动态变量树"
       default:
         return undefined
     }
@@ -293,13 +293,13 @@ export function getOverlayProfileLabel(mode: OverlayProfile, locale: StoryLocale
   if (locale === "zh") {
     switch (mode) {
       case "plan":
-        return "plan 策划档"
+        return "策划模式"
       case "write":
-        return "write 写书档"
+        return "正文模式"
       case "tavern":
-        return "tavern 推演档"
+        return "剧场模式"
       case "build":
-        return "build 工程档"
+        return "工程模式"
     }
   }
   return mode

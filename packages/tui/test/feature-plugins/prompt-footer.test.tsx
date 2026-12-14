@@ -155,7 +155,7 @@ test("prompt footer can hide details", async () => {
 
     setSessionID(undefined)
     await app.renderOnce()
-    expect(app.captureCharFrame()).not.toContain("shift+tab agents")
+    expect(app.captureCharFrame()).not.toContain("shift+tab modes")
   } finally {
     app.renderer.destroy()
   }
@@ -200,12 +200,12 @@ test("prompt footer can hide shortcut hints", async () => {
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("shift+tab agents")
+    expect(app.captureCharFrame()).toContain("shift+tab modes")
     expect(app.captureCharFrame()).toContain("ctrl+p commands")
 
     setHints(false)
     await app.renderOnce()
-    expect(app.captureCharFrame()).not.toContain("shift+tab agents")
+    expect(app.captureCharFrame()).not.toContain("shift+tab modes")
     expect(app.captureCharFrame()).not.toContain("ctrl+p commands")
   } finally {
     app.renderer.destroy()

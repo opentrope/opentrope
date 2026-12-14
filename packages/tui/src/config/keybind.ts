@@ -4,6 +4,7 @@ import type { KeyEvent, Renderable } from "@opentui/core"
 import type { Binding } from "@opentui/keymap"
 import type { BindingConfig, BindingDefaults } from "@opentui/keymap/extras"
 import { Schema } from "effect"
+import { OpenTropeKeybinds } from "../feature-plugins/story/keybinds"
 
 const KeyStroke = Schema.Struct({
   name: Schema.String,
@@ -45,7 +46,7 @@ const keybind = (value: Definition["default"], description: string): Definition 
 export const Definitions = {
   leader: keybind(LeaderDefault, "Leader key for keybind combinations"),
 
-  "app.exit": keybind("ctrl+c,ctrl+d,<leader>q", "Exit the application"),
+  "app.exit": keybind("ctrl+c,ctrl+d", "Exit the application"),
   "app.clear": keybind("ctrl+l", "Clear the screen in mini"),
   "app.debug": keybind("none", "Toggle debug panel"),
   "app.console": keybind("none", "Toggle console"),
@@ -166,7 +167,6 @@ export const Definitions = {
   "stash.delete": keybind("ctrl+d", "Delete stash entry"),
   "model.dialog.provider": keybind("ctrl+a", "Open provider list from model dialog"),
   "model.dialog.favorite": keybind("ctrl+f", "Toggle model favorite status"),
-  "model.dialog.usage": keybind("ctrl+u", "Open usage limits from model dialog"),
   "model.list": keybind("<leader>m", "List available models"),
   "model.cycle_recent": keybind("f2", "Next recently used model"),
   "model.cycle_recent_reverse": keybind("shift+f2", "Previous recently used model"),
@@ -311,6 +311,7 @@ export const Definitions = {
   "media.pip.toggle": keybind("<leader>p", "Play or pause the picture-in-picture video"),
   "media.pip.expand": keybind("<leader>o", "Open the picture-in-picture video in the media viewer"),
   "media.pip.close": keybind("none", "Close the picture-in-picture video"),
+  ...OpenTropeKeybinds,
 } satisfies Record<string, Definition>
 
 type KeybindName = keyof typeof Definitions

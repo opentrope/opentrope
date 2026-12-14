@@ -317,6 +317,24 @@ describe("switch-panel-model: 100+ preset blocks, non-destructive overlays, worl
         ctrl4.saveAsGlobalDefault("build")
         expect(savedGlobal).toEqual({ mode: "build", count: 1 })
         expect(ctrl4.hasGlobalDefault()).toBe(true)
+
+        // Exposes greetingOptions, convertGreetingToSeed, worldbook stats, and mode/tab cycling
+        ctrl.syncState({
+          greetings: [
+            { index: 0, label: "开场A", rawText: "正文A", isPrimary: true },
+            { index: 1, label: "开场B", rawText: "正文B", isPrimary: false },
+          ],
+          selectedGreetingIndex: 1,
+        })
+        expect(ctrl.greetingOptions()).toHaveLength(2)
+        expect(ctrl.selectedGreetingIndex()).toBe(1)
+        expect(ctrl.convertGreetingToSeed()?.cleanSeedText).toBe("正文B")
+        expect(ctrl.stats().totalWorldbookGroups).toBe(1)
+        expect(ctrl.stats().enabledWorldbookGroups).toBe(1)
+        expect(ctrl.stats().totalWorldbookOptions).toBe(2)
+        expect(ctrl.stats().enabledWorldbookOptions).toBe(1)
+        expect(ctrl.cycleOverlayMode(1)).toBe("build")
+        expect(ctrl.cycleSubTab(1)).toBe("prompts")
       } finally {
         dispose()
       }

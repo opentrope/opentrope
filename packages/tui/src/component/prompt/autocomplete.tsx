@@ -26,7 +26,9 @@ import { useClient } from "../../context/client"
 import { useData } from "../../context/data"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useTuiPaths } from "../../context/runtime"
-import { useConfig, useNewDesigns } from "../../config"
+import { useConfig, useLocale, useNewDesigns, useShowAdvancedCommands } from "../../config"
+import { isCommandHiddenInOpenTrope } from "../../feature-plugins/story/hidden-commands"
+import { translateSlashDescription } from "../../feature-plugins/story/i18n"
 import { useLocation } from "../../context/location"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
@@ -100,6 +102,8 @@ export function Autocomplete(props: {
   const dimensions = useTerminalDimensions()
   const frecency = useFrecency()
   const config = useConfig().data
+  const locale = useLocale()
+  const showAdvanced = useShowAdvancedCommands()
   const newDesigns = useNewDesigns()
   const paths = useTuiPaths()
   const location = useLocation()
@@ -482,14 +486,17 @@ export function Autocomplete(props: {
   }
 
   const commands = createMemo((): AutocompleteOption[] => {
+    const loc = locale()
+    const advanced = showAdvanced()
     const results: AutocompleteOption[] = keymapCommands().flatMap((command) => {
       const slash = command.slash
       if (!slash) return []
+      if (isCommandHiddenInOpenTrope(command.id, advanced)) return []
       return [
         {
           display: `/${slash.name}`,
           aliases: slash.aliases,
-          description: command.description ?? command.title,
+          description: translateSlashDescription(command.id, command.description, command.title, loc),
           onSelect: slash.arguments ? () => insertSlash(slash.name) : command.run,
         },
       ]

@@ -262,13 +262,16 @@ export const Info = Schema.Struct({
   locale: Schema.optional(Schema.Literals(["en", "zh"])).annotate({
     description: "Interface language ('en' or 'zh')",
   }),
+  show_advanced_commands: Schema.optional(Schema.Boolean).annotate({
+    description: "Show advanced upstream commands in the command palette and slash autocomplete",
+  }),
   cursor: Schema.optional(Cursor),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
 export type Resolved = Omit<
   Info,
-  "attention" | "cursor" | "keybinds" | "leader" | "locale" | "mouse" | "session" | "tabs"
+  "attention" | "cursor" | "keybinds" | "leader" | "locale" | "mouse" | "session" | "show_advanced_commands" | "tabs"
 > & {
   attention: {
     notifications: boolean
@@ -280,6 +283,7 @@ export type Resolved = Omit<
   keybinds: TuiKeybind.BindingLookupView
   leader: { timeout: number }
   locale: "en" | "zh"
+  show_advanced_commands: boolean
   mouse: boolean
   cursor: {
     style: "block" | "underline" | "line" | "default"
@@ -330,6 +334,7 @@ export function resolve(
     }),
     leader: { timeout: input.leader?.timeout ?? 2000 },
     locale: input.locale ?? "en",
+    show_advanced_commands: input.show_advanced_commands ?? false,
     mouse: input.mouse ?? true,
     cursor: {
       style: input.cursor?.style ?? "block",
@@ -421,6 +426,11 @@ export function useOptionalConfig() {
 export function useLocale(): () => "en" | "zh" {
   const config = useOptionalConfig()
   return () => config?.data.locale ?? "en"
+}
+
+export function useShowAdvancedCommands(): () => boolean {
+  const config = useOptionalConfig()
+  return () => config?.data.show_advanced_commands ?? false
 }
 
 /**

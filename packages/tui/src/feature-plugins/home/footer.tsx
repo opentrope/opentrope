@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, Match, Show, Switch } from "solid-js"
+import { useShowAdvancedCommands } from "../../config"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { usePlugin } from "../../plugin/context"
 import { Slot } from "../../plugin/render"
@@ -14,13 +15,14 @@ export function homeFooterVisibility(width: number) {
 
 function Mcp(props: { context: Plugin.Context }) {
   const dimensions = useTerminalDimensions()
+  const showAdvanced = useShowAdvancedCommands()
   const visibility = createMemo(() => homeFooterVisibility(dimensions().width))
   const list = createMemo(() => props.context.data.location.mcp.server.list(props.context.location) ?? [])
   const failed = createMemo(() => list().filter((item) => item.status.status === "failed").length)
   const count = createMemo(() => list().filter((item) => item.status.status === "connected").length)
 
   return (
-    <Show when={list().length}>
+    <Show when={list().length && (showAdvanced() || failed() > 0)}>
       <box gap={1} flexDirection="row" flexShrink={0} onMouseUp={() => props.context.keymap.dispatch("mcp.list")}>
         <text fg={props.context.theme.text.base}>
           <Switch>
@@ -41,7 +43,7 @@ function Mcp(props: { context: Plugin.Context }) {
             </Match>
           </Switch>
         </text>
-        <Show when={visibility().mcpCommand}>
+        <Show when={visibility().mcpCommand && showAdvanced()}>
           <text fg={props.context.theme.text.muted}>/mcps</text>
         </Show>
       </box>

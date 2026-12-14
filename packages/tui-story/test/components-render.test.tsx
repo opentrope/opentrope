@@ -209,26 +209,55 @@ describe("OpenTUI Solid components rendering", () => {
     }
   })
 
-  test("renders SwitchPanel with non-destructive overlay badges and auto-suppressed RP blocks", async () => {
+  test("renders SwitchPanel as compact read-only summary with counts, greeting summary, and Preset Studio button", async () => {
     const bundle = createDemoBundle()
-    const app = await testRender(() => <SwitchPanel controller={bundle.switches!} locale="zh" />, {
-      width: 100,
-      height: 20,
-    })
+    let studioOpened = 0
+    const app = await testRender(
+      () => (
+        <SwitchPanel
+          controller={bundle.switches!}
+          locale="zh"
+          onOpenStudio={() => {
+            studioOpened += 1
+          }}
+        />
+      ),
+      {
+        width: 100,
+        height: 20,
+      },
+    )
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
-      expect(frame).toContain("无损 Overlay")
-      expect(frame).toContain("写书自动屏蔽")
-      expect(frame).toContain("白描叙事核心")
+      expect(frame).toContain("预设摘要 · 默认长篇预设")
+      expect(frame).toContain("正文模式")
+      expect(frame).toContain("预设模块: 1/2")
+      expect(frame).toContain("正则脚本: 1/1")
+      expect(frame).toContain("世界书开关组: 1/1")
+      expect(frame).toContain("文风指南: 0/0")
+      expect(frame).toContain("当前开场白 (1/1): 雨夜拜山")
+      expect(frame).toContain("[打开预设工坊]")
+      // Duplicate interactive toggle checklists must not exist in SwitchPanel
+      expect(frame).not.toContain("白描叙事核心")
+      expect(frame).not.toContain("冷峻古风")
+      expect(studioOpened).toBe(0)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
 
-      bundle.switches!.setSubTab("worldbook")
+  test("ModeTabBar omits dead [Sidebar] button even when non-compact with onToggleSidebar", async () => {
+    const bundle = createDemoBundle()
+    const app = await testRender(
+      () => <ModeTabBar controller={bundle.mode} locale="en" compact={false} onToggleSidebar={() => {}} />,
+      { width: 110, height: 6 },
+    )
+    try {
       await app.renderOnce()
-      const wbFrame = app.captureCharFrame()
-      expect(wbFrame).toContain("文风路线")
-      expect(wbFrame).toContain("冷峻古风")
-      expect(wbFrame).toContain("多开局选择器")
-      expect(wbFrame).toContain("转化为第1章细纲种子")
+      const frame = app.captureCharFrame()
+      expect(frame).not.toContain("[Sidebar]")
+      expect(frame).not.toContain("[侧栏开关]")
     } finally {
       app.renderer.destroy()
     }
@@ -259,7 +288,8 @@ describe("OpenTUI Solid components rendering", () => {
     try {
       await wbApp.renderOnce()
       const frame = wbApp.captureCharFrame()
-      expect(frame).toContain("OpenTrope 写作工作台")
+      expect(frame).toContain("OpenTrope 工作台")
+      expect(frame).toContain("楼层与分支")
       expect(frame).toContain("提炼为细纲")
     } finally {
       wbApp.renderer.destroy()
@@ -317,6 +347,15 @@ describe("OpenTUI Solid components rendering", () => {
       await studioApp.renderOnce()
       const styleFrame = studioApp.captureCharFrame()
       expect(styleFrame).toContain("叙事节奏")
+
+      bundle.switches!.setSubTab("worldbook")
+      await studioApp.renderOnce()
+      const wbFrame = studioApp.captureCharFrame()
+      expect(wbFrame).toContain("文风路线")
+      expect(wbFrame).toContain("冷峻古风")
+      expect(wbFrame).toContain("Greetings (1/1)")
+      expect(wbFrame).toContain("雨夜拜山")
+      expect(wbFrame).toContain("[Use as Ch.1 Outline Seed]")
     } finally {
       studioApp.renderer.destroy()
     }
@@ -453,9 +492,9 @@ describe("OpenTUI Solid components rendering", () => {
       setLocale("zh")
       await wbApp.renderOnce()
       const zhWb = wbApp.captureCharFrame()
-      expect(zhWb).toContain("OpenTrope 写作工作台")
+      expect(zhWb).toContain("OpenTrope 工作台")
       expect(zhWb).toContain("● 实时同步")
-      expect(zhWb).toContain("变量面板 · 默认网文变量树")
+      expect(zhWb).toContain("变量 · 默认网文变量树")
 
       await sidebarApp.renderOnce()
       expect(sidebarApp.captureCharFrame()).toContain("OpenTrope 创作面板")

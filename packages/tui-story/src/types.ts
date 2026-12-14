@@ -5,6 +5,7 @@
 export type StoryLocale = "en" | "zh"
 
 export type PrimaryMode = "plan" | "write" | "tavern"
+export type StoryMode = PrimaryMode
 
 export type StoryPanelTab = "variables" | "outline" | "branches" | "switches"
 
@@ -142,6 +143,7 @@ export type VariableDiffStatus = "unchanged" | "added" | "modified" | "removed"
 export interface VariableTreeNode {
   readonly id: string
   readonly path: string
+  readonly jsonPointer: string
   readonly key: string
   readonly label: string
   readonly depth: number
@@ -262,6 +264,7 @@ export interface FloorConversionRequest {
   readonly toFloor: number
   readonly floorNodeIds: readonly string[]
   readonly mergeStrategy?: VariableMergeStrategy
+  readonly useLlm?: boolean
 }
 
 // --- Preset & Worldbook Switches ---

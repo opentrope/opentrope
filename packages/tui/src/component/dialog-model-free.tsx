@@ -1,5 +1,7 @@
 import * as fuzzysort from "fuzzysort"
+import { tr } from "@opentrope/tui-story"
 import { createMemo, createSignal } from "solid-js"
+import { useLocale } from "../config"
 import { useData } from "../context/data"
 import { useLocal } from "../context/local"
 import { useLocation } from "../context/location"
@@ -13,6 +15,7 @@ export function DialogFreeModels(props: {
   onConnect: () => void
 }) {
   const local = useLocal()
+  const locale = useLocale()
   const data = useData()
   const location = useLocation()
   const [query, setQuery] = createSignal("")
@@ -58,7 +61,7 @@ export function DialogFreeModels(props: {
       actions={[
         {
           command: "model.dialog.provider",
-          title: "connect provider",
+          title: tr(locale(), "providers hub", "渠道与模型中心"),
           selection: "none",
           onTrigger: props.onConnect,
         },

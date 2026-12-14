@@ -245,4 +245,69 @@ describe("floor-branch-model: CoW branches, snapshots, swipe < 1/3 >, rollback &
       }
     })
   })
+
+  test("supports P1-5 model confirmation step before Distill and Polish with useLlm flag and branch cycling", () => {
+    createRoot((dispose) => {
+      try {
+        const dispatched: FloorConversionRequest[] = []
+        const ctrl = createFloorBranchController({
+          initialBranches: branches,
+          initialSnapshots: snapshots,
+          initialBranchId: "trial-1",
+          initialFloorsByBranch: { "trial-1": trialFloors },
+          initialResolvedDistillModel: "openai/gpt-4.1-mini",
+          initialResolvedPolishModel: "anthropic/claude-sonnet-4-5",
+          onConversionAction: (req) => dispatched.push(req),
+        })
+
+        expect(ctrl.resolvedDistillModel()).toBe("openai/gpt-4.1-mini")
+        expect(ctrl.resolvedPolishModel()).toBe("anthropic/claude-sonnet-4-5")
+
+        // Requesting distill opens confirmation without dispatching immediately
+        expect(ctrl.requestConversion("extract_outline")).toBe("extract_outline")
+        expect(ctrl.pendingConversion()).toBe("extract_outline")
+        expect(dispatched).toHaveLength(0)
+
+        // Confirm with LLM
+        const llmReq = ctrl.confirmConversion({ useLlm: true })
+        expect(llmReq?.kind).toBe("extract_outline")
+        expect(llmReq?.useLlm).toBe(true)
+        expect(ctrl.pendingConversion()).toBeNull()
+        expect(dispatched).toHaveLength(1)
+
+        // Request polish, then confirm local deterministic rules
+        expect(ctrl.requestConversion("polish_chapter")).toBe("polish_chapter")
+        const localReq = ctrl.confirmConversion({ useLlm: false })
+        expect(localReq?.kind).toBe("polish_chapter")
+        expect(localReq?.useLlm).toBe(false)
+        expect(dispatched).toHaveLength(2)
+
+        // Request distill then cancel
+        expect(ctrl.requestConversion("extract_outline")).toBe("extract_outline")
+        ctrl.cancelConversion()
+        expect(ctrl.pendingConversion()).toBeNull()
+        expect(dispatched).toHaveLength(2)
+
+        // Mutual exclusion with rollback confirmation
+        ctrl.requestConversion("polish_chapter")
+        ctrl.requestRollback(1)
+        expect(ctrl.pendingConversion()).toBeNull()
+        expect(ctrl.pendingRollbackFloor()).toBe(1)
+
+        // Merge variables executes immediately without confirmation
+        expect(ctrl.requestConversion("merge_variables")).toBeNull()
+        expect(dispatched).toHaveLength(3)
+        expect(dispatched[2].kind).toBe("merge_variables")
+
+        // Update resolved models dynamically & cycle branch
+        ctrl.setResolvedModels({ distillModel: null, polishModel: "deepseek/deepseek-chat" })
+        expect(ctrl.resolvedDistillModel()).toBeNull()
+        expect(ctrl.resolvedPolishModel()).toBe("deepseek/deepseek-chat")
+        expect(ctrl.cycleBranch(1)?.id).toBe("main")
+        expect(ctrl.activeBranchId()).toBe("main")
+      } finally {
+        dispose()
+      }
+    })
+  })
 })

@@ -50,7 +50,6 @@ import {
   type TuiApp,
 } from "./context/runtime"
 import { DialogProvider, useDialog } from "./ui/dialog"
-import { DialogIntegration } from "./component/dialog-integration"
 import { ErrorComponent } from "./component/error-component"
 import { PluginRouteMissing } from "./component/plugin-route-missing"
 import { EditorContextProvider } from "./context/editor"
@@ -65,11 +64,13 @@ import { SessionTabsProvider, useSessionTabs } from "./context/session-tabs"
 import { LocationProvider, useLocation } from "./context/location"
 import { LocalProvider, useLocal } from "./context/local"
 import { PermissionProvider } from "./context/permission"
-import { DialogModel, openAfterSignIn } from "./component/dialog-model"
+import { DialogModel } from "./component/dialog-model"
 import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
 import { DialogUsage } from "./component/usage"
-import { DialogStatus } from "./component/dialog-status"
+import { DialogOpenTropeConfig } from "./feature-plugins/story/dialog-opentrope-config"
+import { DialogOpenTropeStatus } from "./feature-plugins/story/dialog-opentrope-status"
+import { setTuiLocaleExplicit } from "./feature-plugins/story/state"
 import { DialogConfig } from "./component/dialog-config"
 import { DialogAbout } from "./component/dialog-about"
 import { DialogDebug } from "./component/dialog-debug"
@@ -221,7 +222,9 @@ export type TuiInput = {
 export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   const log = input.log ?? (() => {})
   const global = yield* Global.Service
-  const config = Config.resolve(yield* Effect.tryPromise(() => input.config.get()), {
+  const rawConfig = yield* Effect.tryPromise(() => input.config.get())
+  setTuiLocaleExplicit(rawConfig.locale !== undefined)
+  const config = Config.resolve(rawConfig, {
     terminalSuspend: process.platform !== "win32",
   })
   const headers = Service.headers(input.server.endpoint)
@@ -1049,13 +1052,15 @@ function App() {
       },
       {
         name: "provider.connect",
-        title: "Connect an integration",
+        title: "Providers & Models Hub",
         suggested: !connected(),
         slash: { name: "connect", aliases: ["login", "auth"] },
         run: () => {
-          dialog.replace(() => (
-            <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
-          ))
+          if (plugins.registered().some((plugin) => plugin.id === "opentrope.story" && plugin.active)) {
+            keymap.dispatch("opentrope.config.open")
+            return
+          }
+          dialog.replace(() => <DialogOpenTropeConfig initialTab="providers" />)
         },
         category: "Integration",
       },
@@ -1085,7 +1090,7 @@ function App() {
         title: "View status",
         slash: { name: "status" },
         run: () => {
-          dialog.replace(() => <DialogStatus />)
+          dialog.replace(() => <DialogOpenTropeStatus />)
         },
         category: "System",
       },

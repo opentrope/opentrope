@@ -24,6 +24,7 @@ import type {
 } from "./types"
 
 export type SwitchSubTab = "prompts" | "regex" | "style" | "worldbook"
+export const SWITCH_SUB_TAB_ORDER: readonly SwitchSubTab[] = ["prompts", "regex", "style", "worldbook"] as const
 export type PromptFilterMode = "all" | "enabled" | "overridden" | "rp_conflict"
 export const OVERLAY_PROFILE_ORDER: readonly OverlayProfile[] = ["plan", "write", "tavern", "build"] as const
 
@@ -378,6 +379,7 @@ export interface SwitchPanelController {
   readonly hasGlobalDefault: () => boolean
   readonly canOpenStudio: () => boolean
   readonly worldbookGroups: () => readonly WorldbookSwitchGroup[]
+  readonly greetingOptions: () => readonly GreetingOption[]
   readonly greetings: () => readonly RenderedGreetingItem[]
   readonly selectedGreetingIndex: () => number
   readonly busyAction: () => string | null
@@ -392,12 +394,18 @@ export interface SwitchPanelController {
     readonly overriddenRegex: number
     readonly totalStyleSections: number
     readonly enabledStyleSections: number
+    readonly totalWorldbookGroups: number
+    readonly enabledWorldbookGroups: number
+    readonly totalWorldbookOptions: number
+    readonly enabledWorldbookOptions: number
   }
   readonly setLocale: (locale: StoryLocale) => void
   readonly syncState: (input: SwitchPanelSyncInput) => void
   readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
   readonly setActiveOverlayMode: (mode: OverlayProfile) => void
+  readonly cycleOverlayMode: (delta?: 1 | -1) => OverlayProfile
   readonly setSubTab: (tab: SwitchSubTab) => void
+  readonly cycleSubTab: (delta?: 1 | -1) => SwitchSubTab
   readonly setSearchQuery: (query: string) => void
   readonly setCategoryFilter: (category: string) => void
   readonly setPromptFilterMode: (filter: PromptFilterMode) => void
@@ -417,6 +425,7 @@ export interface SwitchPanelController {
   readonly nextGreeting: () => void
   readonly prevGreeting: () => void
   readonly convertSelectedGreetingToChapter1Seed: () => Chapter1SeedPayload | null
+  readonly convertGreetingToSeed: () => Chapter1SeedPayload | null
 }
 
 export function createSwitchPanelController(options: SwitchPanelControllerOptions): SwitchPanelController {
@@ -531,6 +540,8 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     const prompts = allPromptRows()
     const regexes = preset().regexScripts.map((s) => resolveEffectiveRegexRow(s, activeOverlay()))
     const styles = styleSections()
+    const wbGroups = worldbookGroups()
+    const wbOptions = wbGroups.flatMap((g) => g.options)
     return {
       totalPrompts: prompts.length,
       enabledPrompts: prompts.filter((r) => r.effectiveEnabled).length,
@@ -541,12 +552,30 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
       overriddenRegex: regexes.filter((r) => r.hasOverride).length,
       totalStyleSections: styles.length,
       enabledStyleSections: styles.filter((s) => s.enabled).length,
+      totalWorldbookGroups: wbGroups.length,
+      enabledWorldbookGroups: wbGroups.filter((g) => g.options.some((o) => o.enabled)).length,
+      totalWorldbookOptions: wbOptions.length,
+      enabledWorldbookOptions: wbOptions.filter((o) => o.enabled).length,
     }
   })
 
   const setActiveOverlayMode = (mode: OverlayProfile) => {
     setActiveOverlayModeSignal(mode)
     setPageIndexSignal(0)
+  }
+
+  const cycleOverlayMode = (delta: 1 | -1 = 1): OverlayProfile => {
+    const idx = OVERLAY_PROFILE_ORDER.indexOf(activeOverlayMode())
+    const next = OVERLAY_PROFILE_ORDER[(idx + delta + OVERLAY_PROFILE_ORDER.length) % OVERLAY_PROFILE_ORDER.length]
+    setActiveOverlayMode(next)
+    return next
+  }
+
+  const cycleSubTab = (delta: 1 | -1 = 1): SwitchSubTab => {
+    const idx = SWITCH_SUB_TAB_ORDER.indexOf(subTab())
+    const next = SWITCH_SUB_TAB_ORDER[(idx + delta + SWITCH_SUB_TAB_ORDER.length) % SWITCH_SUB_TAB_ORDER.length]
+    setSubTab(next)
+    return next
   }
 
   const setSearchQuery = (query: string) => {
@@ -757,6 +786,7 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     hasGlobalDefault,
     canOpenStudio: () => options.onOpenStudio !== undefined,
     worldbookGroups,
+    greetingOptions,
     greetings,
     selectedGreetingIndex,
     busyAction,
@@ -766,7 +796,9 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     syncState,
     setActionState,
     setActiveOverlayMode,
+    cycleOverlayMode,
     setSubTab,
+    cycleSubTab,
     setSearchQuery,
     setCategoryFilter,
     setPromptFilterMode,
@@ -786,5 +818,6 @@ export function createSwitchPanelController(options: SwitchPanelControllerOption
     nextGreeting,
     prevGreeting,
     convertSelectedGreetingToChapter1Seed,
+    convertGreetingToSeed: convertSelectedGreetingToChapter1Seed,
   }
 }

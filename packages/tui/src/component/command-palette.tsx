@@ -4,12 +4,16 @@ import { parseSessionID } from "@opencode/util/session-mention"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { DialogSelect, type DialogSelectRef } from "../ui/dialog-select"
 import { DIALOG_LIST_INSET, type DialogContext } from "../ui/dialog"
+import { tr } from "@opentrope/tui-story"
+import { useLocale, useShowAdvancedCommands } from "../config"
 import { ClientContext } from "../context/client"
 import { DataContext } from "../context/data"
 import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "../context/keymap"
 import { LocationContext } from "../context/location"
 import { RouteContext } from "../context/route"
 import { useTheme } from "../context/theme"
+import { isCommandHiddenInOpenTrope } from "../feature-plugins/story/hidden-commands"
+import { translateCommandGroup, translateCommandTitle, translateSettingMeta } from "../feature-plugins/story/i18n"
 import { Locale } from "../util/locale"
 import { projectName } from "../util/project"
 import { DialogConfig, settingID, settings } from "./dialog-config"
@@ -29,6 +33,8 @@ export function CommandPaletteDialog() {
   const route = useContext(RouteContext)
   const location = useContext(LocationContext)
   const theme = useTheme().surface("dialog")
+  const locale = useLocale()
+  const showAdvanced = useShowAdvancedCommands()
   const [filter, setFilter] = createSignal("")
 
   const sessionID = createMemo(() => {
@@ -94,13 +100,17 @@ export function CommandPaletteDialog() {
   const options = createMemo(() =>
     commands().flatMap((command) => {
       if (!command.id || !command.palette || command.id === COMMAND_PALETTE_COMMAND) return []
+      if (isCommandHiddenInOpenTrope(command.id, showAdvanced())) return []
       const footer = shortcuts.all(command.id)
+      const loc = locale()
+      const title = translateCommandTitle(command.id, command.title, loc)
+      const group = translateCommandGroup(command.group, loc)
       return {
-        title: command.title ?? command.id,
+        title,
         description: command.description,
-        category: command.group,
-        searchText: [command.id, command.description].filter(Boolean).join(" "),
-        searchFooter: [command.group, footer].filter(Boolean).join(" · "),
+        category: group,
+        searchText: [command.id, command.title, command.description].filter(Boolean).join(" "),
+        searchFooter: [group, footer].filter(Boolean).join(" · "),
         footer,
         value: command.id,
         suggested: isSuggestedPaletteCommand(command),
@@ -111,27 +121,45 @@ export function CommandPaletteDialog() {
       }
     }),
   )
-  const settingOptions = settings.map((setting) => ({
-    title: setting.title,
-    category: setting.category,
-    searchText: setting.keywords?.join(" "),
-    searchFooter: `Settings · ${setting.category}`,
-    value: `setting:${settingID(setting)}`,
-    onSelect: (dialog: DialogContext) => {
-      dialog.replace(() => <DialogConfig current={settingID(setting)} />)
-    },
-  }))
+  const settingOptions = createMemo(() => {
+    const loc = locale()
+    const settingsPrefix = tr(loc, "Settings", "设置")
+    return settings.map((setting) => {
+      const id = settingID(setting)
+      const meta = translateSettingMeta(
+        {
+          id,
+          title: setting.title,
+          category: setting.category,
+          description: setting.description,
+          keywords: setting.keywords,
+        },
+        loc,
+      )
+      return {
+        title: meta.title,
+        category: meta.category,
+        searchText: meta.searchText,
+        searchFooter: `${settingsPrefix} · ${meta.category}`,
+        value: `setting:${id}`,
+        onSelect: (dialog: DialogContext) => {
+          dialog.replace(() => <DialogConfig current={id} />)
+        },
+      }
+    })
+  })
 
   let ref: DialogSelectRef<string>
   const list = () => {
-    if (filter() || ref?.filter) return [...sessionOptions(), ...options(), ...settingOptions]
+    if (filter() || ref?.filter) return [...sessionOptions(), ...options(), ...settingOptions()]
+    const suggestedCategory = tr(locale(), "Suggested", "推荐")
     return [
       ...options()
         .filter((option) => option.suggested)
         .map((option) => ({
           ...option,
           value: `suggested:${option.value}`,
-          category: "Suggested",
+          category: suggestedCategory,
         })),
       ...options(),
     ]
@@ -140,15 +168,15 @@ export function CommandPaletteDialog() {
   return (
     <DialogSelect
       ref={(value) => (ref = value)}
-      title="Commands"
+      title={tr(locale(), "Commands", "命令面板")}
       searchInTitle
-      titlePlaceholder="Search commands"
+      titlePlaceholder={tr(locale(), "Search commands", "搜索命令或设置")}
       options={list()}
       onFilter={setFilter}
       noMatchView={
         sessionID() && matched.loading ? (
           <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
-            <text fg={theme.text.muted}>Searching session…</text>
+            <text fg={theme.text.muted}>{tr(locale(), "Searching session…", "正在搜索会话…")}</text>
           </box>
         ) : undefined
       }

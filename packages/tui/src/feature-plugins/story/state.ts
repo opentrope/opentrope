@@ -15,6 +15,7 @@ import {
   type PresetRegexScript,
   type StoryBranchSummary,
   type StoryLocale,
+  type StorySyncStatus,
   type StoryThemePalette,
   type StoryTreeEntry,
   type StoryWorkspaceSummary,
@@ -25,6 +26,9 @@ import {
 const STORY_PROSE_PATH_RE = /(?:^|[/\\])(?:设定|大纲|正文|追踪)(?:[/\\]|$)/
 
 const [globalStoryModeOverride, setGlobalStoryModeOverride] = createSignal(false)
+const [tuiLocaleExplicit, setTuiLocaleExplicitSignal] = createSignal(false)
+const [storySyncStatusSignal, setStorySyncStatusSignal] = createSignal<StorySyncStatus>("idle")
+const [storySyncErrorSignal, setStorySyncErrorSignal] = createSignal<string | null>(null)
 
 export function getGlobalStoryModeOverride(): boolean {
   return globalStoryModeOverride()
@@ -32,6 +36,57 @@ export function getGlobalStoryModeOverride(): boolean {
 
 export function setGlobalStoryModeOverrideValue(active: boolean): void {
   setGlobalStoryModeOverride(active)
+}
+
+export function isTuiLocaleExplicit(): boolean {
+  return tuiLocaleExplicit()
+}
+
+export function setTuiLocaleExplicit(explicit: boolean): void {
+  setTuiLocaleExplicitSignal(explicit)
+}
+
+export function getStorySyncStatus(): StorySyncStatus {
+  return storySyncStatusSignal()
+}
+
+export function getStorySyncError(): string | null {
+  return storySyncErrorSignal()
+}
+
+export function setStorySyncState(status: StorySyncStatus, error: string | null): void {
+  setStorySyncStatusSignal(status)
+  setStorySyncErrorSignal(error)
+}
+
+/**
+ * Detects whether the active workspace is a story workspace where Shift+Tab should cycle
+ * only story primary modes (`plan` / `write` / `tavern`) instead of `build`.
+ */
+export function isStoryWorkspaceForCycle(input: {
+  readonly directory?: string | null
+  readonly configDocuments?: readonly { readonly type: string; readonly info?: unknown }[]
+}): boolean {
+  if (extractOpenTropeConfig(input.configDocuments).defaultMode !== undefined) return true
+  const dir = input.directory?.trim()
+  if (!dir) return false
+  if (isStoryWorkspace(dir)) return true
+  return fs.existsSync(path.join(dir, "设定")) || fs.existsSync(path.join(dir, "追踪", "state.db"))
+}
+
+/**
+ * Filters agents for Shift+Tab cycling: in story workspaces hides `build` from the cycle
+ * while leaving `build` selectable through `/agents` and `/mode`.
+ */
+export function filterCycleAgents<T extends { readonly id: string }>(
+  agents: readonly T[],
+  storyWorkspace: boolean,
+): readonly T[] {
+  if (!storyWorkspace) return agents
+  const hasStoryMode = agents.some((a) => a.id === "plan" || a.id === "write" || a.id === "tavern")
+  if (!hasStoryMode) return agents
+  const filtered = agents.filter((a) => a.id !== "build")
+  return filtered.length > 0 ? filtered : agents
 }
 
 /**
@@ -47,7 +102,12 @@ export function isStorySessionActive(input: {
   if (input.manualOverride) return true
   if (input.agentId === "write" || input.agentId === "tavern") return true
   if (input.hasOpenTropeConfig) return true
-  if (input.directory && isStoryWorkspace(input.directory)) return true
+  if (input.directory) {
+    if (isStoryWorkspace(input.directory)) return true
+    if (fs.existsSync(path.join(input.directory, "设定")) || fs.existsSync(path.join(input.directory, "追踪", "state.db"))) {
+      return true
+    }
+  }
   return false
 }
 
@@ -257,16 +317,20 @@ export function loadStoryWorkspaceSnapshot(directory: string, locale: StoryLocal
 }
 
 /**
- * Extracts OpenTrope preset bindings from the active location's OpenCode/OpenTrope config documents.
+ * Extracts OpenTrope preset bindings, default mode, and legacy locale from the active location's config documents.
  */
 export function extractOpenTropeConfig(configDocuments: readonly { readonly type: string; readonly info?: unknown }[] | undefined): {
   readonly configured: boolean
   readonly defaultMode?: "plan" | "write" | "tavern"
+  readonly legacyLocale?: "en" | "zh"
+  readonly settlement?: "auto" | "inline-only" | "off"
   readonly presetBindings: readonly PresetBindingSpec[]
 } {
   if (!configDocuments) return { configured: false, presetBindings: [] }
   let configured = false
   let defaultMode: "plan" | "write" | "tavern" | undefined
+  let legacyLocale: "en" | "zh" | undefined
+  let settlement: "auto" | "inline-only" | "off" | undefined
   let presetBindings: readonly PresetBindingSpec[] = []
 
   for (const doc of configDocuments) {
@@ -278,10 +342,16 @@ export function extractOpenTropeConfig(configDocuments: readonly { readonly type
     if (rec.mode === "plan" || rec.mode === "write" || rec.mode === "tavern") {
       defaultMode = rec.mode
     }
+    if (rec.locale === "en" || rec.locale === "zh") {
+      legacyLocale = rec.locale
+    }
+    if (rec.settlement === "auto" || rec.settlement === "inline-only" || rec.settlement === "off") {
+      settlement = rec.settlement
+    }
     if (Array.isArray(rec.preset_bindings)) {
       presetBindings = rec.preset_bindings as PresetBindingSpec[]
     }
   }
 
-  return { configured, defaultMode, presetBindings }
+  return { configured, defaultMode, legacyLocale, settlement, presetBindings }
 }

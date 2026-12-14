@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createMemo, onCleanup, useContext } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -26,8 +26,9 @@ import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
 import { parse } from "../util/model"
+import { filterCycleAgents, isStoryWorkspaceForCycle } from "../feature-plugins/story/state"
 
-export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+const localContext = createSimpleContext({
   name: "Local",
   init: () => {
     const data = useData()
@@ -74,6 +75,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const agents = createMemo(() => primaryAgents().filter((agent) => !agent.hidden))
       const visibleAgents = createMemo(() =>
         (data.location.agent.list(location.ref) ?? []).filter((agent) => !agent.hidden),
+      )
+      const cycleAgents = createMemo(() =>
+        filterCycleAgents(
+          agents(),
+          isStoryWorkspaceForCycle({
+            directory: location.current?.directory ?? location.ref?.directory,
+            configDocuments: data.location.config.list(location.ref),
+          }),
+        ),
       )
       const [agentStore, setAgentStore] = createStore({
         current: undefined as string | undefined,
@@ -125,18 +135,19 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             if (route.data.type === "session") setAgentStore("draftBySession", route.data.sessionID, { agent: id })
             // Retain both selections while agent and model commits arrive separately.
             const selected = changed && route.data.type === "session" ? model.current() : undefined
-            if (selected) model.set(selected)
+            if (selected) model.set(selected, { explicit: false })
           })
         },
         move(direction: 1 | -1) {
           batch(() => {
             const current = this.current()
-            if (!current) return
-            let next = agents().findIndex((agent) => agent.id === current.id) + direction
-            if (next < 0) next = agents().length - 1
-            if (next >= agents().length) next = 0
-            const value = agents()[next]
-            this.set(value.id)
+            const list = cycleAgents()
+            if (!current || list.length === 0) return
+            let next = list.findIndex((agent) => agent.id === current.id) + direction
+            if (next < 0) next = list.length - 1
+            if (next >= list.length) next = 0
+            const value = list[next]
+            if (value) this.set(value.id)
           })
         },
         color(id: string) {
@@ -163,10 +174,17 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const [selectionState, setSelectionState] = createStore<{
         newSessionModelByLocationAgent: Record<string, ModelPreferenceModel | undefined>
         selectionBySessionAgent: Record<string, Record<string, ModelSelection | undefined> | undefined>
+        explicitOverrideBySessionAgent: Record<string, Record<string, boolean | undefined> | undefined>
+        explicitOverrideByLocationAgent: Record<string, boolean | undefined>
       }>({
         newSessionModelByLocationAgent: {},
         selectionBySessionAgent: {},
+        explicitOverrideBySessionAgent: {},
+        explicitOverrideByLocationAgent: {},
       })
+
+      const isStoryModeAgent = (agentID: string) =>
+        agentID === "plan" || agentID === "write" || agentID === "tavern"
 
       const repository = createModelPreferenceRepository(path.join(paths.state, "model.json"))
       const pendingSelectionCommits = new Map<string, { agentID: string; selection: string }>()
@@ -225,7 +243,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       const newSessionModel = createMemo(() => {
         const a = agent.current()
+        const followsSlot =
+          a !== undefined &&
+          isStoryModeAgent(a.id) &&
+          !selectionState.explicitOverrideByLocationAgent[locationAgentKey(a.id)]
         return getFirstValidModel(
+          () => (followsSlot && a.model ? { providerID: a.model.providerID, modelID: a.model.id } : undefined),
           () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)],
           () => a?.model && { providerID: a.model.providerID, modelID: a.model.id },
           fallbackModel,
@@ -284,6 +307,23 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const selected =
           selectionState.selectionBySessionAgent[sessionID]?.[current.id] ??
           (!session?.agent || session.agent === current.id ? durableSelection(sessionID) : undefined)
+        const slotModel =
+          isStoryModeAgent(current.id) &&
+          !selectionState.explicitOverrideBySessionAgent[sessionID]?.[current.id] &&
+          current.model
+            ? { providerID: current.model.providerID, modelID: current.model.id }
+            : undefined
+        if (slotModel && isModelValid(slotModel)) {
+          if (selected && selected.providerID === slotModel.providerID && selected.modelID === slotModel.modelID) {
+            const info = models()?.find((item) => item.providerID === selected.providerID && item.id === selected.modelID)
+            return {
+              ...selected,
+              variant:
+                !info || info.variants.some((variant) => variant.id === selected.variant) ? selected.variant : undefined,
+            }
+          }
+          return preferredSelection(slotModel)
+        }
         if (selected) {
           const info = models()?.find((item) => item.providerID === selected.providerID && item.id === selected.modelID)
           return {
@@ -319,7 +359,29 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         )
       }
 
-      function selectModel(model: ModelPreferenceModel) {
+      function markExplicitOverride(agentID: string, value: boolean) {
+        if (route.data.type === "session") {
+          setSelectionState("explicitOverrideBySessionAgent", route.data.sessionID, {
+            ...selectionState.explicitOverrideBySessionAgent[route.data.sessionID],
+            [agentID]: value || undefined,
+          })
+          return
+        }
+        setSelectionState("explicitOverrideByLocationAgent", locationAgentKey(agentID), value || undefined)
+      }
+
+      function hasExplicitOverride(sessionID?: string, agentID?: string) {
+        const targetAgent = agentID ?? agent.current()?.id
+        if (!targetAgent) return false
+        const sid = sessionID ?? (route.data.type === "session" ? route.data.sessionID : undefined)
+        if (sid) return Boolean(selectionState.explicitOverrideBySessionAgent[sid]?.[targetAgent])
+        return Boolean(selectionState.explicitOverrideByLocationAgent[locationAgentKey(targetAgent)])
+      }
+
+      function selectModel(model: ModelPreferenceModel, explicit = true) {
+        const currentAgent = agent.current()
+        if (!currentAgent) return false
+        if (explicit) markExplicitOverride(currentAgent.id, true)
         if (route.data.type === "session") {
           const sessionID = route.data.sessionID
           const current = sessionSelection(sessionID)
@@ -331,9 +393,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           )
           return true
         }
-        const current = agent.current()
-        if (!current) return false
-        setSelectionState("newSessionModelByLocationAgent", locationAgentKey(current.id), model)
+        setSelectionState("newSessionModelByLocationAgent", locationAgentKey(currentAgent.id), model)
         return true
       }
 
@@ -362,6 +422,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         event.on("session.deleted", (evt) => {
           pendingSelectionCommits.delete(evt.data.sessionID)
           setSelectionState("selectionBySessionAgent", evt.data.sessionID, undefined)
+          setSelectionState("explicitOverrideBySessionAgent", evt.data.sessionID, undefined)
         }),
       )
 
@@ -466,13 +527,32 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           setPreferences("recent", recentModels(next, preferences.recent))
           void repository.addRecent(next).catch(() => undefined)
         },
-        set(model: { providerID: string; modelID: string }, options?: { recent?: boolean }) {
+        set(model: { providerID: string; modelID: string }, options?: { recent?: boolean; explicit?: boolean }) {
           batch(() => {
             if (!isModelValid(model)) return
-            if (!selectModel(model)) return
+            if (!selectModel(model, options?.explicit !== false)) return
             if (options?.recent) {
               setPreferences("recent", recentModels(model, preferences.recent))
               void repository.addRecent(model).catch(() => undefined)
+            }
+          })
+        },
+        isExplicitOverride(sessionID?: string, agentID?: string) {
+          return hasExplicitOverride(sessionID, agentID)
+        },
+        clearExplicitOverride(agentID?: string) {
+          const targets = agentID ? [agentID] : [agent.current()?.id].filter((id): id is string => Boolean(id))
+          batch(() => {
+            for (const id of targets) {
+              if (route.data.type === "session") {
+                setSelectionState("explicitOverrideBySessionAgent", route.data.sessionID, {
+                  ...selectionState.explicitOverrideBySessionAgent[route.data.sessionID],
+                  [id]: undefined,
+                })
+                setSessionSelection(route.data.sessionID, id, undefined)
+              }
+              setSelectionState("explicitOverrideByLocationAgent", locationAgentKey(id), undefined)
+              setSelectionState("newSessionModelByLocationAgent", locationAgentKey(id), undefined)
             }
           })
         },
@@ -626,3 +706,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     return result
   },
 })
+
+export const LocalContext = localContext.context
+export const LocalProvider = localContext.provider
+export const useLocal = localContext.use
+
+export function useOptionalLocal() {
+  return useContext(LocalContext)
+}

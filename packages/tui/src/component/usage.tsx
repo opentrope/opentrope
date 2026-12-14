@@ -1,7 +1,9 @@
 import type { ModelInfo, SessionMessageAssistant } from "@opencode/client"
 import { GoRefusal } from "@opencode/schema/go-refusal"
+import { tr } from "@opentrope/tui-story"
 import { TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
+import { useLocale } from "../config"
 import { useData } from "../context/data"
 import { Keymap } from "../context/keymap"
 import { useLocal } from "../context/local"
@@ -80,6 +82,7 @@ export function DialogUsage() {
   const limits = useUsageLimits()
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
+  const locale = useLocale()
   onMount(() => limits.load(true))
   const key = (model: ModelInfo) => `${model.providerID}/${model.id}`
   const rows = createMemo(() =>
@@ -148,9 +151,13 @@ export function DialogUsage() {
         )}
       </Match>
       <Match when={limits.info() === null}>
-        <DialogLayout header={<DialogHeader title="Usage" />}>
+        <DialogLayout header={<DialogHeader title={tr(locale(), "Usage", "用量限额")} />}>
           <text fg={theme.text.muted} wrapMode="word">
-            Sign in to OpenCode Console with /connect to see your workspace's usage limits.
+            {tr(
+              locale(),
+              "Connect a provider with /hub or /connect to view usage limits for supported accounts.",
+              "使用 /hub 或 /connect 连接支持的渠道以查看用量限额。",
+            )}
           </text>
         </DialogLayout>
       </Match>

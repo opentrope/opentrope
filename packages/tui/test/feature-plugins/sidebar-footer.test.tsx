@@ -91,8 +91,8 @@ test("sidebar shows onboarding without a connected integration", async () => {
     const frame = app.captureCharFrame()
     expect(frame).toContain("Getting started")
     expect(frame).toContain("OpenTrope supports open gateways")
-    expect(frame).toContain("Connect provider")
-    expect(frame).toContain("/connect")
+    expect(frame).toContain("Providers & Models Hub")
+    expect(frame).toContain("/hub")
   } finally {
     app.renderer.destroy()
   }
@@ -127,7 +127,7 @@ test("sidebar onboarding opens integrations and can be dismissed", async () => {
   try {
     const connect = app.renderer.root.findDescendantById("sidebar.footer.getting-started.connect")!
     await app.mockMouse.click(connect.x, connect.y)
-    expect(dispatched).toEqual(["provider.connect"])
+    expect(dispatched).toEqual(["opentrope.config.open"])
 
     const dismiss = app.renderer.root.findDescendantById("sidebar.footer.getting-started.dismiss")!
     await app.mockMouse.click(dismiss.x, dismiss.y)

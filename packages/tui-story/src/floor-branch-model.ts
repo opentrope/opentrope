@@ -113,6 +113,8 @@ export interface FloorBranchControllerOptions {
   readonly initialBranchId?: string
   readonly initialMergeStrategy?: VariableMergeStrategy
   readonly initialLocale?: StoryLocale
+  readonly initialResolvedDistillModel?: string | null
+  readonly initialResolvedPolishModel?: string | null
   readonly onSwitchBranch?: (branch: StoryBranchSummary) => void
   readonly onForkBranch?: (input: { readonly snapshot: ChapterSnapshotSummary; readonly newBranch: StoryBranchSummary }) => void
   readonly onSwitchSwipe?: (input: { readonly branchId: string; readonly nodeId: string; readonly swipeIndex: number }) => void
@@ -138,6 +140,9 @@ export interface FloorBranchController {
   readonly selectedFloor: () => RenderedFloorItem | undefined
   readonly selectedRange: () => { readonly fromFloor: number; readonly toFloor: number } | null
   readonly pendingRollbackFloor: () => number | null
+  readonly pendingConversion: () => FloorConversionActionKind | null
+  readonly resolvedDistillModel: () => string | null
+  readonly resolvedPolishModel: () => string | null
   readonly mergeStrategy: () => VariableMergeStrategy
   readonly lastConversionRequest: () => FloorConversionRequest | null
   readonly busyAction: () => string | null
@@ -149,7 +154,12 @@ export interface FloorBranchController {
   readonly setActiveBranchId: (branchId: string) => void
   readonly hydrate: (input: FloorBranchHydrationInput) => void
   readonly setActionState: (state: { readonly busy?: string | null; readonly error?: string | null }) => void
+  readonly setResolvedModels: (models: {
+    readonly distillModel?: string | null
+    readonly polishModel?: string | null
+  }) => void
   readonly selectBranch: (branchId: string) => boolean
+  readonly cycleBranch: (delta?: 1 | -1) => StoryBranchSummary | undefined
   readonly forkFromSnapshot: (snapshotId: string, branchName?: string) => StoryBranchSummary | undefined
   readonly moveFloorSelection: (delta: number) => void
   readonly selectFloorAt: (listIndex: number) => void
@@ -162,7 +172,13 @@ export interface FloorBranchController {
   readonly cancelRollback: () => void
   readonly confirmRollback: () => { readonly branchId: string; readonly targetFloorIndex: number; readonly removedCount: number } | null
   readonly setMergeStrategy: (strategy: VariableMergeStrategy) => void
-  readonly triggerConversion: (kind: FloorConversionActionKind) => FloorConversionRequest | null
+  readonly requestConversion: (kind: FloorConversionActionKind) => FloorConversionActionKind | null
+  readonly cancelConversion: () => void
+  readonly confirmConversion: (opts?: { readonly useLlm?: boolean }) => FloorConversionRequest | null
+  readonly triggerConversion: (
+    kind: FloorConversionActionKind,
+    opts?: { readonly useLlm?: boolean },
+  ) => FloorConversionRequest | null
 }
 
 export function createFloorBranchController(options?: FloorBranchControllerOptions): FloorBranchController {
@@ -179,6 +195,13 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
   const [selectedFloorIndex, setSelectedFloorIndex] = createSignal<number>(0)
   const [selectedRange, setSelectedRange] = createSignal<{ readonly fromFloor: number; readonly toFloor: number } | null>(null)
   const [pendingRollbackFloor, setPendingRollbackFloor] = createSignal<number | null>(null)
+  const [pendingConversion, setPendingConversion] = createSignal<FloorConversionActionKind | null>(null)
+  const [resolvedDistillModel, setResolvedDistillModel] = createSignal<string | null>(
+    options?.initialResolvedDistillModel ?? null,
+  )
+  const [resolvedPolishModel, setResolvedPolishModel] = createSignal<string | null>(
+    options?.initialResolvedPolishModel ?? null,
+  )
   const [mergeStrategy, setMergeStrategy] = createSignal<VariableMergeStrategy>(options?.initialMergeStrategy ?? "deep_merge")
   const [lastConversionRequest, setLastConversionRequest] = createSignal<FloorConversionRequest | null>(null)
   const [busyAction, setBusyAction] = createSignal<string | null>(null)
@@ -215,6 +238,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
       setSelectedFloorIndex(0)
       setSelectedRange(null)
       setPendingRollbackFloor(null)
+      setPendingConversion(null)
     })
   }
 
@@ -234,6 +258,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
         setSelectedFloorIndex(0)
         setSelectedRange(null)
         setPendingRollbackFloor(null)
+        setPendingConversion(null)
       } else if (input.branches !== undefined && input.branches.length > 0) {
         const currId = activeBranchId()
         if (!input.branches.some((b) => b.id === currId)) {
@@ -241,6 +266,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
           setSelectedFloorIndex(0)
           setSelectedRange(null)
           setPendingRollbackFloor(null)
+          setPendingConversion(null)
         }
       }
     })
@@ -253,6 +279,13 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     })
   }
 
+  const setResolvedModels = (models: { readonly distillModel?: string | null; readonly polishModel?: string | null }) => {
+    batch(() => {
+      if ("distillModel" in models) setResolvedDistillModel(models.distillModel ?? null)
+      if ("polishModel" in models) setResolvedPolishModel(models.polishModel ?? null)
+    })
+  }
+
   const selectBranch = (branchId: string): boolean => {
     const target = branches().find((b) => b.id === branchId)
     if (!target) return false
@@ -260,8 +293,18 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     setSelectedFloorIndex(0)
     setSelectedRange(null)
     setPendingRollbackFloor(null)
+    setPendingConversion(null)
     options?.onSwitchBranch?.(target)
     return true
+  }
+
+  const cycleBranch = (delta: 1 | -1 = 1): StoryBranchSummary | undefined => {
+    const list = branches()
+    if (list.length <= 1) return list[0]
+    const currIdx = Math.max(0, list.findIndex((b) => b.id === activeBranchId()))
+    const next = list[(currIdx + delta + list.length) % list.length]
+    selectBranch(next.id)
+    return next
   }
 
   const forkFromSnapshot = (snapshotId: string, branchName?: string): StoryBranchSummary | undefined => {
@@ -293,6 +336,7 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     setSelectedFloorIndex(0)
     setSelectedRange(null)
     setPendingRollbackFloor(null)
+    setPendingConversion(null)
     options?.onForkBranch?.({ snapshot, newBranch })
     return newBranch
   }
@@ -358,7 +402,10 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
   const requestRollback = (targetFloorIndex?: number): number | null => {
     const floorIdx = targetFloorIndex ?? selectedFloor()?.floor.floorIndex
     if (floorIdx === undefined) return null
-    setPendingRollbackFloor(floorIdx)
+    batch(() => {
+      setPendingConversion(null)
+      setPendingRollbackFloor(floorIdx)
+    })
     return floorIdx
   }
 
@@ -385,7 +432,10 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     return payload
   }
 
-  const triggerConversion = (kind: FloorConversionActionKind): FloorConversionRequest | null => {
+  const triggerConversion = (
+    kind: FloorConversionActionKind,
+    opts?: { readonly useLlm?: boolean },
+  ): FloorConversionRequest | null => {
     const branch = activeBranch()
     const list = rawActiveFloors()
     if (!branch) return null
@@ -411,10 +461,44 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
       toFloor,
       floorNodeIds: selectedItems.map((item) => item.nodeId),
       mergeStrategy: kind === "merge_variables" ? mergeStrategy() : undefined,
+      ...(opts?.useLlm !== undefined ? { useLlm: opts.useLlm } : {}),
     }
     setLastConversionRequest(request)
     options?.onConversionAction?.(request)
     return request
+  }
+
+  const requestConversion = (kind: FloorConversionActionKind): FloorConversionActionKind | null => {
+    if (kind === "merge_variables") {
+      setPendingConversion(null)
+      triggerConversion(kind)
+      return null
+    }
+    const branch = activeBranch()
+    const list = rawActiveFloors()
+    if (!branch) return null
+    const range = selectedRange()
+    const selectedItems =
+      range !== null
+        ? list.filter((item) => item.floorIndex >= range.fromFloor && item.floorIndex <= range.toFloor)
+        : list
+    if (selectedItems.length === 0) return null
+    batch(() => {
+      setPendingRollbackFloor(null)
+      setPendingConversion(kind)
+    })
+    return kind
+  }
+
+  const cancelConversion = () => {
+    setPendingConversion(null)
+  }
+
+  const confirmConversion = (opts?: { readonly useLlm?: boolean }): FloorConversionRequest | null => {
+    const kind = pendingConversion()
+    if (!kind) return null
+    setPendingConversion(null)
+    return triggerConversion(kind, opts)
   }
 
   return {
@@ -428,6 +512,9 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     selectedFloor,
     selectedRange,
     pendingRollbackFloor,
+    pendingConversion,
+    resolvedDistillModel,
+    resolvedPolishModel,
     mergeStrategy,
     lastConversionRequest,
     busyAction,
@@ -439,7 +526,9 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     setActiveBranchId: setActiveBranchIdSilent,
     hydrate,
     setActionState,
+    setResolvedModels,
     selectBranch,
+    cycleBranch,
     forkFromSnapshot,
     moveFloorSelection,
     selectFloorAt,
@@ -452,6 +541,9 @@ export function createFloorBranchController(options?: FloorBranchControllerOptio
     cancelRollback,
     confirmRollback,
     setMergeStrategy,
+    requestConversion,
+    cancelConversion,
+    confirmConversion,
     triggerConversion,
   }
 }

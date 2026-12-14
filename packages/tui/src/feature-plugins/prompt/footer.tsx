@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
+import { tr } from "@opentrope/tui-story"
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
@@ -7,7 +8,7 @@ import { useInteractivity } from "../../context/interactivity"
 import { stringWidth } from "../../util/string-width"
 import { createGoal, GoalStatus } from "./goal"
 import { busyCounts, busyTab } from "../../routes/session/composer/tabs"
-import { useConfig } from "../../config"
+import { useConfig, useLocale } from "../../config"
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -22,6 +23,7 @@ export function PromptFooter(props: {
   hints?: boolean
 }) {
   const dimensions = useTerminalDimensions()
+  const locale = useLocale()
   const [liveHovered, setLiveHovered] = createSignal(false)
   const counts = createMemo(() =>
     props.sessionID
@@ -109,7 +111,9 @@ export function PromptFooter(props: {
               flexShrink={0}
             >
               {shortcut("agent.cycle")}{" "}
-              <span style={interactive() ? { fg: props.context.theme.text.muted } : {}}>agents</span>
+              <span style={interactive() ? { fg: props.context.theme.text.muted } : {}}>
+                {tr(locale(), "modes", "模式")}
+              </span>
             </text>
           </Match>
         </Switch>
@@ -121,7 +125,9 @@ export function PromptFooter(props: {
             flexShrink={0}
           >
             {shortcut("command.palette.show")}{" "}
-            <span style={interactive() ? { fg: props.context.theme.text.muted } : {}}>commands</span>
+            <span style={interactive() ? { fg: props.context.theme.text.muted } : {}}>
+              {tr(locale(), "commands", "命令")}
+            </span>
           </text>
         </Show>
       </Match>

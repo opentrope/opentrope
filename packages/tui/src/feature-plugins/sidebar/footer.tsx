@@ -65,10 +65,10 @@ export function SidebarOnboarding(props: { context: Plugin.Context; sessionID: s
             flexDirection="row"
             gap={1}
             justifyContent="space-between"
-            onMouseUp={() => props.context.keymap.dispatch("provider.connect")}
+            onMouseUp={() => props.context.keymap.dispatch("opentrope.config.open")}
           >
-            <text fg={props.context.theme.text.base}>Connect provider</text>
-            <text fg={props.context.theme.text.muted}>/connect</text>
+            <text fg={props.context.theme.text.base}>Providers & Models Hub</text>
+            <text fg={props.context.theme.text.muted}>/hub</text>
           </box>
         </box>
       </box>

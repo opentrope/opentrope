@@ -1,18 +1,21 @@
 import {
   createOpenTropeClient,
   type BuildPresetModeDto,
-  type LocaleDto,
   type OpenTropeSettingsDto,
+  type SettlementModeDto,
 } from "@opencode/core/opentrope/contract"
 import { createMemo, createSignal, onMount, useContext } from "solid-js"
 import { useConfig, useNewDesigns } from "../config"
 import { useRichMedia } from "../config/flag"
 import { ClientContext } from "../context/client"
 import { DataContext } from "../context/data"
+import { Keymap } from "../context/keymap"
 import { LocationContext } from "../context/location"
 import { useThemes } from "../context/theme"
 import { DialogOpenTropeConfig } from "../feature-plugins/story/dialog-opentrope-config"
 import { DialogPresetStudio } from "../feature-plugins/story/dialog-preset-studio"
+import { translateSettingMeta, translateSettingValue } from "../feature-plugins/story/i18n"
+import { setTuiLocaleExplicit } from "../feature-plugins/story/state"
 import { useDialog, type DialogContext } from "../ui/dialog"
 import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
@@ -35,7 +38,7 @@ type Setting = {
   format?: (value: unknown) => string
   keywords?: readonly string[]
   /** Under the "new-designs" experiment, enter opens this picker instead of cycling. ←/→ still cycle. */
-  open?: (dialog: DialogContext) => void
+  open?: (dialog: DialogContext, helpers: { readonly dispatchCommand: (id: string) => boolean }) => void
 }
 
 export const settings: Setting[] = [
@@ -415,6 +418,15 @@ export const settings: Setting[] = [
     keywords: ["opentrope", "build", "preset", "style"],
   },
   {
+    title: "Settlement",
+    category: "OpenTrope",
+    path: ["opentrope", "settlement"],
+    description: "How story variables settle after each turn (auto, inline-only, or off)",
+    default: "auto",
+    values: ["auto", "inline-only", "off"],
+    keywords: ["opentrope", "settlement", "variables", "mvu", "结算", "变量"],
+  },
+  {
     title: "Subscription logins (exp.)",
     category: "OpenTrope",
     path: ["opentrope", "experimental", "subscription_logins"],
@@ -425,14 +437,27 @@ export const settings: Setting[] = [
     keywords: ["opentrope", "oauth", "copilot", "claude", "grok", "go"],
   },
   {
-    title: "OpenTrope Config Hub",
+    title: "Show advanced commands",
+    category: "OpenTrope",
+    path: ["show_advanced_commands"],
+    description: "Show advanced upstream coding commands (/mcps, /terminal, /worktrees, /usage, /pair) in palette and slash list",
+    default: false,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["opentrope", "advanced", "commands", "mcp", "terminal", "worktrees", "usage", "pair", "高级命令"],
+  },
+  {
+    title: "Providers & Models Hub",
     category: "OpenTrope",
     path: ["opentrope", "config_hub"],
-    description: "Configure custom gateway providers, model slots, and preset bindings",
+    description: "Manage signed-in integrations, custom gateways, model slots, and preset bindings",
     default: "",
     format: () => "open →",
-    keywords: ["opentrope", "providers", "slots", "preset bindings", "gateway"],
-    open: (dialog) => dialog.replace(() => <DialogOpenTropeConfig />),
+    keywords: ["opentrope", "providers", "hub", "slots", "preset bindings", "gateway", "渠道", "模型"],
+    open: (dialog, helpers) => {
+      if (helpers.dispatchCommand("opentrope.config.open")) return
+      dialog.replace(() => <DialogOpenTropeConfig />)
+    },
   },
   {
     title: "Preset Studio",
@@ -441,8 +466,11 @@ export const settings: Setting[] = [
     description: "Manage 4-mode preset blocks, regex scripts, worldbooks, and style guide sections",
     default: "",
     format: () => "open →",
-    keywords: ["opentrope", "preset studio", "overlays", "style guide"],
-    open: (dialog) => dialog.replace(() => <DialogPresetStudio />),
+    keywords: ["opentrope", "preset studio", "overlays", "style guide", "预设工坊"],
+    open: (dialog, helpers) => {
+      if (helpers.dispatchCommand("opentrope.studio.open")) return
+      dialog.replace(() => <DialogPresetStudio />)
+    },
   },
   {
     title: "Developer tools",
@@ -465,6 +493,8 @@ export function DialogConfig(props: { current?: string }) {
   const newDesigns = useNewDesigns()
   const richMedia = useRichMedia()
   const dialog = useDialog()
+  const keymap = Keymap.use()
+  const keymapCommands = Keymap.useCommands()
   const toast = useToast()
   const themes = useThemes()
   const clientCtx = useContext(ClientContext)
@@ -481,6 +511,7 @@ export function DialogConfig(props: { current?: string }) {
   const [otSettings, setOtSettings] = createSignal<OpenTropeSettingsDto>({
     build_preset: "off",
     locale: "en",
+    settlement: "auto",
     experimental: { subscription_logins: false },
   })
   onMount(() => {
@@ -500,6 +531,7 @@ export function DialogConfig(props: { current?: string }) {
   const value = (setting: Setting) => {
     if (setting.path[0] === "opentrope") {
       if (setting.path[1] === "build_preset") return otSettings().build_preset
+      if (setting.path[1] === "settlement") return otSettings().settlement
       if (setting.path[1] === "experimental" && setting.path[2] === "subscription_logins") {
         return otSettings().experimental.subscription_logins
       }
@@ -517,62 +549,34 @@ export function DialogConfig(props: { current?: string }) {
     setting.path.join(".") === "theme.name"
       ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
       : setting.values
-  const isZh = () => config.data.locale === "zh"
-  const localizedSettingMeta = (setting: Setting) => {
-    if (!isZh()) return { title: setting.title, category: setting.category, description: setting.description }
-    const key = settingID(setting)
-    if (key === "locale") {
-      return { title: "界面语言", category: "外观", description: "切换 OpenTrope 创作面板与配置的显示语言" }
-    }
-    if (key === "opentrope.build_preset") {
-      return {
-        title: "Build 模式预设",
-        category: "OpenTrope",
-        description: "工程向 Build 模式是否挂载写作预设与文风（默认关闭）",
-      }
-    }
-    if (key === "opentrope.experimental.subscription_logins") {
-      return {
-        title: "订阅登录（实验）",
-        category: "OpenTrope",
-        description: "启用第三方订阅 OAuth 登录（存在封号/ToS 风险）",
-      }
-    }
-    if (key === "opentrope.config_hub") {
-      return {
-        title: "OpenTrope 配置中心",
-        category: "OpenTrope",
-        description: "管理自定义网关渠道、模型槽位与预设绑定",
-      }
-    }
-    if (key === "opentrope.preset_studio") {
-      return {
-        title: "预设工坊 (Preset Studio)",
-        category: "OpenTrope",
-        description: "配置 4 档无损 Overlay、正则脚本、世界书路线与文风章节",
-      }
-    }
-    return { title: setting.title, category: setting.category, description: setting.description }
-  }
+  const locale = () => config.data.locale
+  const isZh = () => locale() === "zh"
   const display = (setting: Setting) => {
     const current = value(setting)
+    const id = settingID(setting)
     if (setting.format) {
-      if (isZh() && setting.path[0] === "opentrope" && setting.open) return "打开 →"
-      return setting.format(current)
+      return translateSettingValue(id, current, setting.format(current), locale())
     }
     const index = setting.values?.indexOf(current)
-    if (isZh() && settingID(setting) === "opentrope.experimental.subscription_logins") {
-      return current ? "开启" : "关闭"
-    }
-    return index === undefined || index < 0 ? String(current) : (setting.labels?.[index] ?? String(current))
+    const fallback = index === undefined || index < 0 ? String(current) : (setting.labels?.[index] ?? String(current))
+    return translateSettingValue(id, current, fallback, locale())
   }
   const options = createMemo(() =>
     settings.map((setting, index) => {
-      const meta = localizedSettingMeta(setting)
+      const meta = translateSettingMeta(
+        {
+          id: settingID(setting),
+          title: setting.title,
+          category: setting.category,
+          description: setting.description,
+          keywords: setting.keywords,
+        },
+        locale(),
+      )
       return {
         title: meta.title,
         category: meta.category,
-        searchText: setting.keywords?.join(" "),
+        searchText: meta.searchText,
         footer: newDesigns() ? (
           <DialogSelectChoice value={display(setting)} active={selected() === index} open={setting.open !== undefined} />
         ) : (
@@ -609,11 +613,13 @@ export function DialogConfig(props: { current?: string }) {
       const req =
         setting.path[1] === "build_preset"
           ? { dir: effectiveDir, scope: "global" as const, build_preset: next as BuildPresetModeDto }
-          : {
-              dir: effectiveDir,
-              scope: "global" as const,
-              experimental: { subscription_logins: Boolean(next) },
-            }
+          : setting.path[1] === "settlement"
+            ? { dir: effectiveDir, scope: "global" as const, settlement: next as SettlementModeDto }
+            : {
+                dir: effectiveDir,
+                scope: "global" as const,
+                experimental: { subscription_logins: Boolean(next) },
+              }
       await otClient
         .updateConfigSettings(req)
         .then((res) => {
@@ -637,18 +643,18 @@ export function DialogConfig(props: { current?: string }) {
         parent[setting.path.at(-1)!] = next
       })
       .then(() => {
-        if (setting.path[0] === "locale" && otClient && (next === "en" || next === "zh")) {
-          void otClient
-            .updateConfigSettings({
-              dir: effectiveDir,
-              scope: "global",
-              locale: next as LocaleDto,
-            })
-            .catch(() => {})
+        if (setting.path[0] === "locale") {
+          setTuiLocaleExplicit(true)
         }
       })
       .catch(toast.error)
       .finally(() => setSaving(false))
+  }
+
+  const dispatchCommand = (id: string) => {
+    if (!keymapCommands().some((command) => command.id === id)) return false
+    keymap.dispatch(id)
+    return true
   }
 
   return (
@@ -667,11 +673,11 @@ export function DialogConfig(props: { current?: string }) {
       onSelect={(option) => {
         const setting = settings[option.value]
         if ((newDesigns() || (!setting.values && setting.step === undefined)) && setting.open) {
-          return setting.open(dialog)
+          return setting.open(dialog, { dispatchCommand })
         }
         void change(1, option.value)
       }}
-      footerHints={newDesigns() ? [] : [{ title: "change", label: "←/→" }]}
+      footerHints={newDesigns() ? [] : [{ title: isZh() ? "切换" : "change", label: "←/→" }]}
       bindings={[
         {
           bind: "left",

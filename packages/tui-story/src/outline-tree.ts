@@ -460,6 +460,13 @@ export function scanStoryWorkspace(rootDir: string): {
 
 export type OutlineCategoryFilter = "all" | "settings" | "outline" | "chapters"
 
+export const OUTLINE_CATEGORY_FILTER_ORDER: readonly OutlineCategoryFilter[] = [
+  "all",
+  "settings",
+  "outline",
+  "chapters",
+] as const
+
 export interface OutlineTreeRow {
   readonly entry: StoryTreeEntry
   readonly expanded: boolean
@@ -546,6 +553,7 @@ export interface OutlineTreeController {
   readonly setTree: (roots: readonly StoryTreeEntry[], summary: StoryWorkspaceSummary) => void
   readonly setSearchQuery: (query: string) => void
   readonly setCategoryFilter: (filter: OutlineCategoryFilter) => void
+  readonly cycleCategoryFilter: (delta?: 1 | -1) => OutlineCategoryFilter
   readonly toggleExpand: (id: string) => void
   readonly moveSelection: (delta: number) => void
   readonly activateSelected: () => StoryTreeEntry | undefined
@@ -621,6 +629,16 @@ export function createOutlineTreeController(options?: OutlineTreeControllerOptio
     setSelectedIndex(0)
   }
 
+  const cycleCategoryFilter = (delta: 1 | -1 = 1): OutlineCategoryFilter => {
+    const idx = OUTLINE_CATEGORY_FILTER_ORDER.indexOf(categoryFilter())
+    const next =
+      OUTLINE_CATEGORY_FILTER_ORDER[
+        (idx + delta + OUTLINE_CATEGORY_FILTER_ORDER.length) % OUTLINE_CATEGORY_FILTER_ORDER.length
+      ]
+    setCategoryFilter(next)
+    return next
+  }
+
   const toggleExpand = (id: string) => {
     setExpandedIds((curr) => {
       const next = new Set(curr)
@@ -662,6 +680,7 @@ export function createOutlineTreeController(options?: OutlineTreeControllerOptio
     setTree,
     setSearchQuery,
     setCategoryFilter,
+    cycleCategoryFilter,
     toggleExpand,
     moveSelection,
     activateSelected,

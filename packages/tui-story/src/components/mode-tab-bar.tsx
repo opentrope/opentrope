@@ -15,7 +15,9 @@ export interface ModeTabBarProps {
   readonly theme?: Partial<StoryThemePalette>
   readonly compact?: boolean
   readonly locale?: StoryLocale
+  readonly onSelectMode?: (mode: PrimaryMode) => void
   readonly onOpenWorkbench?: () => void
+  /** @deprecated Sidebar toggle now lives exclusively in the host keymap/command palette. */
   readonly onToggleSidebar?: () => void
 }
 
@@ -56,7 +58,7 @@ export function ModeTabBar(props: ModeTabBarProps) {
                   backgroundColor={active() ? accent() : palette().bgBadge}
                   paddingLeft={1}
                   paddingRight={1}
-                  onMouseUp={() => props.controller.setMode(mode)}
+                  onMouseUp={() => (props.onSelectMode ? props.onSelectMode(mode) : props.controller.setMode(mode))}
                 >
                   <text
                     fg={active() ? palette().textInverted : palette().textMuted}
@@ -133,13 +135,6 @@ export function ModeTabBar(props: ModeTabBarProps) {
           <text fg={palette().textMuted} wrapMode="none">
             {currentPolicy().description}
           </text>
-          <Show when={props.onToggleSidebar}>
-            {(toggleFn) => (
-              <text fg={palette().textMuted} wrapMode="none" onMouseUp={() => toggleFn()()}>
-                {tr(locale(), "[Sidebar]", "[侧栏开关]")}
-              </text>
-            )}
-          </Show>
         </box>
       </Show>
     </box>

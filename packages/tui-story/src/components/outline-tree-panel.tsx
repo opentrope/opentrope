@@ -4,10 +4,18 @@
 // Navigates 设定/角色|势力|世界观|文风|预设/, 大纲/ (volumes & chapter outlines), and 正文/ with character counts.
 
 import { For, Show, createMemo } from "solid-js"
-import { TextAttributes } from "@opentui/core"
+import { TextAttributes, type BoxRenderable } from "@opentui/core"
+import { useKeyboard, useRenderer } from "@opentui/solid"
 import { getOutlineCategoryDirLabel, tr } from "../i18n"
 import {
+  consumeKeyEvent,
+  hasCommandModifier,
+  isKeyAlreadyHandled,
+  shouldHandlePanelKeyboard,
+} from "../keyboard"
+import {
   formatCharCount,
+  OUTLINE_CATEGORY_FILTER_ORDER,
   type OutlineCategoryFilter,
   type OutlineTreeController,
 } from "../outline-tree"
@@ -20,9 +28,9 @@ export interface OutlineTreePanelProps {
   readonly compact?: boolean
   readonly maxRows?: number
   readonly locale?: StoryLocale
+  readonly focused?: boolean
+  readonly keyboardEnabled?: boolean
 }
-
-const FILTER_IDS: readonly OutlineCategoryFilter[] = ["all", "settings", "outline", "chapters"]
 
 function filterLabel(id: OutlineCategoryFilter, locale: StoryLocale): string {
   switch (id) {
@@ -52,7 +60,11 @@ function assetBadgeLabel(badge: AssetBadge, locale: StoryLocale): string {
   }
 }
 
-function localizedEntryTitle(entry: StoryTreeEntry, summary: ReturnType<OutlineTreeController["summary"]>, locale: StoryLocale): string {
+function localizedEntryTitle(
+  entry: StoryTreeEntry,
+  summary: ReturnType<OutlineTreeController["summary"]>,
+  locale: StoryLocale,
+): string {
   if (entry.kind !== "directory") return entry.title
   const dirLabel = getOutlineCategoryDirLabel(entry.category, locale)
   if (!dirLabel) return entry.title
@@ -69,6 +81,7 @@ function localizedEntryTitle(entry: StoryTreeEntry, summary: ReturnType<OutlineT
 }
 
 export function OutlineTreePanel(props: OutlineTreePanelProps) {
+  const renderer = useRenderer()
   const locale = () => props.locale ?? "en"
   const palette = createMemo(() => resolveStoryTheme(props.theme))
   const visibleRows = createMemo(() => {
@@ -76,11 +89,59 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
     return props.maxRows ? all.slice(0, props.maxRows) : all
   })
 
+  let containerBox: BoxRenderable | undefined
+
+  useKeyboard((evt) => {
+    if (isKeyAlreadyHandled(evt) || hasCommandModifier(evt)) return
+    const allowed = shouldHandlePanelKeyboard({
+      container: containerBox,
+      currentFocused: renderer.currentFocusedRenderable,
+      explicitEnabled: props.keyboardEnabled ?? props.focused,
+    })
+    if (!allowed) return
+
+    const key = evt.name.toLowerCase()
+    if (key === "up" || key === "k") {
+      consumeKeyEvent(evt)
+      props.controller.moveSelection(-1)
+      return
+    }
+    if (key === "down" || key === "j") {
+      consumeKeyEvent(evt)
+      props.controller.moveSelection(1)
+      return
+    }
+    if (key === "space") {
+      const row = props.controller.selectedRow()
+      if (!row || row.entry.kind !== "directory") return
+      consumeKeyEvent(evt)
+      props.controller.toggleExpand(row.entry.id)
+      return
+    }
+    if (key === "return" || key === "enter") {
+      if (!props.controller.selectedRow()) return
+      consumeKeyEvent(evt)
+      props.controller.activateSelected()
+      return
+    }
+    if (key === "f") {
+      consumeKeyEvent(evt)
+      props.controller.cycleCategoryFilter(1)
+    }
+  })
+
   return (
-    <box id="opentrope-outline-panel" flexDirection="column" gap={1}>
+    <box
+      id="opentrope-outline-panel"
+      ref={(node: BoxRenderable) => {
+        containerBox = node
+      }}
+      flexDirection="column"
+      gap={1}
+    >
       <box flexDirection="row" justifyContent="space-between" gap={1} flexWrap="wrap">
         <text fg={palette().textPrimary} attributes={TextAttributes.BOLD} wrapMode="none">
-          {tr(locale(), "Outline · Settings · Manuscript", "大纲 · 设定 · 章节树")}
+          {tr(locale(), "Outline · Settings · Manuscript", "大纲 · 设定 · 正文")}
         </text>
         <text fg={palette().textMuted} wrapMode="none">
           {`${props.controller.summary().chapterCount}${tr(locale(), " ch", "章")} · ${formatCharCount(props.controller.summary().totalChapterChars, locale())}`}
@@ -88,7 +149,7 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
       </box>
 
       <box flexDirection="row" gap={1} flexWrap="wrap">
-        <For each={FILTER_IDS}>
+        <For each={OUTLINE_CATEGORY_FILTER_ORDER}>
           {(tabId) => {
             const active = () => props.controller.categoryFilter() === tabId
             return (
@@ -193,6 +254,16 @@ export function OutlineTreePanel(props: OutlineTreePanelProps) {
             }}
           </For>
         </box>
+      </Show>
+
+      <Show when={!props.compact}>
+        <text fg={palette().textMuted} wrapMode="none">
+          {tr(
+            locale(),
+            "Keys: ↑/↓ move · Space/Enter open folder or file · f cycle filter",
+            "快捷键：↑/↓ 移动 · Space/Enter 展开或选中 · f 切换分类筛选",
+          )}
+        </text>
       </Show>
     </box>
   )
