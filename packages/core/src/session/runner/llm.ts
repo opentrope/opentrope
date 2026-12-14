@@ -2,7 +2,7 @@ export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, Effect, Exit, FiberMap, Layer, Schema } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -42,7 +42,14 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import {
+  OpenTropeHooks,
+  normalizeStoryOrBuildMode,
+  readOpenTropeSessionMetadata,
+} from "../../opentrope/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
+
+const encodeAssistantContent = Schema.encodeSync(Schema.Array(SessionMessage.AssistantContent))
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -404,10 +411,78 @@ const layer = Layer.effect(
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
+            if (!outcome.needsContinuation) {
+              if (!loaded.session.parentID && OpenTropeHooks.registry.list().length > 0) {
+                const sessionMeta = readOpenTropeSessionMetadata(loaded.session)
+                const owningMode =
+                  sessionMeta?.rootMode ??
+                  normalizeStoryOrBuildMode(String(loaded.agent.id)) ??
+                  normalizeStoryOrBuildMode(String(loaded.session.agent))
+                if (owningMode === "tavern") {
+                  const assistantRecord = yield* store.message(assistantMessageID).pipe(Effect.orElseSucceed(() => undefined))
+                  if (assistantRecord?.message.type === "assistant") {
+                    const textParts = assistantRecord.message.content.filter((part) => part.type === "text")
+                    const rawAssistantOutput = textParts
+                      .map((part) => part.text)
+                      .filter((text) => text.length > 0)
+                      .join("\n\n")
+                    if (rawAssistantOutput.trim().length > 0) {
+                      const latestUser = [...loaded.messages].reverse().find((msg) => msg.type === "user")
+                      const turnResult = yield* Effect.promise(() =>
+                        OpenTropeHooks.registry.runOnTurnCompleted({
+                          sessionID: String(sessionID),
+                          assistantMessageID: String(assistantMessageID),
+                          agentID: String(loaded.agent.id),
+                          directory: String(loaded.session.location.directory),
+                          mode: owningMode,
+                          rootMode: sessionMeta?.rootMode ?? owningMode,
+                          providerID: String(loaded.model.ref.providerID),
+                          modelID: String(loaded.model.ref.id),
+                          userInput: latestUser?.type === "user" ? latestUser.text : "",
+                          rawAssistantOutput,
+                          sessionKind: "main",
+                        }),
+                      ).pipe(
+                        Effect.catchDefect((defect) =>
+                          Effect.logWarning("OpenTrope tavern turn completion hook failed", {
+                            sessionID,
+                            defect,
+                          }).pipe(Effect.as(undefined)),
+                        ),
+                      )
+                      if (
+                        turnResult?.handled &&
+                        typeof turnResult.cleanedOutput === "string" &&
+                        turnResult.cleanedOutput !== rawAssistantOutput
+                      ) {
+                        let replacedText = false
+                        const nextParts: SessionMessage.AssistantContent[] = []
+                        for (const part of assistantRecord.message.content) {
+                          if (part.type !== "text") {
+                            nextParts.push(part)
+                            continue
+                          }
+                          if (!replacedText) {
+                            replacedText = true
+                            nextParts.push({ ...part, text: turnResult.cleanedOutput })
+                          }
+                        }
+                        yield* bus
+                          .publish(SessionEvent.MessageContentUpdated, {
+                            sessionID,
+                            messageID: assistantMessageID,
+                            content: encodeAssistantContent(nextParts),
+                          })
+                          .pipe(Effect.ignore)
+                      }
+                    }
+                  }
+                }
+              }
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
               )
+            }
             return outcome.needsContinuation
           }),
           Retry: Effect.fnUntraced(function* (outcome) {

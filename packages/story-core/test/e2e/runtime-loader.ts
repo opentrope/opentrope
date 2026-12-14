@@ -48,7 +48,29 @@ export interface CoreOpenTropeModule {
         }
       | undefined
     >
+    runOnTurnCompleted(ctx: Record<string, unknown>): Promise<
+      | {
+          readonly handled: boolean
+          readonly branchId?: string
+          readonly cleanedOutput?: string
+          readonly userFloorNodeId?: string
+          readonly assistantFloorNodeId?: string
+          readonly settlementTrack?: "inline" | "logistics" | "off" | "noop"
+          readonly appliedPatches?: number
+          readonly summaryUpdated?: boolean
+        }
+      | undefined
+    >
   }
+  readonly setOpenTropeServiceLlmHooks: (hooks: {
+    readonly llmStream?: LlmStreamAdapter
+    readonly distillWithLlm?: (prompt: string) => Promise<string>
+    readonly polishWithLlm?: (prompt: string) => Promise<string>
+    readonly recastWithLlm?: (prompt: string) => Promise<string>
+    readonly logisticsComplete?: (prompt: string) => Promise<string>
+    readonly resolveSlotModel?: (slot: "main" | "planner" | "logistics") => string | undefined
+  }) => void
+  readonly waitForPendingSettlements: () => Promise<void>
   readonly PRIMARY_MODE_SPECS: Record<
     "plan" | "write" | "tavern",
     {
@@ -213,6 +235,23 @@ export interface OpenTropeHttpClientFacade {
     readonly patchFromParent: readonly Record<string, unknown>[]
     readonly summaries: readonly Record<string, unknown>[]
     readonly recalledSummaryText: string
+    readonly settlement?: "auto" | "inline-only" | "off"
+  }>
+  patchVariables(req: {
+    readonly dir?: string
+    readonly branchId?: string
+    readonly patch?: readonly Record<string, unknown>[]
+    readonly summaryNote?: string
+    readonly undo?: boolean
+  }): Promise<{
+    readonly ok: true
+    readonly dir: string
+    readonly branchId: string
+    readonly snapshotId: string
+    readonly variables: Record<string, unknown>
+    readonly previousVariables: Record<string, unknown>
+    readonly patchFromParent: readonly Record<string, unknown>[]
+    readonly undone?: boolean
   }>
   setMode(req: { dir?: string; mode: "plan" | "write" | "tavern" }): Promise<{
     readonly ok: true

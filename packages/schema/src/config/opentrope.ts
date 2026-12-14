@@ -23,6 +23,13 @@ export const Locale = Schema.Literals(["en", "zh"]).annotate({
 })
 export type Locale = typeof Locale.Type
 
+export const SettlementMode = Schema.Literals(["auto", "inline-only", "off"]).annotate({
+  identifier: "Config.OpenTrope.SettlementMode",
+  description:
+    "How story variables and summaries settle after turns: auto (inline tags or logistics fallback, default), inline-only (inline tags only, zero extra LLM calls), or off",
+})
+export type SettlementMode = typeof SettlementMode.Type
+
 export const ModelSlotName = Schema.Literals(["main", "planner", "logistics"]).annotate({
   identifier: "Config.OpenTrope.ModelSlotName",
   description: "3-tier OpenTrope model routing slot",
@@ -116,7 +123,10 @@ export class Info extends Schema.Class<Info>("Config.OpenTrope")({
     description: "Preset behavior in build coding mode: off (default), light, or full",
   }),
   locale: Locale.pipe(optional).annotate({
-    description: "UI localization preference for OpenTrope panels and settings (en | zh)",
+    description: "Legacy UI localization preference (en | zh); TUI locale is the primary setting",
+  }),
+  settlement: SettlementMode.pipe(optional).annotate({
+    description: "Variable & summary settlement mode: auto (default), inline-only, or off",
   }),
   experimental: ExperimentalSettings.pipe(optional).annotate({
     description: "Experimental OpenTrope settings such as opt-in subscription logins",

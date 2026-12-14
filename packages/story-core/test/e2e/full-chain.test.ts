@@ -80,6 +80,8 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 4000, labe
 
 afterEach(async () => {
   const core = await loadCoreOpenTrope()
+  await core.waitForPendingSettlements()
+  core.setOpenTropeServiceLlmHooks({})
   core.OpenTropeHooks.clear()
 
   while (runningServers.length > 0) {
@@ -1134,6 +1136,289 @@ describe("OpenTrope W6 Full-Chain E2E (Wired Runtime + HTTP/SSE + CLI + Mock Pro
         expect(deliveredNotices[1]).toContain(`正文/.history/${backupFiles[0]}`)
       } finally {
         unregister()
+        await adapter.dispose()
+      }
+    },
+    30_000,
+  )
+
+  test(
+    "executes live tavern multi-turn floor recording, stacked output regex, Track A/B settlement via HTTP mock provider, branch rollback & continue, variable patch/undo, and chapter auto-save snapshot fork",
+    async () => {
+      const core = await loadCoreOpenTrope()
+      const workspace = makeTempDir("opentrope-e2e-live-tavern-")
+      const fixturesDir = makeTempDir("opentrope-e2e-live-fixtures-")
+
+      const cardPngPath = path.join(fixturesDir, "wen-nanzhi.png")
+      const presetJsonPath = path.join(fixturesDir, "synthetic-novel-flow.preset.json")
+      fs.writeFileSync(cardPngPath, buildSyntheticCardPng())
+      fs.writeFileSync(presetJsonPath, JSON.stringify(buildSyntheticPreset(), null, 2), "utf-8")
+
+      const gateway = startMockThreeProtocolGateway({
+        logisticsJson: JSON.stringify({
+          patches: [
+            { op: "replace", path: "/position/scene", value: "东城水门暗道" },
+            { op: "add", path: "/e2e_logistics_settled", value: true },
+          ],
+          summary: {
+            title: "暗道追踪",
+            text: "陆知秋与温南枝沿暗道抵达东城水门，锁定账册去向。",
+            keyFacts: ["抵达东城水门暗道", "确认账册线索"],
+          },
+        }),
+      })
+      runningGateways.push(gateway)
+
+      const adapter = core.createOpenCodeLlmAdapter({
+        providers: {
+          "test-openai": { protocol: "openai-compatible", baseURL: `${gateway.baseUrl}/v1`, apiKey: "mock-k" },
+          "test-responses": { protocol: "openai-responses", baseURL: `${gateway.baseUrl}/v1`, apiKey: "mock-k" },
+          "test-gemini": { protocol: "google", baseURL: `${gateway.baseUrl}/v1beta`, apiKey: "mock-k" },
+        },
+        slots: {
+          main: "test-openai/glm-5",
+          planner: "test-responses/glm-5",
+          logistics: "test-gemini/gemini-flash-latest",
+        },
+      })
+
+      const server = await startRealOpenTropeHttpServer()
+      runningServers.push(server)
+      const client = core.createOpenTropeClient({ baseUrl: server.url, defaultDir: workspace })
+      const sseEvents: OpenTropeSseEventDto[] = []
+      const sseSub = client.subscribeEvents({
+        dir: workspace,
+        onEvent: (event) => sseEvents.push(event),
+      })
+
+      let unregister: (() => void) | undefined
+      try {
+        await waitForCondition(
+          () => sseEvents.some((e) => e.type === "opentrope.connected"),
+          4000,
+          "SSE opentrope.connected (live tavern E2E)",
+        )
+
+        // 1. Init workspace & import card + preset via HTTP API
+        await client.init({
+          dir: workspace,
+          title: SYNTHETIC_BOOK_TITLE,
+          genre: "悬疑权谋",
+          platform: "起点",
+          mode: "long",
+          protagonistName: SYNTHETIC_PROTAGONIST,
+        })
+        await client.importCard({
+          dir: workspace,
+          files: [cardPngPath],
+          protagonistName: SYNTHETIC_PROTAGONIST,
+        })
+        const presetRes = (await client.importPreset({
+          dir: workspace,
+          file: presetJsonPath,
+          providerId: "test-openai",
+          modelGlob: "*glm*",
+        })) as { binding?: Record<string, unknown> }
+
+        // Project-level .opentrope/xbgetvar-map.json override
+        fs.mkdirSync(path.join(workspace, ".opentrope"), { recursive: true })
+        fs.writeFileSync(
+          path.join(workspace, ".opentrope", "xbgetvar-map.json"),
+          JSON.stringify({ mappings: { "plot.summary": "position.scene" } }),
+          "utf-8",
+        )
+
+        // Wire live service LLM hooks backed by real local HTTP mock gateway
+        core.setOpenTropeServiceLlmHooks({
+          llmStream: adapter,
+          distillWithLlm: (prompt) => adapter.llmDistiller(prompt),
+          polishWithLlm: (prompt) => adapter.customPolisher(prompt),
+          recastWithLlm: (prompt) => adapter.customPolisher(prompt),
+          logisticsComplete: (prompt) => adapter.logisticsComplete(prompt),
+          resolveSlotModel: (slot) => adapter.resolveSlot(slot).key,
+        })
+
+        const otConfig = {
+          ...core.mergeOpenTropeConfig([]),
+          settlement: "auto",
+          preset_bindings: presetRes.binding ? [presetRes.binding] : [],
+        }
+        unregister = core.OpenTropeHooks.register(
+          `e2e.live.tavern:${workspace}`,
+          core.createOpenTropeStoryHookHandlers({
+            getDirectory: () => workspace,
+            getConfig: () => otConfig,
+          }),
+        )
+
+        const extractMessagesText = (messages: readonly unknown[] | undefined): string =>
+          (messages ?? [])
+            .map((m) => {
+              const rec = m as { content?: unknown }
+              if (typeof rec.content === "string") return rec.content
+              if (Array.isArray(rec.content)) {
+                return rec.content
+                  .map((p) =>
+                    p && typeof p === "object" && "text" in p && typeof (p as { text?: unknown }).text === "string"
+                      ? (p as { text: string }).text
+                      : "",
+                  )
+                  .join("")
+              }
+              return ""
+            })
+            .join("\n")
+
+        // 2. Live Tavern Turn 1: stacked preset+card regex + Track A inline <UpdateVariable> (ZERO HTTP logistics calls)
+        const rawTurn1 = [
+          "<think>安排开场试探</think>",
+          "温南枝推过防风铜灯，低声道：「北闸副钥就在木匣夹层。」[PRESET_WATERMARK][CARD_DEBUG_TAG]",
+          '<UpdateVariable>[{"op":"replace","path":"/position/scene","value":"南市钟表行"},{"op":"add","path":"/turn1_key","value":"北闸副钥"}]</UpdateVariable>',
+        ].join("\n")
+
+        const t1 = await core.OpenTropeHooks.runOnTurnCompleted({
+          directory: workspace,
+          sessionID: "ses_live_e2e",
+          agentID: "tavern",
+          mode: "tavern",
+          rootMode: "tavern",
+          providerID: "test-openai",
+          modelID: "glm-5",
+          userInput: "我扣响钟表行木门，求见温南枝。",
+          rawAssistantOutput: rawTurn1,
+        })
+        expect(t1?.handled).toBe(true)
+        expect(t1?.settlementTrack).toBe("inline")
+        expect(t1?.cleanedOutput).toContain("北闸副钥就在木匣夹层")
+        expect(t1?.cleanedOutput).not.toContain("<think>")
+        expect(t1?.cleanedOutput).not.toContain("[PRESET_WATERMARK]")
+        expect(t1?.cleanedOutput).not.toContain("[CARD_DEBUG_TAG]")
+        expect(t1?.cleanedOutput).not.toContain("<UpdateVariable>")
+        expect(gateway.requests.filter((r) => r.protocol === "gemini")).toHaveLength(0)
+
+        await waitForCondition(
+          () => sseEvents.some((e) => e.type === "opentrope.branch.updated"),
+          3000,
+          "SSE opentrope.branch.updated after Turn 1",
+        )
+
+        const state1 = await client.getState({ dir: workspace })
+        expect(state1.settlement).toBe("auto")
+        expect((state1.variables.position as Record<string, unknown>).scene).toBe("南市钟表行")
+        expect(state1.variables.turn1_key).toBe("北闸副钥")
+
+        // 3. Live Tavern Turn 2: prompt hydration from active branch + Track B HTTP logistics settlement
+        const promptBeforeT2 = await core.OpenTropeHooks.runTransformScopedPrompt({
+          directory: workspace,
+          sessionID: "ses_live_e2e",
+          agentID: "tavern",
+          mode: "tavern",
+          rootMode: "tavern",
+          providerID: "test-openai",
+          modelID: "glm-5",
+          system: [],
+          messages: [{ role: "user", content: [{ type: "text", text: "立即启程前往东城水门。" }] }],
+        })
+        const t2PromptText = extractMessagesText(promptBeforeT2?.messages)
+        expect(t2PromptText).toContain("北闸副钥就在木匣夹层")
+
+        const t2 = await core.OpenTropeHooks.runOnTurnCompleted({
+          directory: workspace,
+          sessionID: "ses_live_e2e",
+          agentID: "tavern",
+          mode: "tavern",
+          rootMode: "tavern",
+          providerID: "test-openai",
+          modelID: "glm-5",
+          userInput: "立即启程前往东城水门。",
+          rawAssistantOutput: "二人沿着潮湿石阶下行，远处传来暗河水声。[PRESET_WATERMARK]",
+        })
+        expect(t2?.settlementTrack).toBe("logistics")
+        await core.waitForPendingSettlements()
+        expect(gateway.requests.filter((r) => r.protocol === "gemini").length).toBeGreaterThanOrEqual(1)
+
+        const state2 = await client.getState({ dir: workspace })
+        expect((state2.variables.position as Record<string, unknown>).scene).toBe("东城水门暗道")
+        expect(state2.variables.e2e_logistics_settled).toBe(true)
+        expect(fs.readFileSync(path.join(workspace, "追踪", "summaries.md"), "utf-8")).toContain("东城水门")
+
+        // 4. Branch rollback via HTTP API & continue -> Turn 2 disappears from prompt history!
+        const branchesBeforeRollback = await client.getBranches({ dir: workspace })
+        expect(branchesBeforeRollback.floors).toHaveLength(4)
+        const t1AssistantId = branchesBeforeRollback.floors[1]!.nodeId
+
+        await client.rollbackBranch({ dir: workspace, branchId: "main", targetSnapshotId: t1AssistantId })
+        const promptAfterRollback = await core.OpenTropeHooks.runTransformScopedPrompt({
+          directory: workspace,
+          sessionID: "ses_live_e2e",
+          agentID: "tavern",
+          mode: "tavern",
+          rootMode: "tavern",
+          providerID: "test-openai",
+          modelID: "glm-5",
+          system: [],
+          messages: [{ role: "user", content: [{ type: "text", text: "改走屋顶小路避开仪卫。" }] }],
+        })
+        const rolledBackPromptText = extractMessagesText(promptAfterRollback?.messages)
+        expect(rolledBackPromptText).toContain("北闸副钥就在木匣夹层")
+        expect(rolledBackPromptText).not.toContain("潮湿石阶下行")
+
+        // 5. Variable patch & undo via HTTP API
+        const patched = await client.patchVariables({
+          dir: workspace,
+          patch: [{ op: "add", path: "/manual_override", value: "屋顶路线" }],
+          summaryNote: "手工切换路线标记",
+        })
+        expect(patched.variables.manual_override).toBe("屋顶路线")
+        const undone = await client.patchVariables({ dir: workspace, undo: true })
+        expect(undone.undone).toBe(true)
+        expect(undone.variables.manual_override).toBeUndefined()
+
+        // 6. narrative-writer chapter auto-save commits chapter snapshot + Track B settlement -> immediately forkable!
+        const chapterReport = await core.enrichSubagentCompletionReport(
+          {
+            notificationID: "msg_e2e_snap",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: "ses_parent_e2e",
+              childSessionID: "ses_child_e2e_snap",
+              agent: "Narrative Writer",
+              description: "Draft chapter 2",
+            },
+            status: "completed",
+            output: [
+              "<think>收束暗道伏笔</think>",
+              "## 第2章 暗道惊变",
+              "",
+              "水门铁闸在霜夜里缓缓升起，陆知秋与温南枝借着铜灯微光穿过暗道。[PRESET_WATERMARK][CARD_DEBUG_TAG]",
+            ].join("\n"),
+          },
+          {
+            agent: "narrative-writer",
+            location: { directory: workspace },
+            model: { providerID: "test-openai", id: "glm-5" },
+          },
+        )
+        await core.waitForPendingSettlements()
+
+        expect(fs.existsSync(path.join(workspace, "正文", "第002章_暗道惊变.md"))).toBe(true)
+        expect(chapterReport.output).toContain("Committed snapshot:")
+
+        const branchesAfterChapter = await client.getBranches({ dir: workspace })
+        const ch2Snap = branchesAfterChapter.chapterSnapshots.find((s) => s.chapterNumber === 2)
+        expect(ch2Snap).toBeDefined()
+
+        const forkedFromChapter = await client.forkBranch({
+          dir: workspace,
+          branchName: "ch2-tavern-whatif",
+          fromSnapshotId: ch2Snap!.snapshotId,
+          switchTo: true,
+        })
+        expect(forkedFromChapter.ok).toBe(true)
+        expect(forkedFromChapter.branch.name).toBe("ch2-tavern-whatif")
+      } finally {
+        sseSub.close()
+        unregister?.()
         await adapter.dispose()
       }
     },

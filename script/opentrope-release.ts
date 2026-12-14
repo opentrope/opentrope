@@ -152,6 +152,126 @@ export async function isVersionPublished(name: string, version: string): Promise
   throw new Error(`npm view ${name}@${version} failed (exit ${result.exitCode}):\n${result.stderr || result.stdout}`)
 }
 
+export interface VerifyPublishedPackagesOptions {
+  readonly registryUrl?: string
+  readonly maxAttempts?: number
+  readonly baseDelayMs?: number
+  readonly maxDelayMs?: number
+  readonly fetchImpl?: typeof globalThis.fetch
+  readonly sleep?: (ms: number) => Promise<void>
+}
+
+export interface VerifyPublishedPackagesResult {
+  readonly verified: readonly string[]
+}
+
+function defaultVerifySleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function checkRegistryPackageVersion(
+  name: string,
+  version: string,
+  registryUrl: string,
+  fetchImpl: typeof globalThis.fetch,
+): Promise<{ readonly ok: boolean; readonly detail: string }> {
+  const base = registryUrl.replace(/\/+$/, "")
+  const directUrl = `${base}/${name}/${encodeURIComponent(version)}`
+  const directRes = await fetchImpl(directUrl, {
+    headers: { Accept: "application/json" },
+  })
+  if (directRes.ok) {
+    try {
+      const body = (await directRes.json()) as { readonly version?: unknown }
+      if (body.version === version) {
+        return { ok: true, detail: `HTTP ${directRes.status}` }
+      }
+    } catch {
+      return { ok: true, detail: `HTTP ${directRes.status}` }
+    }
+  }
+
+  // Fallback for registries/proxies that serve scoped packages only via the packument endpoint
+  if (name.startsWith("@") && (directRes.status === 404 || directRes.status === 405)) {
+    const packumentUrl = `${base}/${encodeURIComponent(name)}`
+    const packRes = await fetchImpl(packumentUrl, {
+      headers: { Accept: "application/vnd.npm.install-v1+json, application/json" },
+    })
+    if (packRes.ok) {
+      const data = (await packRes.json()) as { readonly versions?: Record<string, unknown> }
+      if (data.versions && Object.hasOwn(data.versions, version)) {
+        return { ok: true, detail: `packument HTTP ${packRes.status}` }
+      }
+    }
+    return { ok: false, detail: `HTTP ${directRes.status} / packument HTTP ${packRes.status}` }
+  }
+
+  return { ok: false, detail: `HTTP ${directRes.status}` }
+}
+
+/**
+ * Post-publish verification loop: queries the npm registry with exponential backoff retries
+ * for EVERY published package to handle CDN propagation lag cleanly and abort if any package
+ * failed to materialize.
+ */
+export async function verifyPublishedPackages(
+  packages: ReadonlyArray<{ readonly name: string; readonly version: string }>,
+  options: VerifyPublishedPackagesOptions = {},
+): Promise<VerifyPublishedPackagesResult> {
+  const registryUrl = options.registryUrl ?? NPM_REGISTRY_URL
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 6)
+  const baseDelayMs = Math.max(0, options.baseDelayMs ?? 2_000)
+  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 30_000)
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const sleep = options.sleep ?? defaultVerifySleep
+
+  const verified: string[] = []
+  const failures: string[] = []
+
+  console.log(`\nPost-publish npm registry verification (${packages.length} packages, registry=${registryUrl}):`)
+  for (const pkg of packages) {
+    const spec = `${pkg.name}@${pkg.version}`
+    let materialized = false
+    let lastDetail = "not checked"
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const res = await checkRegistryPackageVersion(pkg.name, pkg.version, registryUrl, fetchImpl)
+        if (res.ok) {
+          materialized = true
+          console.log(`  [VERIFY] PASS ${spec} (attempt ${attempt}/${maxAttempts}, ${res.detail})`)
+          verified.push(spec)
+          break
+        }
+        lastDetail = res.detail
+      } catch (error) {
+        lastDetail = error instanceof Error ? error.message : String(error)
+      }
+
+      if (attempt < maxAttempts) {
+        const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1))
+        console.log(
+          `  [VERIFY] WAIT ${spec} (attempt ${attempt}/${maxAttempts} failed: ${lastDetail}; retrying in ${delayMs}ms)`,
+        )
+        await sleep(delayMs)
+      }
+    }
+
+    if (!materialized) {
+      console.error(`  [VERIFY] FAIL ${spec} after ${maxAttempts} attempts (${lastDetail})`)
+      failures.push(`${spec} (${lastDetail})`)
+    }
+  }
+
+  if (failures.length > 0) {
+    throw new Error(
+      `Post-publish npm verification failed for ${failures.length}/${packages.length} package(s):\n  - ${failures.join("\n  - ")}`,
+    )
+  }
+
+  return { verified }
+}
+
 export interface NpmAuthCheckResult {
   loggedIn: boolean
   username: string | null
@@ -356,7 +476,9 @@ async function runPlaceholderRelease(options: {
 
   await publishPackage(record, { tag: options.tag, execute: options.execute, otp: options.otp })
 
-  if (!options.execute) {
+  if (options.execute) {
+    await verifyPublishedPackages([{ name: record.name, version: record.version }])
+  } else {
     console.log("\nDry-run complete. Re-run with --placeholder --execute after `npm login` to publish.")
   }
 }
@@ -506,6 +628,12 @@ async function runAlphaRelease(options: {
         provenance: options.provenance,
         skipPublished: options.oidc,
       })
+    }
+
+    if (options.execute) {
+      await verifyPublishedPackages(
+        publishQueue.map((record) => ({ name: record.name, version: record.version })),
+      )
     }
 
     if (stubPlatforms.length > 0 && !options.execute) {

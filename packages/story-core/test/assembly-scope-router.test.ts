@@ -510,4 +510,75 @@ describe("ScopedPromptAssembler (live integration with story-state + tavern-comp
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  test("applies project .opentrope/xbgetvar-map.json overrides over built-in semantic mappings and renders EJS WorldInfo", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opentrope-asm-xb-"))
+    fs.mkdirSync(path.join(tmpDir, ".opentrope"), { recursive: true })
+    fs.writeFileSync(
+      path.join(tmpDir, ".opentrope", "xbgetvar-map.json"),
+      JSON.stringify({
+        mappings: {
+          "demo.summary": "custom.summary_override",
+          "world.motto": { source: "variable", path: "custom.motto" },
+        },
+      }),
+      "utf-8",
+    )
+
+    const store = new StoryStateStore({
+      projectRoot: tmpDir,
+      initialVariables: {
+        ...createDefaultNovelSchema({
+          position: { volume: 1, chapter: 7, story_time: "大雪", scene: "霜刃阁" },
+        }),
+        custom: {
+          summary_override: "来自项目级映射表的定制摘要",
+          motto: "雪夜持灯，寸步不让",
+        },
+      } as unknown as Record<string, never>,
+    })
+
+    try {
+      const stateBridge = createStoryStateBridge(store, { projectRoot: tmpDir })
+      const tavernBridge = createTavernCompatBridge()
+      const router = new ConcurrentPresetRouter({
+        bindings: [{ provider_id: "newapi", model_glob: "*", preset: "gem" }],
+        presets: { gem: buildSyntheticPreset("OverridePreset", 1.1, false) },
+      })
+      const assembler = new ScopedPromptAssembler({
+        presetRouter: router,
+        storyState: stateBridge,
+        tavernCompat: tavernBridge,
+      })
+
+      const assembled = await assembler.assembleForTurn({
+        mode: "tavern",
+        sessionKind: "main",
+        providerId: "newapi",
+        modelId: "glm-5",
+        projectRoot: tmpDir,
+        userPrompt: "进入霜刃阁，检查第几章。",
+        lorebookEntries: [
+          {
+            id: 42,
+            keys: ["霜刃阁"],
+            comment: "霜刃阁动态条目",
+            content:
+              "当前章节：第<%= getvar('position.chapter') %>章；家训={{xbgetvar::world.motto}}",
+            insertion_order: 50,
+            enabled: true,
+            position: "before_char",
+          },
+        ],
+      })
+
+      const joined = assembled.messages.map((m) => m.content).join("\n")
+      expect(joined).toContain("Summary=来自项目级映射表的定制摘要")
+      expect(joined).toContain("当前章节：第7章")
+      expect(joined).toContain("家训=雪夜持灯，寸步不让")
+    } finally {
+      store.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
 })

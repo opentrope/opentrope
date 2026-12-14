@@ -1,7 +1,8 @@
 export * as OpenTropeService from "./service.js"
 
-import * as fs from "node:fs"
-import * as path from "node:path"
+import fs from "node:fs"
+import path from "node:path"
+import { parse, type ParseError } from "jsonc-parser"
 import {
   ConcurrentPresetRouter,
   DualModeOverlayFilter,
@@ -13,6 +14,7 @@ import {
   createTavernCompatBridge,
   filterStyleGuideSections,
   padChapterNumber,
+  parseChapterHeadingLine,
   parseStyleGuideMarkdown,
   sanitizeFileSegment,
   type ChatMessage,
@@ -25,11 +27,15 @@ import {
   MAIN_BRANCH_ID,
   StoryStateStore,
   SummaryEngine,
+  applyJsonPatch,
   createDefaultNovelSchema,
   diffVariableTrees,
   extractInitVarFromEntries,
+  jsonPatchOperationSchema,
+  settleTurn,
   type BranchRecord,
   type JsonObject,
+  type JsonPatchOperation,
   type MergeStrategy,
   type TimelineNode,
 } from "@opentrope/story-state"
@@ -47,6 +53,7 @@ import {
   normalizeToV3,
   parsePreset,
   projectCardToWorkspace,
+  renderEjsTemplate,
   writeProjectedWorkspace,
   type CharacterBook,
   type CharacterBookEntry,
@@ -83,6 +90,8 @@ import type {
   OpenTropeSseEvent,
   OpenTropeSseEventType,
   OverlayProfileMode,
+  PatchVariablesRequest,
+  PatchVariablesResponse,
   PolishFloorsRequest,
   PolishFloorsResponse,
   PresetDefinitionDto,
@@ -94,6 +103,7 @@ import type {
   RollbackBranchResponse,
   SetStoryModeRequest,
   SetStoryModeResponse,
+  SettlementModeDto,
   StoryAssetBadgeDto,
   StoryBranchDto,
   StoryOutlineResponse,
@@ -110,7 +120,7 @@ import type {
   UpdateSwitchOverlayRequest,
   WorldbookSwitchGroupDto,
 } from "./contract.js"
-import type { PresetBindingLike, PrimaryMode } from "./slots.js"
+import type { ModelSlotName, PresetBindingLike, PrimaryMode } from "./slots.js"
 
 // ---------------------------------------------------------------------------
 // Live In-Process SSE Event Hub
@@ -179,7 +189,9 @@ export interface OpenTropeServiceLlmHooks {
   readonly llmStream?: LlmStreamAdapter
   readonly distillWithLlm?: (prompt: string) => Promise<string>
   readonly polishWithLlm?: (prompt: string) => Promise<string>
+  readonly recastWithLlm?: (prompt: string) => Promise<string>
   readonly logisticsComplete?: (prompt: string) => Promise<string>
+  readonly resolveSlotModel?: (slot: ModelSlotName) => string | undefined
 }
 
 let registeredLlmHooks: OpenTropeServiceLlmHooks = {}
@@ -190,6 +202,137 @@ export function setOpenTropeServiceLlmHooks(hooks: OpenTropeServiceLlmHooks): vo
 
 export function getOpenTropeServiceLlmHooks(): OpenTropeServiceLlmHooks {
   return registeredLlmHooks
+}
+
+function hasConfiguredSlot(slot: ModelSlotName): boolean {
+  if (!registeredLlmHooks.resolveSlotModel) return true
+  return Boolean(registeredLlmHooks.resolveSlotModel(slot))
+}
+
+// ---------------------------------------------------------------------------
+// Background Track B Settlement Coordinator (graceful, non-blocking, awaitable in tests)
+// ---------------------------------------------------------------------------
+
+const pendingSettlements = new Set<Promise<void>>()
+
+export function waitForPendingSettlements(): Promise<void> {
+  if (pendingSettlements.size === 0) return Promise.resolve()
+  return Promise.all([...pendingSettlements]).then(() => undefined)
+}
+
+export function scheduleBackgroundLogisticsSettlement(input: {
+  readonly dir: string
+  readonly mode: "write" | "tavern"
+  readonly branchId: string
+  readonly snapshotId: string
+  readonly rawText: string
+  readonly cleanedText: string
+  readonly chapterNumber?: number
+  readonly volumeNumber?: number
+  readonly sceneTitle?: string
+}): boolean {
+  const logisticsComplete = registeredLlmHooks.logisticsComplete
+  if (!logisticsComplete || !hasConfiguredSlot("logistics")) return false
+
+  const dbPath = path.join(input.dir, "追踪", "state.db")
+  if (!fs.existsSync(dbPath)) return false
+
+  const job = (async () => {
+    const store = new StoryStateStore({ projectRoot: input.dir, autoSyncFiles: true })
+    try {
+      const targetNode = store.getSnapshot(input.snapshotId)
+      if (!targetNode) return
+      const res = await settleTurn(
+        {
+          mode: input.mode,
+          branchId: input.branchId,
+          rawText: input.rawText,
+          cleanedText: input.cleanedText,
+          currentVariables: targetNode.variables,
+          chapterNumber: input.chapterNumber,
+          volumeNumber: input.volumeNumber,
+          sceneTitle: input.sceneTitle,
+          forceLogistics: true,
+          commitToStore: false,
+          logisticsExecutor: async (prompt) => logisticsComplete(`${prompt.systemPrompt}\n\n${prompt.userPrompt}`),
+        },
+        { store },
+      )
+
+      let updated = false
+      if (res.appliedPatches.length > 0) {
+        const refreshed = store.getSnapshot(input.snapshotId)
+        if (refreshed) {
+          const activeSwipe = refreshed.swipes[refreshed.activeSwipeIndex] ?? refreshed.swipes[0]
+          store.editNodeContent(refreshed.id, activeSwipe?.content ?? input.cleanedText, {
+            variables: res.variables,
+            rawOutput: input.rawText,
+            metadata: {
+              ...refreshed.metadata,
+              settlementTrack: "logistics",
+            },
+          })
+          updated = true
+        }
+      }
+
+      let summaryUpdated = false
+      const summary = res.logisticsPayload?.summary
+      if (summary && summary.text.trim().length > 0) {
+        const summaryEngine = new SummaryEngine(store)
+        const latestNode = store.getSnapshot(input.snapshotId) ?? targetNode
+        if (input.mode === "write") {
+          summaryEngine.recordChapterSummary({
+            branchId: input.branchId,
+            volumeNumber: input.volumeNumber ?? latestNode.volumeNumber ?? 1,
+            chapterNumber: input.chapterNumber ?? latestNode.chapterNumber ?? latestNode.sequence,
+            title: summary.title ?? input.sceneTitle ?? latestNode.title ?? `第${latestNode.sequence}章`,
+            content: summary.text,
+            keyFacts: summary.keyFacts,
+            sourceSnapshotIds: [latestNode.id],
+          })
+        } else {
+          summaryEngine.recordFloorMicroSummary({
+            branchId: input.branchId,
+            fromFloor: latestNode.sequence,
+            toFloor: latestNode.sequence,
+            title: summary.title ?? input.sceneTitle ?? `楼层 #${latestNode.sequence}`,
+            content: summary.text,
+            keyFacts: summary.keyFacts,
+            sourceSnapshotIds: [latestNode.id],
+            volumeNumber: input.volumeNumber ?? latestNode.volumeNumber,
+            chapterNumber: input.chapterNumber ?? latestNode.chapterNumber,
+          })
+        }
+        summaryUpdated = true
+      }
+
+      if (updated || summaryUpdated) {
+        store.syncDerivedViews()
+        openTropeEventHub.emit({
+          type: "opentrope.state.updated",
+          dir: input.dir,
+          branchId: input.branchId,
+          snapshotId: input.snapshotId,
+          reason: "logistics-settlement",
+          payload: {
+            appliedPatches: res.appliedPatches.length,
+            summaryUpdated,
+          },
+        })
+      }
+    } catch {
+      // Background settlement is best-effort and must never crash the main turn
+    } finally {
+      store.close()
+    }
+  })()
+
+  pendingSettlements.add(job)
+  void job.finally(() => {
+    pendingSettlements.delete(job)
+  })
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +534,53 @@ function writeGlobalOverlaySidecar(data: WorkspaceOverlaySidecar): WorkspaceOver
   }
   writeJsonAtomically(globalOverlaySidecarPath(), next)
   return next
+}
+
+function safeReadJsoncFile(filePath: string): Record<string, unknown> | undefined {
+  if (!fs.existsSync(filePath)) return undefined
+  const raw = fs.readFileSync(filePath, "utf-8")
+  if (!raw.trim()) return undefined
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(raw, errors, { allowTrailingComma: true })
+  if (errors.length === 0 && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return parsed as Record<string, unknown>
+  }
+  return undefined
+}
+
+function readSettlementFromConfigDoc(doc: Record<string, unknown> | undefined): SettlementModeDto | undefined {
+  const ot = doc?.opentrope
+  if (!ot || typeof ot !== "object" || Array.isArray(ot)) return undefined
+  const val = (ot as Record<string, unknown>).settlement
+  if (val === "auto" || val === "inline-only" || val === "off") return val
+  return undefined
+}
+
+export function readEffectiveSettlementMode(dir: string): SettlementModeDto {
+  const globalDir = resolveGlobalConfigDir()
+  const globalCandidates = [path.join(globalDir, "opentrope.json"), path.join(globalDir, "opentrope.jsonc")]
+  const projectCandidates = [
+    path.join(dir, "opentrope.json"),
+    path.join(dir, "opentrope.jsonc"),
+    path.join(dir, ".opentrope", "opentrope.json"),
+    path.join(dir, ".opentrope", "opentrope.jsonc"),
+  ]
+  let effective: SettlementModeDto = "auto"
+  for (const candidate of globalCandidates) {
+    const val = readSettlementFromConfigDoc(safeReadJsoncFile(candidate))
+    if (val) {
+      effective = val
+      break
+    }
+  }
+  for (const candidate of projectCandidates) {
+    const val = readSettlementFromConfigDoc(safeReadJsoncFile(candidate))
+    if (val) {
+      effective = val
+      break
+    }
+  }
+  return effective
 }
 
 function readOpenTropeProjectConfig(dir: string): Record<string, unknown> {
@@ -970,7 +1160,7 @@ function mapBranchToDto(store: StoryStateStore, branch: BranchRecord): StoryBran
     ...(branch.forkedFromSnapshotId ? { parentSnapshotId: branch.forkedFromSnapshotId } : {}),
     ...(forkedFromChapter !== undefined ? { forkedFromChapter } : {}),
     ...(forkedFromLabel !== undefined ? { forkedFromLabel } : {}),
-    floorCount: timeline.filter((n) => n.kind !== "init").length,
+    floorCount: timeline.filter((n) => n.kind !== "init" && n.kind !== "checkpoint").length,
     variableDiffCount,
     mode: branch.mode,
     status: branch.status,
@@ -1321,6 +1511,23 @@ export async function importStoryCards(request: ImportCardRequest): Promise<Impo
       }
     }
 
+    // Verify QuickJS WASM EJS templates embedded in imported World Info entries (non-fatal diagnostics)
+    if (originalCard.data.character_book?.entries?.length) {
+      for (const entry of originalCard.data.character_book.entries) {
+        if (!entry.content || !entry.content.includes("<%")) continue
+        const label = entry.comment || entry.name || String(entry.id ?? "entry")
+        const ejsRes = await renderEjsTemplate(entry.content, {
+          initialVars: initVarCandidate,
+          char: card.data.name,
+          user: request.protagonistName ?? "主角",
+          timeoutMs: 250,
+        })
+        if (!ejsRes.ok) {
+          securityWarnings.push(`EJS template check (${label}): ${ejsRes.error ?? "evaluation failed"}`)
+        }
+      }
+    }
+
     summaries.push({
       name: card.data.name,
       sourceFile: loaded[i].sourceFile,
@@ -1569,17 +1776,26 @@ export async function importStoryChat(request: ImportChatRequest): Promise<Impor
   }
 
   const bookTitle = request.bookTitle?.trim() || path.basename(dir) || "酒馆导入书目"
+  const proseMode = request.proseMode ?? "literary_recast"
   const importer = new SillyTavernChatImporter()
   const tavernCompat = createTavernCompatBridge()
 
+  const recasterFn = registeredLlmHooks.recastWithLlm ?? registeredLlmHooks.polishWithLlm
+  const canUseLlm =
+    proseMode === "literary_recast" &&
+    request.deterministic !== true &&
+    Boolean(recasterFn) &&
+    hasConfiguredSlot("main")
+  const resolvedModel = canUseLlm ? registeredLlmHooks.resolveSlotModel?.("main") : undefined
+
   const result = await withStoryStoreAsync(dir, async (store) => {
-    const storyState = createStoryStateBridge(store)
+    const storyState = createStoryStateBridge(store, { projectRoot: dir })
     const imported = await importer.importChat({
       bookTitle,
       targetBookRoot: dir,
       chatContent: chatContent!,
       sourceFormat: sourceFormat!,
-      proseMode: request.proseMode ?? "literary_recast",
+      proseMode,
       pov: request.pov ?? "third",
       protagonistName: request.protagonistName,
       targetCharsPerChapter: request.targetCharsPerChapter,
@@ -1588,6 +1804,22 @@ export async function importStoryChat(request: ImportChatRequest): Promise<Impor
       lorebookJson,
       storyState,
       tavernCompat,
+      ...(canUseLlm && recasterFn
+        ? {
+            narrativeWriterRecaster: async (prompt) => {
+              const rawProse = await recasterFn(prompt)
+              const firstLine =
+                rawProse
+                  .split("\n")
+                  .find((line) => line.trim().length > 0) ?? ""
+              const parsedHeading = parseChapterHeadingLine(firstLine)
+              return {
+                ...(parsedHeading?.chapterTitle ? { title: parsedHeading.chapterTitle } : {}),
+                prose: rawProse,
+              }
+            },
+          }
+        : {}),
     })
     store.syncDerivedViews()
     return imported
@@ -1603,6 +1835,8 @@ export async function importStoryChat(request: ImportChatRequest): Promise<Impor
     bookTitle: result.bookTitle,
     sourceFormat,
     proseMode: result.proseMode,
+    usedLlm: canUseLlm,
+    ...(resolvedModel ? { resolvedModel } : {}),
     cardWasReverseGenerated: result.cardWasReverseGenerated,
     characterName: result.characterCard.data.name,
     protagonistName: result.protagonistCard.data.name,
@@ -1760,6 +1994,7 @@ export async function getStoryState(options?: {
 }): Promise<StoryStateSnapshotResponse> {
   const dir = resolveWorkspaceDir(options?.dir)
   const sidecar = readSessionSidecar(dir)
+  const settlement = readEffectiveSettlementMode(dir)
   const dbPath = path.join(dir, "追踪", "state.db")
   const loadedPreset = loadWorkspacePreset(dir)
 
@@ -1777,6 +2012,7 @@ export async function getStoryState(options?: {
       patchFromParent: [],
       summaries: [],
       recalledSummaryText: "",
+      settlement,
       updatedAt: new Date().toISOString(),
     }
   }
@@ -1815,9 +2051,134 @@ export async function getStoryState(options?: {
       patchFromParent: head.patchFromParent as unknown as JsonPatchOperationDto[],
       summaries,
       recalledSummaryText: recalled.formattedText,
+      settlement,
       updatedAt: head.updatedAt,
     }
   })
+}
+
+export async function patchStoryVariables(request: PatchVariablesRequest): Promise<PatchVariablesResponse> {
+  const dir = resolveWorkspaceDir(request.dir)
+  const sidecar = readSessionSidecar(dir)
+  const requestedBranch = request.branchId?.trim() || sidecar.activeBranchId || MAIN_BRANCH_ID
+
+  if (request.undo === true) {
+    const undone = withStoryStore(
+      dir,
+      (store) => {
+        const branch =
+          store.getBranch(requestedBranch) ??
+          store.getBranchByName(requestedBranch) ??
+          store.resolveBranch(MAIN_BRANCH_ID)
+        const head = store.getBranchHead(branch.id)
+        if (!head.parentId) {
+          throw new Error(`Cannot undo variables on branch "${branch.name}": already at root snapshot`)
+        }
+        const rolled = store.rollbackBranch(branch.id, head.parentId, { pruneOrphans: false })
+        const parent = rolled.parentId ? store.getSnapshot(rolled.parentId) : null
+        store.syncDerivedViews()
+        return {
+          branchId: branch.id,
+          snapshotId: rolled.id,
+          variables: rolled.variables as Record<string, unknown>,
+          previousVariables: parent ? (parent.variables as Record<string, unknown>) : undefined,
+          patchFromParent: rolled.patchFromParent as unknown as JsonPatchOperationDto[],
+          updatedAt: rolled.updatedAt,
+        }
+      },
+      { createIfMissing: false },
+    )
+
+    openTropeEventHub.emit({
+      type: "opentrope.state.updated",
+      dir,
+      branchId: undone.branchId,
+      snapshotId: undone.snapshotId,
+      reason: "variables-undo",
+    })
+    openTropeEventHub.emit({
+      type: "opentrope.branch.updated",
+      dir,
+      branchId: undone.branchId,
+      snapshotId: undone.snapshotId,
+      reason: "variables-undo",
+    })
+
+    return {
+      ok: true,
+      dir,
+      branchId: undone.branchId,
+      snapshotId: undone.snapshotId,
+      undone: true,
+      variables: undone.variables,
+      ...(undone.previousVariables ? { previousVariables: undone.previousVariables } : {}),
+      patchFromParent: undone.patchFromParent,
+      updatedAt: undone.updatedAt,
+    }
+  }
+
+  if (!Array.isArray(request.patch) || request.patch.length === 0) {
+    throw new Error("patchStoryVariables requires a non-empty `patch` array or `undo: true`")
+  }
+
+  const validatedOps: JsonPatchOperation[] = request.patch.map((op, index) => {
+    const parsed = jsonPatchOperationSchema.safeParse(op)
+    if (!parsed.success) {
+      throw new Error(`Invalid JSON patch operation at index ${index}: ${parsed.error.message}`)
+    }
+    return parsed.data
+  })
+
+  const committed = withStoryStore(dir, (store) => {
+    const branch =
+      store.getBranch(requestedBranch) ??
+      store.getBranchByName(requestedBranch) ??
+      store.resolveBranch(MAIN_BRANCH_ID)
+    const previousHead = store.getBranchHead(branch.id)
+    let patchedVars: JsonObject
+    try {
+      patchedVars = applyJsonPatch(previousHead.variables, validatedOps)
+    } catch (error) {
+      throw new Error(`Invalid JSON patch: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const checkpoint = store.commitVariableCheckpoint(branch.id, {
+      title: request.summaryNote?.trim() || "Manual variable patch",
+      variables: patchedVars,
+      metadata: {
+        source: "manual-variable-patch",
+        ...(request.summaryNote?.trim() ? { summaryNote: request.summaryNote.trim() } : {}),
+      },
+    })
+    store.syncDerivedViews()
+    return {
+      branchId: branch.id,
+      snapshotId: checkpoint.id,
+      variables: checkpoint.variables as Record<string, unknown>,
+      previousVariables: previousHead.variables as Record<string, unknown>,
+      patchFromParent: checkpoint.patchFromParent as unknown as JsonPatchOperationDto[],
+      updatedAt: checkpoint.updatedAt,
+    }
+  })
+
+  openTropeEventHub.emit({
+    type: "opentrope.state.updated",
+    dir,
+    branchId: committed.branchId,
+    snapshotId: committed.snapshotId,
+    reason: "variables-patched",
+    payload: { patchCount: committed.patchFromParent.length },
+  })
+
+  return {
+    ok: true,
+    dir,
+    branchId: committed.branchId,
+    snapshotId: committed.snapshotId,
+    variables: committed.variables,
+    previousVariables: committed.previousVariables,
+    patchFromParent: committed.patchFromParent,
+    updatedAt: committed.updatedAt,
+  }
 }
 
 export async function setStoryMode(request: SetStoryModeRequest): Promise<SetStoryModeResponse> {
@@ -1899,7 +2260,7 @@ export async function getStoryBranches(options?: {
     const branches = store.listBranches().map((b) => mapBranchToDto(store, b))
     const timeline = store
       .getBranchTimeline(active.id, { includeInheritedAncestors: false })
-      .filter((n) => n.kind !== "init")
+      .filter((n) => n.kind !== "init" && n.kind !== "checkpoint")
     const floors = timeline.map(mapNodeToFloorDto)
 
     const mainTimeline = store.getBranchTimeline(MAIN_BRANCH_ID, { includeInheritedAncestors: false })
@@ -1981,7 +2342,7 @@ export async function switchStoryBranch(request: SwitchBranchRequest): Promise<S
     const branch = store.resolveBranch(request.branchId)
     const timeline = store
       .getBranchTimeline(branch.id, { includeInheritedAncestors: false })
-      .filter((n) => n.kind !== "init")
+      .filter((n) => n.kind !== "init" && n.kind !== "checkpoint")
     return {
       branch: mapBranchToDto(store, branch),
       branchId: branch.id,
@@ -2094,7 +2455,7 @@ export async function rollbackStoryBranch(request: RollbackBranchRequest): Promi
     })
     const remaining = store
       .getBranchTimeline(branch.id, { includeInheritedAncestors: false })
-      .filter((n) => n.kind !== "init")
+      .filter((n) => n.kind !== "init" && n.kind !== "checkpoint")
       .map(mapNodeToFloorDto)
 
     return {
@@ -2148,9 +2509,15 @@ export async function distillStoryFloors(request: DistillFloorsRequest): Promise
   const chapterNumber = request.chapterNumber ?? nextChapterNumberForWorkspace(dir)
   const chapterTitle = request.chapterTitle?.trim() || `试戏提炼_${padChapterNumber(chapterNumber)}`
 
+  const canUseLlm =
+    request.useLlm !== false &&
+    Boolean(registeredLlmHooks.distillWithLlm) &&
+    hasConfiguredSlot("planner")
+  const resolvedModel = canUseLlm ? registeredLlmHooks.resolveSlotModel?.("planner") : undefined
+
   const res = await withStoryStoreAsync(dir, async (store) => {
     const branch = store.resolveBranch(request.branchId)
-    const bridge = createStoryStateBridge(store)
+    const bridge = createStoryStateBridge(store, { projectRoot: dir })
     const tavernCompat = createTavernCompatBridge()
     const router = new ConcurrentPresetRouter({ baseDir: dir })
     const assembler = new ScopedPromptAssembler({ presetRouter: router, tavernCompat, storyState: bridge })
@@ -2169,7 +2536,7 @@ export async function distillStoryFloors(request: DistillFloorsRequest): Promise
       chapterTitle,
       volumeNumber: request.volumeNumber,
       targetChars: request.targetChars,
-      ...(request.useLlm && registeredLlmHooks.distillWithLlm
+      ...(canUseLlm && registeredLlmHooks.distillWithLlm
         ? { llmDistiller: registeredLlmHooks.distillWithLlm }
         : {}),
     })
@@ -2191,6 +2558,8 @@ export async function distillStoryFloors(request: DistillFloorsRequest): Promise
     chapterNumber,
     outlinePath: res.outlinePath,
     outlineMarkdown: res.outlineMarkdown,
+    usedLlm: canUseLlm,
+    ...(resolvedModel ? { resolvedModel } : {}),
   }
 }
 
@@ -2199,9 +2568,20 @@ export async function polishStoryFloors(request: PolishFloorsRequest): Promise<P
   const chapterNumber = request.chapterNumber ?? nextChapterNumberForWorkspace(dir)
   const chapterTitle = request.chapterTitle?.trim() || `试戏收编_${padChapterNumber(chapterNumber)}`
 
+  const hasExplicitStream = Boolean(request.providerId && request.modelId && registeredLlmHooks.llmStream)
+  const hasPolishHook = Boolean(registeredLlmHooks.polishWithLlm) && hasConfiguredSlot("main")
+  const canUseLlm = request.useLlm !== false && (hasPolishHook || hasExplicitStream)
+  const resolvedModel = canUseLlm
+    ? request.providerId && request.modelId
+      ? `${request.providerId}/${request.modelId}`
+      : registeredLlmHooks.resolveSlotModel?.("main")
+    : undefined
+  const canUseLogistics =
+    canUseLlm && Boolean(registeredLlmHooks.logisticsComplete) && hasConfiguredSlot("logistics")
+
   const res = await withStoryStoreAsync(dir, async (store) => {
     const branch = store.resolveBranch(request.branchId)
-    const bridge = createStoryStateBridge(store)
+    const bridge = createStoryStateBridge(store, { projectRoot: dir })
     const tavernCompat = createTavernCompatBridge()
     const router = new ConcurrentPresetRouter({ baseDir: dir })
     const assembler = new ScopedPromptAssembler({ presetRouter: router, tavernCompat, storyState: bridge })
@@ -2223,15 +2603,15 @@ export async function polishStoryFloors(request: PolishFloorsRequest): Promise<P
       chapterTitle,
       pov: request.pov ?? "third",
       protagonistName: request.protagonistName ?? protagonistCard?.data.name,
-      providerId: request.useLlm ? request.providerId : undefined,
-      modelId: request.useLlm ? request.modelId : undefined,
+      providerId: canUseLlm && hasExplicitStream ? request.providerId : undefined,
+      modelId: canUseLlm && hasExplicitStream ? request.modelId : undefined,
       characterCard: characterCard as unknown as Parameters<typeof tavern.polishFloorsToChapter>[0]["characterCard"],
       protagonistCard: protagonistCard as unknown as Parameters<typeof tavern.polishFloorsToChapter>[0]["protagonistCard"],
       lorebookEntries: lorebookEntries as unknown as Parameters<typeof tavern.polishFloorsToChapter>[0]["lorebookEntries"],
-      ...(request.useLlm && registeredLlmHooks.polishWithLlm
+      ...(canUseLlm && hasPolishHook && registeredLlmHooks.polishWithLlm
         ? { customPolisher: (prompt) => registeredLlmHooks.polishWithLlm!(prompt) }
         : {}),
-      ...(request.useLlm && registeredLlmHooks.logisticsComplete
+      ...(canUseLogistics && registeredLlmHooks.logisticsComplete
         ? { logisticsComplete: registeredLlmHooks.logisticsComplete }
         : {}),
     })
@@ -2269,6 +2649,8 @@ export async function polishStoryFloors(request: PolishFloorsRequest): Promise<P
     chapterPath: res.chapterPath,
     chapterMarkdown: res.chapterMarkdown,
     ...(res.snapshotId ? { snapshotId: res.snapshotId } : {}),
+    usedLlm: canUseLlm,
+    ...(resolvedModel ? { resolvedModel } : {}),
   }
 }
 

@@ -10,6 +10,7 @@ import {
   getOpenTropeSettings,
   listConfiguredPresetBindings,
   listConfiguredProviders,
+  migratePlaintextProviderKeys,
   probeProviderEndpoint,
   resolveConfigFilePath,
   updateConfiguredSlots,
@@ -40,7 +41,7 @@ afterEach(() => {
 })
 
 describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe, slots & settings", () => {
-  test("preserves JSONC comments when upserting providers and rejects plaintext secrets in project scope", async () => {
+  test("preserves JSONC comments, rejects plaintext secrets in both global and project scope, and migrates legacy keys", async () => {
     const { globalDir, projectDir } = setupIsolatedDirs()
     const globalJsonc = path.join(globalDir, "opentrope.jsonc")
     fs.writeFileSync(
@@ -51,6 +52,19 @@ describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe,
 
     expect(resolveConfigFilePath("global", projectDir)).toBe(globalJsonc)
 
+    // Global scope MUST also reject plaintext apiKey (keys live in credential store or {env:VAR})
+    await expect(
+      upsertConfiguredProvider({
+        dir: projectDir,
+        scope: "global",
+        id: "custom-relay",
+        template: "newapi",
+        protocol: "openai-compatible",
+        baseURL: "https://relay.example.com/v1",
+        apiKey: "sk-global-test-secret-1234",
+      }),
+    ).rejects.toThrow(/\{env:VAR_NAME\}/)
+
     const afterGlobal = await upsertConfiguredProvider({
       dir: projectDir,
       scope: "global",
@@ -58,13 +72,36 @@ describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe,
       template: "newapi",
       protocol: "openai-compatible",
       baseURL: "https://relay.example.com/v1",
-      apiKey: "sk-global-test-secret-1234",
+      apiKey: "{env:GLOBAL_RELAY_KEY}",
       models: [{ id: "glm-5", name: "GLM-5 Relay" }],
     })
     const savedGlobalText = fs.readFileSync(globalJsonc, "utf-8")
     expect(savedGlobalText).toContain("// Global user comment must survive writes")
     expect(savedGlobalText).toContain('"custom-relay"')
     expect(afterGlobal.providers.some((p) => p.id === "custom-relay" && p.scope === "global" && p.hasApiKey)).toBe(true)
+
+    // Legacy plaintext key detection and migration
+    fs.writeFileSync(
+      globalJsonc,
+      `{\n  // Global user comment must survive writes\n  "providers": {\n    "legacy-relay": { "protocol": "openai-compatible", "baseURL": "https://legacy.example.com/v1", "apiKey": "sk-legacy-plain-9999" }\n  }\n}\n`,
+      "utf-8",
+    )
+    const detected = await listConfiguredProviders({ dir: projectDir })
+    expect(detected.plaintextKeyProviders?.map((p) => p.id)).toEqual(["legacy-relay"])
+    const storedCreds: Array<{ providerId: string; apiKey: string }> = []
+    const migrated = await migratePlaintextProviderKeys(
+      { dir: projectDir, mode: "credential" },
+      {
+        storeCredential: async (input) => {
+          storedCreds.push({ providerId: input.providerId, apiKey: input.apiKey })
+        },
+      },
+    )
+    expect(storedCreds).toEqual([{ providerId: "legacy-relay", apiKey: "sk-legacy-plain-9999" }])
+    expect(migrated.migrated.length).toBe(1)
+    expect(migrated.providers.plaintextKeyProviders).toBeUndefined()
+    expect(fs.readFileSync(globalJsonc, "utf-8")).not.toContain("sk-legacy-plain-9999")
+    expect(fs.readFileSync(globalJsonc, "utf-8")).toContain("// Global user comment must survive writes")
 
     // Project scope MUST reject plaintext apiKey & secret headers
     await expect(
@@ -93,9 +130,9 @@ describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe,
     const afterDelete = await deleteConfiguredProvider({
       dir: projectDir,
       scope: "global",
-      id: "custom-relay",
+      id: "legacy-relay",
     })
-    expect(afterDelete.providers.some((p) => p.id === "custom-relay")).toBe(false)
+    expect(afterDelete.providers.some((p) => p.id === "legacy-relay")).toBe(false)
     expect(fs.readFileSync(globalJsonc, "utf-8")).toContain("// Global user comment must survive writes")
   })
 
@@ -180,14 +217,17 @@ describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe,
       scope: "global",
       build_preset: "light",
       locale: "zh",
+      settlement: "inline-only",
       experimental: { subscription_logins: true },
     })
     expect(updatedSettings.effective).toEqual({
       build_preset: "light",
       locale: "zh",
+      settlement: "inline-only",
       experimental: { subscription_logins: true },
     })
     expect((await getOpenTropeSettings({ dir: projectDir })).effective.build_preset).toBe("light")
+    expect((await getOpenTropeSettings({ dir: projectDir })).effective.settlement).toBe("inline-only")
     expect((await listConfiguredProviders({ dir: projectDir })).templates.length).toBe(7)
     expect((await listConfiguredPresetBindings({ dir: projectDir })).bindings.length).toBe(0)
 

@@ -19,14 +19,19 @@ import type {
   GatewayProtocolDto,
   GatewayTemplateSummaryDto,
   LocaleDto,
+  MigratePlaintextProvidersRequest,
+  MigratePlaintextProvidersResponse,
+  MigratedProviderKeyItemDto,
   ModelSlotsDto,
   OpenTropeSettingsDto,
+  PlaintextKeyProviderNoticeDto,
   PresetBindingConfigDto,
   PresetFileEntryDto,
   ProbeProviderRequest,
   ProbeProviderResponse,
   ResolvedAgentSlotPreviewDto,
   ScopedPresetBindingEntryDto,
+  SettlementModeDto,
   UpdateConfigSettingsRequest,
   UpdateConfigSlotsRequest,
   UpsertConfigProviderRequest,
@@ -136,7 +141,14 @@ function redactSecret(text: string, secrets: ReadonlyArray<string | undefined>):
   return out
 }
 
-function validateProjectSecrets(input: UpsertConfigProviderRequest): void {
+function isPlaintextSecretValue(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  return !ENV_SUBSTITUTION_RE.test(trimmed)
+}
+
+function validateNoPlaintextSecrets(input: UpsertConfigProviderRequest): void {
   const candidates: Array<{ readonly field: string; readonly value: unknown }> = [
     { field: "apiKey", value: input.apiKey },
   ]
@@ -148,12 +160,9 @@ function validateProjectSecrets(input: UpsertConfigProviderRequest): void {
     }
   }
   for (const item of candidates) {
-    if (typeof item.value !== "string") continue
-    const trimmed = item.value.trim()
-    if (!trimmed) continue
-    if (!ENV_SUBSTITUTION_RE.test(trimmed)) {
+    if (isPlaintextSecretValue(item.value)) {
       throw new Error(
-        `Cannot write plaintext secret (${item.field}) to project config; use {env:VAR_NAME} or save to global scope.`,
+        `Cannot write plaintext secret (${item.field}) to opentrope.json; store API keys in the credential store or use {env:VAR_NAME}.`,
       )
     }
   }
@@ -218,6 +227,7 @@ function parseProviderEntry(
     protocol,
     ...(baseURL ? { baseURL } : {}),
     hasApiKey: Boolean(rawKey && rawKey.trim().length > 0),
+    ...(isPlaintextSecretValue(rawKey) ? { hasPlaintextKey: true } : {}),
     ...(maskApiKey(rawKey) ? { apiKeyHint: maskApiKey(rawKey) } : {}),
     ...(env && env.length > 0 ? { env } : {}),
     ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
@@ -263,12 +273,21 @@ export async function listConfiguredProviders(options?: { readonly dir?: string 
     }
   }
 
+  const plaintextKeyProviders: PlaintextKeyProviderNoticeDto[] = providers
+    .filter((entry) => entry.hasPlaintextKey === true)
+    .map((entry) => ({
+      id: entry.id,
+      scope: entry.scope,
+      ...(entry.apiKeyHint ? { apiKeyHint: entry.apiKeyHint } : {}),
+    }))
+
   return {
     dir,
     globalPath,
     projectPath,
     providers,
     templates: listTemplatesDto(),
+    ...(plaintextKeyProviders.length > 0 ? { plaintextKeyProviders } : {}),
   }
 }
 
@@ -277,7 +296,7 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
   if (!id) throw new Error("Invalid provider ID: must be a non-empty string")
   const dir = resolveWorkspaceDir(request.dir)
   const scope: ConfigWriteScope = request.scope ?? "global"
-  if (scope === "project") validateProjectSecrets(request)
+  validateNoPlaintextSecrets(request)
 
   const filePath = resolveConfigFilePath(scope, dir)
   const normalizedBase = request.baseURL !== undefined && request.baseURL.trim()
@@ -308,7 +327,7 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
     protocol,
     package: PROTOCOL_PACKAGES[protocol],
     ...(normalizedBase !== undefined ? { baseURL: normalizedBase } : {}),
-    ...(request.apiKey !== undefined ? { apiKey: request.apiKey.trim() || undefined } : {}),
+    ...(request.clearApiKey ? { apiKey: undefined } : request.apiKey !== undefined ? { apiKey: request.apiKey.trim() || undefined } : {}),
     ...(request.env !== undefined ? { env: [...request.env] } : {}),
     ...(request.headers !== undefined ? { headers: { ...request.headers } } : {}),
     ...(request.modelMap !== undefined ? { modelMap: { ...request.modelMap } } : {}),
@@ -317,6 +336,14 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
 
   for (const [k, v] of Object.entries(nextProvider)) {
     if (v === undefined) delete nextProvider[k]
+  }
+  if (request.clearApiKey) {
+    const nextSettings = asRecord(nextProvider.settings)
+    if (nextSettings && "apiKey" in nextSettings) {
+      const cleaned = { ...nextSettings }
+      delete cleaned.apiKey
+      nextProvider.settings = cleaned
+    }
   }
 
   writeJsoncPaths(filePath, [{ path: ["providers", id], value: nextProvider }])
@@ -329,6 +356,87 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
   })
 
   return listConfiguredProviders({ dir })
+}
+
+export async function migratePlaintextProviderKeys(
+  request: MigratePlaintextProvidersRequest,
+  options?: {
+    readonly storeCredential?: (input: {
+      readonly providerId: string
+      readonly apiKey: string
+      readonly baseURL?: string
+      readonly protocol?: GatewayProtocolDto
+    }) => Promise<void>
+  },
+): Promise<MigratePlaintextProvidersResponse> {
+  const dir = resolveWorkspaceDir(request.dir)
+  const scopes: readonly ConfigWriteScope[] = request.scope ? [request.scope] : ["global", "project"]
+  const migrated: MigratedProviderKeyItemDto[] = []
+
+  for (const scope of scopes) {
+    const filePath = resolveConfigFilePath(scope, dir)
+    if (!fs.existsSync(filePath)) continue
+    const doc = readJsoncDocument(filePath).data
+    const section = asRecord(doc.providers)
+    if (!section) continue
+    const mutations: Array<{ readonly path: ReadonlyArray<string | number>; readonly value: unknown }> = []
+
+    for (const [id, rawVal] of Object.entries(section)) {
+      if (request.providerId && request.providerId !== id) continue
+      const val = asRecord(rawVal)
+      if (!val) continue
+      const settings = asRecord(val.settings)
+      const directKey = isPlaintextSecretValue(val.apiKey) ? val.apiKey.trim() : undefined
+      const settingsKey = isPlaintextSecretValue(settings?.apiKey) ? settings.apiKey.trim() : undefined
+      const plaintext = directKey ?? settingsKey
+      if (!plaintext) continue
+
+      const parsedEntry = parseProviderEntry(id, val, scope)
+      if (request.mode === "credential" && options?.storeCredential) {
+        await options.storeCredential({
+          providerId: id,
+          apiKey: plaintext,
+          baseURL: parsedEntry.baseURL,
+          protocol: parsedEntry.protocol,
+        })
+      }
+
+      if (request.mode === "env") {
+        const defaultEnv = `${id.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}_API_KEY`
+        const envName = request.envVarName?.trim().replace(/[^A-Za-z0-9_]/g, "") || defaultEnv
+        const ref = `{env:${envName}}`
+        mutations.push({ path: ["providers", id, "apiKey"], value: ref })
+        if (settingsKey) mutations.push({ path: ["providers", id, "settings", "apiKey"], value: undefined })
+        migrated.push({ id, scope, mode: "env", envVarName: envName })
+      } else {
+        if (directKey) mutations.push({ path: ["providers", id, "apiKey"], value: undefined })
+        if (settingsKey) mutations.push({ path: ["providers", id, "settings", "apiKey"], value: undefined })
+        migrated.push({
+          id,
+          scope,
+          mode: request.mode,
+          ...(request.mode === "credential" && !options?.storeCredential ? { migratedValue: plaintext } : {}),
+        })
+      }
+    }
+
+    if (mutations.length > 0) writeJsoncPaths(filePath, mutations)
+  }
+
+  if (migrated.length > 0) {
+    openTropeEventHub.emit({
+      type: "opentrope.config.updated",
+      dir,
+      reason: "provider-keys-migrated",
+      payload: { count: migrated.length, mode: request.mode },
+    })
+  }
+
+  return {
+    ok: true,
+    migrated,
+    providers: await listConfiguredProviders({ dir }),
+  }
 }
 
 export async function deleteConfiguredProvider(request: DeleteConfigProviderRequest): Promise<ConfigProvidersResponse> {
@@ -762,10 +870,15 @@ function readSettingsFromDoc(doc: Record<string, unknown>): Partial<OpenTropeSet
       ? (ot.build_preset as BuildPresetModeDto)
       : undefined
   const locale = ot.locale === "en" || ot.locale === "zh" ? (ot.locale as LocaleDto) : undefined
+  const settlement =
+    ot.settlement === "auto" || ot.settlement === "inline-only" || ot.settlement === "off"
+      ? (ot.settlement as SettlementModeDto)
+      : undefined
   const subLogins = typeof exp?.subscription_logins === "boolean" ? exp.subscription_logins : undefined
   return {
     ...(buildPreset ? { build_preset: buildPreset } : {}),
     ...(locale ? { locale } : {}),
+    ...(settlement ? { settlement } : {}),
     ...(subLogins !== undefined ? { experimental: { subscription_logins: subLogins } } : {}),
   }
 }
@@ -780,6 +893,7 @@ export async function getOpenTropeSettings(options?: { readonly dir?: string }):
   const effective: OpenTropeSettingsDto = {
     build_preset: projectSettings.build_preset ?? globalSettings.build_preset ?? "off",
     locale: projectSettings.locale ?? globalSettings.locale ?? "en",
+    settlement: projectSettings.settlement ?? globalSettings.settlement ?? "auto",
     experimental: {
       subscription_logins:
         projectSettings.experimental?.subscription_logins ?? globalSettings.experimental?.subscription_logins ?? false,
@@ -807,6 +921,9 @@ export async function updateOpenTropeSettings(request: UpdateConfigSettingsReque
   }
   if (request.locale !== undefined) {
     mutations.push({ path: ["opentrope", "locale"], value: request.locale })
+  }
+  if (request.settlement !== undefined) {
+    mutations.push({ path: ["opentrope", "settlement"], value: request.settlement })
   }
   if (request.experimental?.subscription_logins !== undefined) {
     mutations.push({

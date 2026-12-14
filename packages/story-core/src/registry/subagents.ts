@@ -42,7 +42,7 @@ export const BUILTIN_SUBAGENTS: Readonly<Record<SubagentName, SubagentDefinition
     tavernAssemblyEligible: true,
     streamToDiskEligible: false,
     readOnly: false,
-    allowedTools: ["read", "glob", "grep", "write", "edit"],
+    allowedTools: ["read", "glob", "grep", "write", "edit", "story_outline_view", "story_chapter_check", "story_export_analysis_cards"],
     disallowedTools: ["shell"],
     maxTurns: 30,
     summary:
@@ -57,7 +57,7 @@ export const BUILTIN_SUBAGENTS: Readonly<Record<SubagentName, SubagentDefinition
     tavernAssemblyEligible: true,
     streamToDiskEligible: true,
     readOnly: false,
-    allowedTools: ["read", "glob", "grep"],
+    allowedTools: ["read", "glob", "grep", "story_outline_view", "story_chapter_check", "story_ai_patterns"],
     disallowedTools: [],
     maxTurns: 30,
     summary:
@@ -72,7 +72,7 @@ export const BUILTIN_SUBAGENTS: Readonly<Record<SubagentName, SubagentDefinition
     tavernAssemblyEligible: true,
     streamToDiskEligible: false,
     readOnly: false,
-    allowedTools: ["read", "glob", "grep", "write", "edit"],
+    allowedTools: ["read", "glob", "grep", "write", "edit", "story_outline_view", "story_chapter_check", "story_export_analysis_cards"],
     disallowedTools: ["shell"],
     maxTurns: 25,
     summary:
@@ -87,7 +87,7 @@ export const BUILTIN_SUBAGENTS: Readonly<Record<SubagentName, SubagentDefinition
     tavernAssemblyEligible: false,
     streamToDiskEligible: false,
     readOnly: true,
-    allowedTools: ["read", "glob", "grep"],
+    allowedTools: ["read", "glob", "grep", "story_outline_view", "story_chapter_check", "story_ai_patterns"],
     disallowedTools: ["write", "edit", "patch", "shell"],
     maxTurns: 15,
     summary:
@@ -102,7 +102,7 @@ export const BUILTIN_SUBAGENTS: Readonly<Record<SubagentName, SubagentDefinition
     tavernAssemblyEligible: false,
     streamToDiskEligible: false,
     readOnly: false,
-    allowedTools: ["read", "glob", "grep", "write", "edit"],
+    allowedTools: ["read", "glob", "grep", "write", "edit", "story_outline_view", "story_chapter_check", "story_export_analysis_cards"],
     disallowedTools: ["shell"],
     maxTurns: 20,
     summary:
@@ -117,7 +117,7 @@ export const BUILTIN_SUBAGENTS: Readonly<Record<SubagentName, SubagentDefinition
     tavernAssemblyEligible: false,
     streamToDiskEligible: false,
     readOnly: true,
-    allowedTools: ["read", "glob", "grep"],
+    allowedTools: ["read", "glob", "grep", "story_outline_view", "story_chapter_check", "story_ai_patterns"],
     disallowedTools: ["write", "edit", "patch", "shell"],
     maxTurns: 15,
     summary:

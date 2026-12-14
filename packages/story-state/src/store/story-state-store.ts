@@ -12,6 +12,7 @@ import {
   type AddSwipeInput,
   type AppendFloorInput,
   type CommitChapterInput,
+  type CommitVariableCheckpointInput,
   type EditNodeOptions,
   type ForkBranchOptions,
   type RollbackOptions,
@@ -720,6 +721,13 @@ export class StoryStateStore {
 
   public appendFloor(branchId: string, input: AppendFloorInput): TimelineNode {
     return this.branchManager.appendFloor(branchId, input)
+  }
+
+  public commitVariableCheckpoint(
+    branchId: string,
+    input: CommitVariableCheckpointInput,
+  ): TimelineNode {
+    return this.branchManager.commitVariableCheckpoint(branchId, input)
   }
 
   public addSwipe(nodeId: string, input: AddSwipeInput): TimelineNode {

@@ -3,13 +3,15 @@ export * as OpenTropeStoryPlugin from "./story-plugin.js"
 import { Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
-import { Effect, Stream } from "effect"
-import * as fs from "node:fs"
-import * as path from "node:path"
+import { Npm } from "@opencode/util/npm"
+import { Effect, Option, Stream } from "effect"
+import fs from "node:fs"
+import path from "node:path"
 import {
   ConcurrentPresetRouter,
   ScopeGate,
   ScopedPromptAssembler,
+  StackedProseCleaner,
   TemplateLoader,
   createStoryStateBridge,
   createTavernCompatBridge,
@@ -20,22 +22,33 @@ import {
   type AllStoryModes,
   type ChatMessage,
   type PresetBindingRule,
+  type PresetRegexScript,
   type SubagentDefinition,
   type TavernPresetDocument,
 } from "@opentrope/story-core"
-import { StoryStateStore } from "@opentrope/story-state"
+import {
+  MAIN_BRANCH_ID,
+  StoryStateStore,
+  extractInlinePatches,
+  tryApplyJsonPatch,
+  type JsonObject,
+} from "@opentrope/story-state"
 import { extractSamplingParams, parsePreset } from "@opentrope/tavern-compat"
 import { Agent } from "../agent.js"
 import { Config } from "../config.js"
 import { loadOpenTropeBuiltinSkillEntries } from "../config/plugin/skill.js"
+import { Generate } from "../generate.js"
+import { Integration } from "../integration.js"
 import { Location } from "../location.js"
+import { ModelResolver } from "../model-resolver.js"
 import { Model } from "../model.js"
+import { Permission } from "../permission.js"
 import { Provider } from "../provider.js"
 import { Skill } from "../skill.js"
 import {
+  OpenTropeHooks,
   hasStructuredMessageParts,
   normalizeStoryOrBuildMode,
-  registry as OpenTropeHookRegistry,
   type BuildPresetMode,
   type CreativeTurnContext,
   type CreativeTurnDirective,
@@ -45,18 +58,34 @@ import {
   type ScopedPromptTransform,
   type SubagentCompletedContext,
   type SubagentCompletedResult,
+  type TurnCompletedContext,
+  type TurnCompletedResult,
   type TurnExecutionMode,
 } from "./hooks.js"
 import { runNarrativeWriterAutoSave } from "./chapter-autosave.js"
-import { loadWorkspaceRuntimeAssets } from "./service.js"
+import { createOpenCodeLlmAdapter, formatModelKey } from "./llm-adapter.js"
+import {
+  getOpenTropeServiceLlmHooks,
+  loadWorkspaceRuntimeAssets,
+  openTropeEventHub,
+  readEffectiveSettlementMode,
+  scheduleBackgroundLogisticsSettlement,
+  setOpenTropeServiceLlmHooks,
+  type OpenTropeServiceLlmHooks,
+} from "./service.js"
 import {
   extractDefaultModelFromEntries,
+  matchPresetBinding,
   mergeOpenTropeConfig,
+  resolveModelSlot,
   resolveSlotForAgent,
   type MergedOpenTropeConfig,
   type ModelSelectionRef,
+  type ModelSlotName,
+  type OpenTropeSlotConfigInput,
   type PresetBindingLike,
 } from "./slots.js"
+import { registerOpenTropeWritingTools } from "./writing-tools.js"
 
 export const STORY_HOOK_ID = "opentrope.story" as const
 
@@ -254,9 +283,81 @@ function resolveOwningModeForContext(
   return fallbackMode
 }
 
+function applyRegexOverrides(
+  scripts: readonly PresetRegexScript[],
+  overrides?: Readonly<Record<string, boolean>>,
+): PresetRegexScript[] {
+  if (!overrides || Object.keys(overrides).length === 0) {
+    return scripts.map((script) => ({ ...script }))
+  }
+  return scripts.map((script, idx) => {
+    const key = script.id || script.scriptName || `regex_${idx}`
+    if (!Object.hasOwn(overrides, key)) return { ...script }
+    return { ...script, disabled: !overrides[key] }
+  })
+}
+
+function loadActiveBranchFloorHistory(
+  store: StoryStateStore,
+  requestedBranchId: string,
+  latestUserPrompt: string,
+): {
+  readonly branchId: string
+  readonly messages: ChatMessage[]
+  readonly authoritative: boolean
+} {
+  const branch =
+    store.getBranch(requestedBranchId) ??
+    store.getBranchByName(requestedBranchId) ??
+    store.resolveBranch(MAIN_BRANCH_ID)
+
+  const timeline = store
+    .getBranchTimeline(branch.id, { includeInheritedAncestors: true })
+    .filter((node) => node.kind === "floor")
+
+  const messages: ChatMessage[] = []
+  for (const node of timeline) {
+    const activeSwipe = node.swipes[node.activeSwipeIndex] ?? node.swipes[0]
+    const content = activeSwipe?.content ?? ""
+    if (!content.trim()) continue
+    const role: ChatMessage["role"] =
+      node.role === "user" ? "user" : node.role === "system" ? "system" : "assistant"
+    const speaker =
+      typeof node.metadata?.speaker === "string" && node.metadata.speaker.trim()
+        ? node.metadata.speaker.trim()
+        : node.title?.trim() || undefined
+    messages.push({
+      role,
+      content,
+      ...(speaker ? { name: speaker } : {}),
+    })
+  }
+
+  // Avoid duplicating the trailing user prompt if the branch already ends with that exact user floor
+  if (
+    latestUserPrompt.trim() &&
+    messages.length > 0 &&
+    messages[messages.length - 1]!.role === "user" &&
+    messages[messages.length - 1]!.content.trim() === latestUserPrompt.trim()
+  ) {
+    messages.pop()
+  }
+
+  const branchHasEverRecordedFloors = store
+    .listAllSnapshotsOnBranch(branch.id)
+    .some((node) => node.kind === "floor")
+
+  return {
+    branchId: branch.id,
+    messages,
+    authoritative: messages.length > 0 || branch.id !== MAIN_BRANCH_ID || branchHasEverRecordedFloors,
+  }
+}
+
 export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOptions): OpenTropeHookHandlers {
   const scopeGate = new ScopeGate()
   const tavernCompat = createTavernCompatBridge()
+  const proseCleaner = new StackedProseCleaner()
 
   return {
     async transformScopedPrompt(ctx: PromptScopeContext): Promise<ScopedPromptTransform | undefined> {
@@ -338,7 +439,12 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
         : undefined
 
       try {
-        const storyState = store ? createStoryStateBridge(store) : undefined
+        const storyState = store
+          ? createStoryStateBridge(store, {
+              projectRoot: directory,
+              writingStyle: runtimeAssets.styleGuideMarkdown,
+            })
+          : undefined
         const assembler = new ScopedPromptAssembler({
           scopeGate,
           presetRouter: router,
@@ -346,7 +452,17 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
           storyState,
         })
 
-        const { history, latestUserPrompt } = sessionMessagesToChatHistory(ctx.messages)
+        const { history: sessionHistory, latestUserPrompt } = sessionMessagesToChatHistory(ctx.messages)
+        let activeBranchId = runtimeAssets.activeBranchId
+        let effectiveHistory = sessionHistory
+        if (owningMode === "tavern" && store) {
+          const branchHistory = loadActiveBranchFloorHistory(store, runtimeAssets.activeBranchId, latestUserPrompt)
+          activeBranchId = branchHistory.branchId
+          if (branchHistory.authoritative) {
+            effectiveHistory = branchHistory.messages
+          }
+        }
+
         const systemInstruction =
           executionMode === "creative"
             ? ctx.system.filter((s) => s.trim().length > 0).join("\n\n")
@@ -361,10 +477,11 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
           modelId: ctx.modelID,
           activeSkill,
           subagentName: sessionKind === "subagent" ? ctx.agentID : undefined,
-          branchId: runtimeAssets.activeBranchId,
+          branchId: activeBranchId,
+          projectRoot: directory,
           systemInstruction,
           userPrompt: latestUserPrompt,
-          chatHistory: history,
+          chatHistory: effectiveHistory,
           characterCard: runtimeAssets.characterCard as unknown as Parameters<
             ScopedPromptAssembler["assembleForTurn"]
           >[0]["characterCard"],
@@ -383,7 +500,7 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
         if (executionMode === "light" || executionMode === "tool-safe") {
           const appendSystem = extractNonHistoryInjectedSystemBlocks(
             assembled.messages,
-            history,
+            effectiveHistory,
             latestUserPrompt,
             assembled.trailingAssistantPrefill,
           )
@@ -475,6 +592,179 @@ export function createOpenTropeStoryHookHandlers(options: StoryHookFactoryOption
         otConfig: otCfg,
         tavernCompat,
       })
+    },
+
+    async onTurnCompleted(ctx: TurnCompletedContext): Promise<TurnCompletedResult | undefined> {
+      const directory = options.getDirectory()
+      if (!directory || !fs.existsSync(directory)) return undefined
+      if (path.resolve(ctx.directory) !== path.resolve(directory)) return undefined
+      if (ctx.sessionKind === "subagent" || ctx.sessionKind === "utility") return undefined
+      if (!ctx.rawAssistantOutput.trim()) return undefined
+
+      const otCfg = await options.getConfig?.()
+      const prelimAssets = loadWorkspaceRuntimeAssets(directory)
+      const owningMode = resolveOwningModeForContext(ctx, prelimAssets.activeMode ?? "plan")
+      if (owningMode !== "tavern") return undefined
+
+      const isStoryProject =
+        fs.existsSync(path.join(directory, "设定")) ||
+        fs.existsSync(path.join(directory, "追踪", "state.db")) ||
+        Boolean(prelimAssets.preset) ||
+        fs.existsSync(path.join(directory, "opentrope.json")) ||
+        fs.existsSync(path.join(directory, "opentrope.jsonc"))
+      if (!isStoryProject) return undefined
+
+      const binding =
+        ctx.providerID && ctx.modelID
+          ? matchPresetBinding(otCfg?.preset_bindings, ctx.providerID, ctx.modelID)
+          : undefined
+      const runtimeAssets = loadWorkspaceRuntimeAssets(directory, {
+        mode: "tavern",
+        bindingOverlay: binding?.overlay,
+      })
+      const resolvedPreset = resolveBoundPresetDocument(directory, binding, runtimeAssets.preset)
+      const presetRegexScripts = applyRegexOverrides(
+        resolvedPreset?.doc.extensions?.regex_scripts ?? [],
+        runtimeAssets.overlayOverride?.regexOverrides,
+      )
+      const cardRegexScripts: PresetRegexScript[] =
+        (runtimeAssets.characterCard?.data.extensions?.regex_scripts as PresetRegexScript[] | undefined) ?? []
+
+      const cleaning = proseCleaner.clean(ctx.rawAssistantOutput, {
+        mode: "tavern",
+        presetRegexScripts,
+        cardRegexScripts,
+        stripThinking: true,
+        stripInlineVariableTags: true,
+        stripLegacyStatusBlocks: true,
+        stripFrontendHtml: true,
+        normalizeParagraphBreaks: true,
+        tavernCompat,
+      })
+      const cleanedOutput = cleaning.cleanedProse.trim() || ctx.rawAssistantOutput.trim()
+      const settlementMode = otCfg?.settlement ?? readEffectiveSettlementMode(directory)
+
+      const userSpeaker = runtimeAssets.protagonistCard?.data.name ?? "主角"
+      const assistantSpeaker = runtimeAssets.characterCard?.data.name ?? "旁白"
+
+      const store = new StoryStateStore({ projectRoot: directory, autoSyncFiles: true })
+      let branchId = MAIN_BRANCH_ID
+      let userFloorNodeId: string | undefined
+      let assistantFloorNodeId: string
+      let settlementTrack: TurnCompletedResult["settlementTrack"] = settlementMode === "off" ? "off" : "noop"
+      let appliedPatches = 0
+
+      try {
+        const branch =
+          store.getBranch(runtimeAssets.activeBranchId) ??
+          store.getBranchByName(runtimeAssets.activeBranchId) ??
+          store.resolveBranch(MAIN_BRANCH_ID)
+        branchId = branch.id
+
+        const trimmedUserInput = ctx.userInput.trim()
+        if (trimmedUserInput) {
+          const currentHead = store.getBranchHead(branch.id)
+          const headSwipe = currentHead.swipes[currentHead.activeSwipeIndex] ?? currentHead.swipes[0]
+          const isDuplicateUserFloor =
+            currentHead.kind === "floor" &&
+            currentHead.role === "user" &&
+            (headSwipe?.content.trim() ?? "") === trimmedUserInput
+          if (!isDuplicateUserFloor) {
+            const userNode = store.appendFloor(branch.id, {
+              role: "user",
+              content: trimmedUserInput,
+              title: userSpeaker,
+              metadata: {
+                speaker: userSpeaker,
+                sessionID: ctx.sessionID,
+                source: "live-tavern",
+              },
+            })
+            userFloorNodeId = userNode.id
+          }
+        }
+
+        const headBeforeAssistant = store.getBranchHead(branch.id)
+        let inlineVariables: JsonObject | undefined
+        if (settlementMode !== "off") {
+          const extracted = extractInlinePatches(ctx.rawAssistantOutput, {
+            currentTree: headBeforeAssistant.variables,
+            stripLegacyStatusBlocks: true,
+          })
+          if (extracted.patches.length > 0) {
+            const attempt = tryApplyJsonPatch(headBeforeAssistant.variables, extracted.patches)
+            if (attempt.ok) {
+              inlineVariables = attempt.document
+              settlementTrack = "inline"
+              appliedPatches = extracted.patches.length
+            }
+          }
+        }
+
+        const assistantNode = store.appendFloor(branch.id, {
+          role: "assistant",
+          content: cleanedOutput,
+          rawOutput: ctx.rawAssistantOutput,
+          title: assistantSpeaker,
+          ...(inlineVariables ? { variables: inlineVariables } : {}),
+          metadata: {
+            speaker: assistantSpeaker,
+            sessionID: ctx.sessionID,
+            ...(ctx.assistantMessageID ? { assistantMessageID: ctx.assistantMessageID } : {}),
+            rawOutput: ctx.rawAssistantOutput,
+            appliedRegexCount: cleaning.appliedRegexCount,
+            source: "live-tavern",
+            ...(settlementTrack === "inline" ? { settlementTrack: "inline" } : {}),
+          },
+        })
+        assistantFloorNodeId = assistantNode.id
+        store.syncDerivedViews()
+      } finally {
+        store.close()
+      }
+
+      openTropeEventHub.emit({
+        type: "opentrope.branch.updated",
+        dir: directory,
+        branchId,
+        snapshotId: assistantFloorNodeId,
+        reason: "tavern-turn",
+      })
+      openTropeEventHub.emit({
+        type: "opentrope.state.updated",
+        dir: directory,
+        branchId,
+        snapshotId: assistantFloorNodeId,
+        reason: settlementTrack === "inline" ? "inline-settlement" : "tavern-turn",
+        payload: {
+          appliedPatches,
+          settlementTrack,
+        },
+      })
+
+      if (settlementMode === "auto" && settlementTrack !== "inline") {
+        const scheduled = scheduleBackgroundLogisticsSettlement({
+          dir: directory,
+          mode: "tavern",
+          branchId,
+          snapshotId: assistantFloorNodeId,
+          rawText: ctx.rawAssistantOutput,
+          cleanedText: cleanedOutput,
+          sceneTitle: assistantSpeaker,
+        })
+        if (scheduled) settlementTrack = "logistics"
+      }
+
+      return {
+        handled: true,
+        branchId,
+        cleanedOutput,
+        ...(userFloorNodeId ? { userFloorNodeId } : {}),
+        assistantFloorNodeId,
+        settlementTrack,
+        appliedPatches,
+        summaryUpdated: false,
+      }
     },
   }
 }
@@ -570,12 +860,132 @@ export function registerOpenTropeSubagents(
   }
 }
 
+function buildLiveServiceLlmHooks(deps: {
+  readonly getSlotInput: () => OpenTropeSlotConfigInput
+  readonly generate?: Generate.Interface
+  readonly providers?: Provider.Interface
+  readonly models?: Model.Interface
+  readonly integrations?: Integration.Interface
+  readonly npm?: Npm.Interface
+}): { readonly hooks: OpenTropeServiceLlmHooks; readonly dispose: () => Promise<void> } {
+  const resolveSlotSelection = (slot: ModelSlotName) => resolveModelSlot(deps.getSlotInput(), slot)
+
+  const resolveSlotModel = (slot: ModelSlotName): string | undefined => {
+    const resolved = resolveSlotSelection(slot)
+    if (!resolved) return undefined
+    return formatModelKey(resolved.selection.providerID, resolved.selection.model)
+  }
+
+  const adapter = createOpenCodeLlmAdapter({
+    resolveLanguageModel: async (providerID, modelID) => {
+      if (!deps.models) return undefined
+      const pID = Provider.ID.make(providerID)
+      const mID = Model.ID.make(modelID)
+      const catalogModel = await Effect.runPromise(deps.models.get(pID, mID).pipe(Effect.orElseSucceed(() => undefined)))
+      if (!catalogModel) return undefined
+      const provider = deps.providers
+        ? await Effect.runPromise(deps.providers.get(pID).pipe(Effect.orElseSucceed(() => undefined)))
+        : undefined
+      const connection =
+        deps.integrations && provider?.integrationID
+          ? await Effect.runPromise(
+              deps.integrations.connection
+                .active(provider.integrationID)
+                .pipe(Effect.orElseSucceed(() => undefined)),
+            )
+          : undefined
+      const credential =
+        deps.integrations && connection
+          ? await Effect.runPromise(
+              deps.integrations.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined)),
+            )
+          : undefined
+      const loadPackage = deps.npm
+        ? (specifier: string) => Provider.loadPackage(specifier, deps.npm!)
+        : undefined
+      return Effect.runPromise(
+        ModelResolver.fromCatalogModel(catalogModel, credential, loadPackage ? { loadPackage } : undefined).pipe(
+          Effect.orElseSucceed(() => undefined),
+        ),
+      )
+    },
+  })
+
+  const completeOnSlot = async (slot: ModelSlotName, systemPrompt: string, prompt: string): Promise<string> => {
+    const resolved = resolveSlotSelection(slot)
+    if (!resolved) {
+      throw new Error(`No model configured for OpenTrope slot "${slot}"`)
+    }
+    if (deps.generate) {
+      const ref: Model.Ref = {
+        providerID: Provider.ID.make(resolved.selection.providerID),
+        id: Model.ID.make(resolved.selection.model),
+        ...(resolved.selection.variant !== undefined
+          ? { variant: Model.VariantID.make(resolved.selection.variant) }
+          : {}),
+      }
+      const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt
+      return Effect.runPromise(deps.generate.text({ prompt: combinedPrompt, model: ref }))
+    }
+    return adapter.complete({
+      providerId: resolved.selection.providerID,
+      modelId: resolved.selection.model,
+      messages: [
+        ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
+        { role: "user" as const, content: prompt },
+      ],
+      sampling: {
+        temperature: slot === "logistics" ? 0.2 : slot === "planner" ? 0.45 : 0.8,
+        max_tokens: slot === "logistics" ? 2048 : 4096,
+      },
+      hostTools: [],
+    })
+  }
+
+  const hooks: OpenTropeServiceLlmHooks = {
+    llmStream: adapter,
+    resolveSlotModel,
+    distillWithLlm: (prompt) =>
+      completeOnSlot(
+        "planner",
+        "You are OpenTrope's Story Architect. Distill roleplay transcripts into crisp, structured Chinese web-novel chapter outlines in Markdown.",
+        prompt,
+      ),
+    polishWithLlm: (prompt) =>
+      completeOnSlot(
+        "main",
+        "You are OpenTrope's Narrative Writer. Polish theatrical roleplay transcripts into publication-ready literary web-novel prose with consistent POV and zero chat/UI artifacts.",
+        prompt,
+      ),
+    recastWithLlm: (prompt) =>
+      completeOnSlot(
+        "main",
+        "You are OpenTrope's Narrative Writer. Recast SillyTavern roleplay logs into cohesive, publication-ready web-novel chapters with consistent POV, starting with a `# 第N章 标题` heading.",
+        prompt,
+      ),
+    logisticsComplete: (prompt) =>
+      completeOnSlot(
+        "logistics",
+        "You are OpenTrope's Logistics State Settlement engine. Return valid JSON matching the requested schema without extra prose or markdown commentary.",
+        prompt,
+      ),
+  }
+
+  return { hooks, dispose: () => adapter.dispose() }
+}
+
 export const Plugin = define({
   id: STORY_HOOK_ID,
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const location = yield* Location.Service
     const skills = yield* Skill.Service
+    const generate = Option.getOrUndefined(yield* Effect.serviceOption(Generate.Service))
+    const providers = Option.getOrUndefined(yield* Effect.serviceOption(Provider.Service))
+    const models = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
+    const integrations = Option.getOrUndefined(yield* Effect.serviceOption(Integration.Service))
+    const npm = Option.getOrUndefined(yield* Effect.serviceOption(Npm.Service))
+    const permission = Option.getOrUndefined(yield* Effect.serviceOption(Permission.Service))
     const templateLoader = new TemplateLoader()
 
     const latestConfigState: { otConfig: MergedOpenTropeConfig; defaultModel?: ModelSelectionRef } = {
@@ -590,9 +1000,9 @@ export const Plugin = define({
 
     yield* refreshConfig()
 
-    // 1. Register real runtime hooks onto OpenTropeHookRegistry (cleaned up automatically when scope closes)
+    // 1. Register real runtime hooks onto OpenTropeHooks.registry (cleaned up automatically when scope closes)
     const hookId = `${STORY_HOOK_ID}:${location.directory}`
-    const unregisterHooks = OpenTropeHookRegistry.register(
+    const unregisterHooks = OpenTropeHooks.registry.register(
       hookId,
       createOpenTropeStoryHookHandlers({
         getDirectory: () => location.directory,
@@ -601,7 +1011,31 @@ export const Plugin = define({
     )
     yield* Effect.addFinalizer(() => Effect.sync(unregisterHooks))
 
-    // 2. Register all 7 built-in writing subagents with 3-tier slot resolution & reload on config changes
+    // 2. Wire live slot-backed LLM hooks for distill (planner), polish/recast (main), and Track B settlement (logistics)
+    if (generate || models || providers) {
+      const liveHooks = buildLiveServiceLlmHooks({
+        getSlotInput: () => ({
+          ...(latestConfigState.defaultModel ? { model: latestConfigState.defaultModel } : {}),
+          opentrope: { models: latestConfigState.otConfig.models },
+        }),
+        generate,
+        providers,
+        models,
+        integrations,
+        npm,
+      })
+      setOpenTropeServiceLlmHooks(liveHooks.hooks)
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          if (getOpenTropeServiceLlmHooks().resolveSlotModel === liveHooks.hooks.resolveSlotModel) {
+            setOpenTropeServiceLlmHooks({})
+          }
+          await liveHooks.dispose()
+        }),
+      )
+    }
+
+    // 3. Register all 7 built-in writing subagents with 3-tier slot resolution & reload on config changes
     yield* ctx.agent.transform((editor) => {
       registerOpenTropeSubagents(editor, {
         otConfig: latestConfigState.otConfig,
@@ -615,12 +1049,24 @@ export const Plugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    // 3. Register all 14 built-in oh-story + OpenTrope overlay skills natively into Skill.Service
+    // 4. Register all 14 built-in oh-story + OpenTrope overlay skills natively into Skill.Service
     const builtinSkills = loadOpenTropeBuiltinSkillEntries()
     yield* skills.transform((editor) => {
       for (const entry of builtinSkills) {
         editor.add(entry.info, entry.files)
       }
     })
+
+    // 5. Register OpenTrope's 4 native deterministic writing & book-analysis tools
+    if (ctx.tool) {
+      yield* ctx.tool
+        .transform((editor) => {
+          registerOpenTropeWritingTools(editor, {
+            getDirectory: () => location.directory,
+            permission,
+          })
+        })
+        .pipe(Effect.orDie)
+    }
   }),
 })

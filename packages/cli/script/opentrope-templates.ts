@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
 import { gzipSync } from "node:zlib"
 import type { BunPlugin } from "bun"
@@ -112,6 +113,19 @@ export function buildBundledOpenTropeTemplates(templatesRoot?: string): BundledT
   }
 }
 
+function resolveQuickJsWasmPath(): string {
+  const tavernPkg = path.resolve(import.meta.dirname, "../../tavern-compat/package.json")
+  const tavernRequire = createRequire(tavernPkg)
+  const quickjsEntry = tavernRequire.resolve("quickjs-emscripten")
+  const quickjsRequire = createRequire(quickjsEntry)
+  const variantEntry = quickjsRequire.resolve("@jitl/quickjs-wasmfile-release-sync")
+  const wasmPath = path.join(path.dirname(variantEntry), "emscripten-module.wasm")
+  if (!existsSync(wasmPath)) {
+    throw new Error(`QuickJS WASM binary not found at resolved path: ${wasmPath}`)
+  }
+  return wasmPath
+}
+
 export function compiledOpenTropeTemplatesModule(archive: BundledTemplatesArchive): string {
   return `export const bundledTemplates = ${JSON.stringify(archive)}\n`
 }
@@ -122,7 +136,15 @@ export function opentropeTemplatesPlugin(archive: BundledTemplatesArchive): {
   readonly wasLoaded: () => boolean
 } {
   const contents = compiledOpenTropeTemplatesModule(archive)
+  const quickJsWasmPath = resolveQuickJsWasmPath().replaceAll("\\", "/")
+  const wasmContents = [
+    'import { readFileSync } from "node:fs"',
+    `import wasmFile from ${JSON.stringify(quickJsWasmPath)} with { type: "file" }`,
+    "export const bundledQuickJsWasm = () => { const buf = readFileSync(wasmFile); return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }",
+    "",
+  ].join("\n")
   let loaded = false
+  let wasmLoaded = false
   const plugin: BunPlugin = {
     name: "opentrope-bundled-templates",
     setup(build) {
@@ -130,13 +152,18 @@ export function opentropeTemplatesPlugin(archive: BundledTemplatesArchive): {
         loaded = true
         return { contents, loader: "js" }
       })
+      build.onLoad({ filter: /tavern-compat[/\\]src[/\\]sandbox[/\\]bundled-wasm\.[jt]s$/ }, () => {
+        wasmLoaded = true
+        return { contents: wasmContents, loader: "js" }
+      })
     },
   }
   return {
     plugin,
     reset: () => {
       loaded = false
+      wasmLoaded = false
     },
-    wasLoaded: () => loaded,
+    wasLoaded: () => loaded && wasmLoaded,
   }
 }

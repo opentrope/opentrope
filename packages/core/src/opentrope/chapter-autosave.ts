@@ -11,16 +11,28 @@ import {
   type TavernCompatBridge,
   type TavernPresetDocument,
 } from "@opentrope/story-core"
+import {
+  MAIN_BRANCH_ID,
+  StoryStateStore,
+  extractInlinePatches,
+  tryApplyJsonPatch,
+  type JsonObject,
+} from "@opentrope/story-state"
 import { parsePreset } from "@opentrope/tavern-compat"
 import type { Job } from "../job.js"
 import type { SessionSchema } from "../session/schema.js"
 import { SubagentCompletion } from "../session/subagent-completion.js"
 import {
-  registry as OpenTropeHookRegistry,
+  OpenTropeHooks,
   type SubagentCompletedContext,
   type SubagentCompletedResult,
 } from "./hooks.js"
-import { loadWorkspaceRuntimeAssets, openTropeEventHub } from "./service.js"
+import {
+  loadWorkspaceRuntimeAssets,
+  openTropeEventHub,
+  readEffectiveSettlementMode,
+  scheduleBackgroundLogisticsSettlement,
+} from "./service.js"
 import { matchPresetBinding, type MergedOpenTropeConfig, type PresetBindingLike } from "./slots.js"
 
 const NARRATIVE_WRITER_AGENT_ID = "narrative-writer"
@@ -119,7 +131,9 @@ function applyRegexOverrides(
 export function runNarrativeWriterAutoSave(
   ctx: SubagentCompletedContext,
   options?: {
-    readonly otConfig?: Pick<MergedOpenTropeConfig, "preset_bindings" | "stream_to_disk">
+    readonly otConfig?: Pick<MergedOpenTropeConfig, "preset_bindings" | "stream_to_disk"> & {
+      readonly settlement?: MergedOpenTropeConfig["settlement"]
+    }
     readonly tavernCompat?: TavernCompatBridge
     readonly now?: Date
   },
@@ -173,26 +187,107 @@ export function runNarrativeWriterAutoSave(
   })
 
   if (saved.saved) {
+    let snapshotId: string | undefined
+    let inlineApplied = false
+    const settlementMode = options?.otConfig?.settlement ?? readEffectiveSettlementMode(ctx.directory)
+    const dbPath = path.join(ctx.directory, "追踪", "state.db")
+
+    if (fs.existsSync(dbPath)) {
+      const store = new StoryStateStore({ projectRoot: ctx.directory, autoSyncFiles: true })
+      try {
+        const head = store.getBranchHead(MAIN_BRANCH_ID)
+        let inlineVariables: JsonObject | undefined
+        if (settlementMode !== "off") {
+          const extracted = extractInlinePatches(ctx.output, {
+            currentTree: head.variables,
+            stripLegacyStatusBlocks: true,
+          })
+          if (extracted.patches.length > 0) {
+            const attempt = tryApplyJsonPatch(head.variables, extracted.patches)
+            if (attempt.ok) {
+              inlineVariables = attempt.document
+              inlineApplied = true
+            }
+          }
+        }
+
+        const snapshot = store.commitChapterSnapshot({
+          branchId: MAIN_BRANCH_ID,
+          chapterNumber: saved.chapterNumber,
+          title: saved.chapterTitle || `第${saved.chapterNumber}章`,
+          content: saved.cleaning.cleanedProse,
+          rawOutput: ctx.output,
+          ...(inlineVariables ? { variables: inlineVariables } : {}),
+          metadata: {
+            filePath: saved.outputPath,
+            relativePath: saved.relativePath,
+            charCount: saved.charCount,
+            source: "narrative-writer-autosave",
+            ...(inlineApplied ? { settlementTrack: "inline" } : {}),
+          },
+        })
+        snapshotId = snapshot.id
+        store.syncDerivedViews()
+      } finally {
+        store.close()
+      }
+
+      openTropeEventHub.emit({
+        type: "opentrope.state.updated",
+        dir: ctx.directory,
+        branchId: MAIN_BRANCH_ID,
+        snapshotId,
+        reason: inlineApplied ? "chapter-autosave-inline-settlement" : "chapter-autosave-snapshot",
+        payload: {
+          chapterNumber: saved.chapterNumber,
+          relativePath: saved.relativePath,
+        },
+      })
+      openTropeEventHub.emit({
+        type: "opentrope.branch.updated",
+        dir: ctx.directory,
+        branchId: MAIN_BRANCH_ID,
+        snapshotId,
+        reason: "chapter-autosaved",
+      })
+
+      if (!inlineApplied && settlementMode === "auto" && snapshotId) {
+        scheduleBackgroundLogisticsSettlement({
+          dir: ctx.directory,
+          mode: "write",
+          branchId: MAIN_BRANCH_ID,
+          snapshotId,
+          rawText: ctx.output,
+          cleanedText: saved.cleaning.cleanedProse,
+          chapterNumber: saved.chapterNumber,
+          sceneTitle: saved.chapterTitle || `第${saved.chapterNumber}章`,
+        })
+      }
+    }
+
     openTropeEventHub.emit({
       type: "opentrope.outline.updated",
       dir: ctx.directory,
+      ...(snapshotId ? { branchId: MAIN_BRANCH_ID, snapshotId } : {}),
       reason: "chapter-autosaved",
       payload: {
         relativePath: saved.relativePath,
         chapterNumber: saved.chapterNumber,
         charCount: saved.charCount,
         ...(saved.relativeBackupPath ? { relativeBackupPath: saved.relativeBackupPath } : {}),
+        ...(snapshotId ? { snapshotId } : {}),
       },
     })
 
     return {
       handled: true,
       saved: true,
-      appendReport: formatNarrativeWriterAutoSaveReport(saved),
+      appendReport: formatNarrativeWriterAutoSaveReport(saved, snapshotId ? { snapshotId } : undefined),
       outputPath: saved.outputPath,
       relativePath: saved.relativePath,
       ...(saved.relativeBackupPath ? { relativeBackupPath: saved.relativeBackupPath } : {}),
       charCount: saved.charCount,
+      ...(snapshotId ? { snapshotId } : {}),
     }
   }
 
@@ -238,7 +333,7 @@ export async function enrichSubagentCompletionReport(
     output: report.output,
   }
 
-  const hookResult = await OpenTropeHookRegistry.runOnSubagentCompleted(ctx)
+  const hookResult = await OpenTropeHooks.registry.runOnSubagentCompleted(ctx)
   const result = hookResult?.handled ? hookResult : runNarrativeWriterAutoSave(ctx)
   if (!result?.appendReport) return report
 

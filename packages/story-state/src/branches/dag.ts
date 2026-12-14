@@ -48,6 +48,13 @@ export interface AppendFloorInput {
   metadata?: JsonObject
 }
 
+export interface CommitVariableCheckpointInput {
+  title?: string
+  patches?: JsonPatchOperation[]
+  variables?: VariableTree
+  metadata?: JsonObject
+}
+
 export interface AddSwipeInput {
   content: string
   rawOutput?: string
@@ -197,6 +204,59 @@ export class BranchManager {
         volumeNumber: parent.volumeNumber,
         title: input.title ?? null,
         role: input.role,
+        swipes: [swipe],
+        activeSwipeIndex: 0,
+        variables,
+        patchFromParent,
+        metadata: input.metadata ?? {},
+        createdAt: now,
+      })
+      this.store.updateBranchHead(branch.id, inserted.id)
+      return inserted
+    })
+
+    if (this.store.autoSyncFiles) {
+      this.store.syncDerivedViews()
+    }
+    return node
+  }
+
+  /**
+   * Commits a variable-only checkpoint snapshot onto a branch without appending an RP floor.
+   * Supports instant undo via `rollbackBranch(branchId, head.parentId)`.
+   */
+  public commitVariableCheckpoint(
+    branchId: string,
+    input: CommitVariableCheckpointInput,
+  ): TimelineNode {
+    const node = this.store.runInTransaction(() => {
+      const branch = this.store.resolveBranch(branchId)
+      const parent = this.store.getBranchHead(branch.id)
+      const { variables, patchFromParent } = computeNextState(
+        parent.variables,
+        input.patches,
+        input.variables,
+      )
+      const now = new Date().toISOString()
+      const variablesHash = this.store.putVariableBlob(variables, now)
+      const label = input.title?.trim() || "Manual variable patch"
+      const swipe: SwipeEntry = {
+        id: `sw_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        content: label,
+        createdAt: now,
+        patchApplied: patchFromParent,
+        variablesHash,
+      }
+      const seq = nextBranchSequence(this.store, branch)
+      const inserted = this.store.insertSnapshot({
+        branchId: branch.id,
+        parentId: parent.id,
+        kind: "checkpoint",
+        sequence: seq,
+        chapterNumber: parent.chapterNumber,
+        volumeNumber: parent.volumeNumber,
+        title: label,
+        role: "system",
         swipes: [swipe],
         activeSwipeIndex: 0,
         variables,

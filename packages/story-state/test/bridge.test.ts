@@ -1,3 +1,6 @@
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import {
   MAIN_BRANCH_ID,
@@ -9,6 +12,8 @@ import {
   createTimelineEvent,
   createVariableAccessor,
   extractXbGetVarMacros,
+  loadProjectXbGetVarMap,
+  parseProjectXbGetVarMap,
   resolveXbGetVar,
   resolveXbGetVarDetailed,
   serializeForWorldInfoScan,
@@ -267,5 +272,98 @@ describe("WorldInfo Pre-Scan Projector (should_scan: true)", () => {
     expect(bridge.resolve("{{xbgetvar::Box.状态贴片}}")).toContain("地点=北漠古驿")
     expect(bridge.resolve("{{xbgetvar::Box.天数}}")).toBe("18")
     store.close()
+  })
+
+  test("loads .opentrope/xbgetvar-map.json and gives project overrides precedence over built-in semantic mappings", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "story-state-xbmap-"))
+    try {
+      fs.mkdirSync(path.join(tmpDir, ".opentrope"), { recursive: true })
+      fs.mkdirSync(path.join(tmpDir, "设定"), { recursive: true })
+      fs.writeFileSync(path.join(tmpDir, "设定", "旁白规则.md"), "全书采用克制冷峻的第三人称镜头。", "utf-8")
+
+      fs.writeFileSync(
+        path.join(tmpDir, ".opentrope", "xbgetvar-map.json"),
+        JSON.stringify(
+          {
+            version: 1,
+            mappings: {
+              "ThirdParty.Summary": { source: "variable", path: "stat_data.custom_recap" },
+              "ThirdParty.HeroMood": "characters.陆沉.state",
+              "ThirdParty.RuleSheet": { source: "file", path: "设定/旁白规则.md" },
+              "ThirdParty.Escape": { source: "file", path: "../../etc/passwd" },
+              "ThirdParty.Badge": { source: "literal", value: "青云宗内门" },
+              "ThirdParty.ToneOverride": { source: "style" },
+            },
+          },
+          null,
+          2,
+        ),
+        "utf-8",
+      )
+
+      const loaded = loadProjectXbGetVarMap(tmpDir)
+      expect(Object.keys(loaded).length).toBe(6)
+      expect(parseProjectXbGetVarMap({ "ns.a": "stat_data.x" })).toEqual({ "ns.a": "stat_data.x" })
+
+      const store = new StoryStateStore({
+        projectRoot: tmpDir,
+        autoSyncFiles: false,
+        initialVariables: {
+          characters: {
+            陆沉: {
+              identity: "主角",
+              location: "青云峰",
+              goal: "破境",
+              state: "剑意初成",
+              resources: [],
+              relationships: {},
+              knowledge: [],
+            },
+          },
+          stat_data: {
+            custom_recap: "自定义项目前情覆盖：陆沉已夺回赤霄剑。",
+          },
+          writing_style: "冷峻白描",
+        },
+      })
+
+      try {
+        const summaries = new SummaryEngine(store)
+        summaries.recordChapterSummary({
+          branchId: MAIN_BRANCH_ID,
+          volumeNumber: 1,
+          chapterNumber: 1,
+          title: "第一章",
+          content: "内置摘要内容",
+        })
+
+        const bridge = new XbVarBridge({ store, projectRoot: tmpDir })
+        const summaryDetail = bridge.resolveDetailed("{{xbgetvar::ThirdParty.Summary}}")
+        expect(summaryDetail.source).toBe("override")
+        expect(summaryDetail.value).toBe("自定义项目前情覆盖：陆沉已夺回赤霄剑。")
+
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.HeroMood}}")).toBe("剑意初成")
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.RuleSheet}}")).toBe("全书采用克制冷峻的第三人称镜头。")
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.Escape}}")).toBeUndefined()
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.Badge}}")).toBe("青云宗内门")
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.ToneOverride}}")).toBe("冷峻白描")
+
+        const headBefore = store.getBranchHead(MAIN_BRANCH_ID)
+        const ckpt = store.commitVariableCheckpoint(MAIN_BRANCH_ID, {
+          title: "Manual edit",
+          patches: [{ op: "replace", path: "/characters/陆沉/state", value: "重伤闭关" }],
+        })
+        expect(ckpt.kind).toBe("checkpoint")
+        expect(ckpt.parentId).toBe(headBefore.id)
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.HeroMood}}")).toBe("重伤闭关")
+
+        store.rollbackBranch(MAIN_BRANCH_ID, ckpt.parentId!)
+        expect(bridge.resolve("{{xbgetvar::ThirdParty.HeroMood}}")).toBe("剑意初成")
+      } finally {
+        store.close()
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

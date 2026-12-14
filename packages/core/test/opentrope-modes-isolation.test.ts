@@ -248,4 +248,61 @@ describe("OpenTropeModesPlugin — write default, PlanPlugin override, slot wiri
       }
     }),
   )
+
+  it.effect("honors configured opentrope.mode as default agent and keeps build selectable", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const plugin = yield* Plugin.Service
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      const host = yield* PluginHost.make(plugin, "test")
+
+      yield* config.setEntries([
+        Option.getOrThrow(
+          Config.parseInline(
+            JSON.stringify({
+              opentrope: {
+                mode: "plan",
+              },
+            }),
+          ),
+        ),
+      ])
+
+      yield* AgentPlugin.Plugin.effect(host)
+      yield* PlanPlugin.Plugin.effect(host)
+      yield* OpenTropeModesPlugin.effect(host)
+
+      const initial = yield* agents.select()
+      expect(String(initial.id)).toBe("plan")
+
+      const listed = yield* agents.list()
+      expect(listed[0]?.id).toBe(Agent.ID.make("plan"))
+      expect(listed.some((item) => item.id === Agent.ID.make("build") && !item.hidden)).toBe(true)
+
+      yield* config.setEntries([
+        Option.getOrThrow(
+          Config.parseInline(
+            JSON.stringify({
+              opentrope: {
+                mode: "tavern",
+              },
+            }),
+          ),
+        ),
+      ])
+      yield* bus.publish(ConfigEvent.Updated, {})
+      yield* drain
+
+      const afterTavern = yield* agents.select()
+      expect(String(afterTavern.id)).toBe("tavern")
+
+      yield* config.setEntries([])
+      yield* bus.publish(ConfigEvent.Updated, {})
+      yield* drain
+
+      const afterUnset = yield* agents.select()
+      expect(String(afterUnset.id)).toBe("write")
+    }),
+  )
 })

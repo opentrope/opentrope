@@ -321,6 +321,7 @@ export function persistNarrativeWriterDraft(
 
 export function formatNarrativeWriterAutoSaveReport(
   result: PersistNarrativeWriterDraftResult,
+  extras?: { readonly snapshotId?: string },
 ): string {
   if (!result.saved) {
     return [
@@ -337,6 +338,9 @@ export function formatNarrativeWriterAutoSaveReport(
   ]
   if (result.relativeBackupPath) {
     lines.push(`Previous draft backed up to: ${result.relativeBackupPath}`)
+  }
+  if (extras?.snapshotId) {
+    lines.push(`Committed snapshot: ${extras.snapshotId}`)
   }
   return lines.join("\n")
 }

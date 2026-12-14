@@ -15,6 +15,7 @@ export const OPENTROPE_ENDPOINTS = {
   importChat: `${OPENTROPE_API_PREFIX}/import-chat`,
   exportCard: `${OPENTROPE_API_PREFIX}/export-card`,
   state: `${OPENTROPE_API_PREFIX}/state`,
+  stateVariablesPatch: `${OPENTROPE_API_PREFIX}/state/variables`,
   mode: `${OPENTROPE_API_PREFIX}/mode`,
   outline: `${OPENTROPE_API_PREFIX}/outline`,
   branches: `${OPENTROPE_API_PREFIX}/branches`,
@@ -29,6 +30,7 @@ export const OPENTROPE_ENDPOINTS = {
   switchesOverlay: `${OPENTROPE_API_PREFIX}/switches/overlay`,
   configProviders: `${OPENTROPE_API_PREFIX}/config/providers`,
   configProvidersProbe: `${OPENTROPE_API_PREFIX}/config/providers/probe`,
+  configProvidersMigrate: `${OPENTROPE_API_PREFIX}/config/providers/migrate`,
   configSlots: `${OPENTROPE_API_PREFIX}/config/slots`,
   configPresetBindings: `${OPENTROPE_API_PREFIX}/config/preset-bindings`,
   configSettings: `${OPENTROPE_API_PREFIX}/config/settings`,
@@ -391,6 +393,8 @@ export interface ImportChatRequest {
   readonly cardFile?: string
   /** Optional accompanying `.json` lorebook path. */
   readonly lorebookFile?: string
+  /** Force local deterministic conversion without calling an LLM. */
+  readonly deterministic?: boolean
 }
 
 export interface ImportChatResponse {
@@ -399,6 +403,8 @@ export interface ImportChatResponse {
   readonly bookTitle: string
   readonly sourceFormat: "jsonl" | "txt"
   readonly proseMode: "literary_recast" | "clean_split"
+  readonly usedLlm?: boolean
+  readonly resolvedModel?: string
   readonly cardWasReverseGenerated: boolean
   readonly characterName: string
   readonly protagonistName: string
@@ -467,6 +473,27 @@ export interface StoryStateSnapshotResponse {
   readonly patchFromParent: readonly JsonPatchOperationDto[]
   readonly summaries: readonly StorySummaryItemDto[]
   readonly recalledSummaryText: string
+  readonly settlement?: SettlementModeDto
+  readonly updatedAt: string
+}
+
+export interface PatchVariablesRequest {
+  readonly dir?: string
+  readonly branchId?: string
+  readonly patch?: readonly JsonPatchOperationDto[]
+  readonly undo?: boolean
+  readonly summaryNote?: string
+}
+
+export interface PatchVariablesResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly branchId: string
+  readonly snapshotId: string | null
+  readonly undone?: boolean
+  readonly variables: Record<string, unknown>
+  readonly previousVariables?: Record<string, unknown>
+  readonly patchFromParent: readonly JsonPatchOperationDto[]
   readonly updatedAt: string
 }
 
@@ -589,6 +616,8 @@ export interface DistillFloorsResponse {
   readonly chapterNumber: number
   readonly outlinePath: string
   readonly outlineMarkdown: string
+  readonly usedLlm?: boolean
+  readonly resolvedModel?: string
 }
 
 export interface PolishFloorsRequest {
@@ -614,6 +643,8 @@ export interface PolishFloorsResponse {
   readonly chapterPath: string
   readonly chapterMarkdown: string
   readonly snapshotId?: string
+  readonly usedLlm?: boolean
+  readonly resolvedModel?: string
 }
 
 export type MergeBranchStrategyInput =
@@ -694,6 +725,7 @@ export type ConfigWriteScope = "global" | "project"
 export type GatewayProtocolDto = "openai-compatible" | "openai-responses" | "anthropic" | "google"
 export type BuildPresetModeDto = "off" | "light" | "full"
 export type LocaleDto = "en" | "zh"
+export type SettlementModeDto = "auto" | "inline-only" | "off"
 
 export interface ConfiguredProviderModelDto {
   readonly id: string
@@ -709,6 +741,7 @@ export interface ConfiguredProviderEntryDto {
   readonly protocol: GatewayProtocolDto
   readonly baseURL?: string
   readonly hasApiKey: boolean
+  readonly hasPlaintextKey?: boolean
   readonly apiKeyHint?: string
   readonly env?: readonly string[]
   readonly headers?: Readonly<Record<string, string>>
@@ -726,12 +759,42 @@ export interface GatewayTemplateSummaryDto {
   readonly models: readonly ConfiguredProviderModelDto[]
 }
 
+export interface PlaintextKeyProviderNoticeDto {
+  readonly id: string
+  readonly scope: ConfigWriteScope
+  readonly apiKeyHint?: string
+}
+
 export interface ConfigProvidersResponse {
   readonly dir: string
   readonly globalPath: string
   readonly projectPath: string
   readonly providers: readonly ConfiguredProviderEntryDto[]
   readonly templates: readonly GatewayTemplateSummaryDto[]
+  readonly plaintextKeyProviders?: readonly PlaintextKeyProviderNoticeDto[]
+}
+
+export interface MigratePlaintextProvidersRequest {
+  readonly dir?: string
+  readonly scope?: ConfigWriteScope
+  readonly providerId?: string
+  /** Target strategy: strip plaintext from JSON after moving to credential store, or replace with {env:VAR}. */
+  readonly mode: "credential" | "env" | "strip"
+  readonly envVarName?: string
+}
+
+export interface MigratedProviderKeyItemDto {
+  readonly id: string
+  readonly scope: ConfigWriteScope
+  readonly mode: "credential" | "env" | "strip"
+  readonly envVarName?: string
+  readonly migratedValue?: string
+}
+
+export interface MigratePlaintextProvidersResponse {
+  readonly ok: true
+  readonly migrated: readonly MigratedProviderKeyItemDto[]
+  readonly providers: ConfigProvidersResponse
 }
 
 export interface UpsertConfigProviderRequest {
@@ -743,6 +806,7 @@ export interface UpsertConfigProviderRequest {
   readonly protocol?: GatewayProtocolDto
   readonly baseURL?: string
   readonly apiKey?: string
+  readonly clearApiKey?: boolean
   readonly env?: readonly string[]
   readonly headers?: Readonly<Record<string, string>>
   readonly modelMap?: Readonly<Record<string, string>>
@@ -843,6 +907,7 @@ export interface DeletePresetBindingRequest {
 export interface OpenTropeSettingsDto {
   readonly build_preset: BuildPresetModeDto
   readonly locale: LocaleDto
+  readonly settlement: SettlementModeDto
   readonly experimental: {
     readonly subscription_logins: boolean
   }
@@ -862,6 +927,7 @@ export interface UpdateConfigSettingsRequest {
   readonly scope?: ConfigWriteScope
   readonly build_preset?: BuildPresetModeDto
   readonly locale?: LocaleDto
+  readonly settlement?: SettlementModeDto
   readonly experimental?: {
     readonly subscription_logins?: boolean
   }
@@ -938,6 +1004,7 @@ export interface OpenTropeClient {
   readonly importChat: (req: ImportChatRequest) => Promise<ImportChatResponse>
   readonly exportCard: (req: ExportCardRequest) => Promise<ExportCardResponse>
   readonly getState: (params?: { readonly dir?: string; readonly branch?: string }) => Promise<StoryStateSnapshotResponse>
+  readonly patchVariables: (req: PatchVariablesRequest) => Promise<PatchVariablesResponse>
   readonly setMode: (req: SetStoryModeRequest) => Promise<SetStoryModeResponse>
   readonly getOutline: (params?: { readonly dir?: string }) => Promise<StoryOutlineResponse>
   readonly getBranches: (params?: { readonly dir?: string; readonly branch?: string }) => Promise<BranchesStateResponse>
@@ -954,6 +1021,7 @@ export interface OpenTropeClient {
   readonly upsertConfigProvider: (req: UpsertConfigProviderRequest) => Promise<ConfigProvidersResponse>
   readonly deleteConfigProvider: (req: DeleteConfigProviderRequest) => Promise<ConfigProvidersResponse>
   readonly probeConfigProvider: (req: ProbeProviderRequest) => Promise<ProbeProviderResponse>
+  readonly migrateConfigProviderKeys: (req: MigratePlaintextProvidersRequest) => Promise<MigratePlaintextProvidersResponse>
   readonly getConfigSlots: (params?: { readonly dir?: string }) => Promise<ConfigSlotsResponse>
   readonly updateConfigSlots: (req: UpdateConfigSlotsRequest) => Promise<ConfigSlotsResponse>
   readonly getConfigPresetBindings: (params?: { readonly dir?: string }) => Promise<ConfigPresetBindingsResponse>
@@ -1050,6 +1118,7 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
       requestJson("GET", OPENTROPE_ENDPOINTS.state, {
         query: { dir: params?.dir ?? options.defaultDir, branch: params?.branch },
       }),
+    patchVariables: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.stateVariablesPatch, { body: withDir(req) }),
     setMode: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.mode, { body: withDir(req) }),
     getOutline: (params) =>
       requestJson("GET", OPENTROPE_ENDPOINTS.outline, {
@@ -1085,6 +1154,8 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
       }),
     probeConfigProvider: (req) =>
       requestJson("POST", OPENTROPE_ENDPOINTS.configProvidersProbe, { body: withDir(req) }),
+    migrateConfigProviderKeys: (req) =>
+      requestJson("POST", OPENTROPE_ENDPOINTS.configProvidersMigrate, { body: withDir(req) }),
     getConfigSlots: (params) =>
       requestJson("GET", OPENTROPE_ENDPOINTS.configSlots, {
         query: { dir: params?.dir ?? options.defaultDir },

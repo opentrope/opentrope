@@ -8,6 +8,7 @@ export {
   type AddSwipeInput,
   type AppendFloorInput,
   type CommitChapterInput,
+  type CommitVariableCheckpointInput,
   type EditNodeOptions,
   type ForkBranchOptions,
   type RollbackOptions,

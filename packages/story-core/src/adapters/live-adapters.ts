@@ -6,6 +6,7 @@
  * `@opentrope/story-state` and `@opentrope/tavern-compat` workspace packages.
  */
 
+import path from "node:path"
 import {
   BranchManager,
   SummaryEngine,
@@ -15,6 +16,7 @@ import {
   type JsonObject,
   type MergeStrategy,
   type StoryStateStore,
+  type XbGetVarProjectMap,
 } from "@opentrope/story-state"
 import {
   decodeCardFromJson as decodeTavernCardJson,
@@ -22,6 +24,7 @@ import {
   evaluateMacros as evaluateTavernMacros,
   extractSamplingParams as extractTavernSamplingParams,
   parsePreset as parseTavernPreset,
+  renderEjsTemplate,
   runRegexScripts as runTavernRegexScripts,
   scanWorldInfo as scanTavernWorldInfo,
   type CharacterBookEntry,
@@ -65,10 +68,14 @@ export function createStoryStateBridge(
   options?: {
     writingStyle?: string
     customXbOverrides?: Record<string, string>
+    projectRoot?: string
+    projectXbMappings?: XbGetVarProjectMap
   },
 ): StoryStateBridge {
   const branches = new BranchManager(store)
   const summaries = new SummaryEngine(store)
+  const effectiveProjectRoot =
+    options?.projectRoot ?? (store.trackingDir ? path.dirname(store.trackingDir) : undefined)
 
   return {
     async getLatestVariables(branchId = "main"): Promise<VariableTree> {
@@ -102,6 +109,8 @@ export function createStoryStateBridge(
           branchId,
           writingStyle: options?.writingStyle,
           customOverrides: options?.customXbOverrides,
+          projectRoot: effectiveProjectRoot,
+          projectMappings: options?.projectXbMappings,
         }) ?? ""
       )
     },
@@ -183,7 +192,7 @@ export function createStoryStateBridge(
       const branch = store.resolveBranch(branchId)
       const timeline = store.getBranchTimeline(branch.id, { includeInheritedAncestors: false })
       const matching = timeline.filter(
-        (n) => n.sequence >= fromFloor && n.sequence <= toFloor,
+        (n) => n.kind === "floor" && n.sequence >= fromFloor && n.sequence <= toFloor,
       )
       return matching.map((n) => {
         const activeSwipe = n.swipes[n.activeSwipeIndex] ?? n.swipes[0]
@@ -353,31 +362,53 @@ export function createTavernCompatBridge(): TavernCompatBridge {
         recursiveScanning: input.recursive ?? true,
       })
 
-      const toRecord = (e: CharacterBookEntry): LorebookEntryRecord => ({
-        id: e.id,
-        uid: e.id,
-        keys: e.keys,
-        secondary_keys: e.secondary_keys,
-        comment: e.comment,
-        name: e.name,
-        content: e.content,
-        constant: e.constant,
-        selective: e.selective,
-        insertion_order: e.insertion_order,
-        enabled: e.enabled !== false,
-        position: e.position,
-        priority: e.priority,
-        extensions: e.extensions,
-      })
+      const renderEntry = async (e: CharacterBookEntry): Promise<LorebookEntryRecord> => {
+        let content = e.content
+        if (content.includes("<%")) {
+          const rendered = await renderEjsTemplate(content, {
+            initialVars: input.variables,
+            char: input.charName,
+            user: input.userName,
+            timeoutMs: 300,
+          })
+          if (rendered.ok) {
+            content = rendered.output
+          }
+        }
+        return {
+          id: e.id,
+          uid: e.id,
+          keys: e.keys,
+          secondary_keys: e.secondary_keys,
+          comment: e.comment,
+          name: e.name,
+          content,
+          constant: e.constant,
+          selective: e.selective,
+          insertion_order: e.insertion_order,
+          enabled: e.enabled !== false,
+          position: e.position,
+          priority: e.priority,
+          extensions: e.extensions,
+        }
+      }
+
+      const [beforeChar, afterChar, atDepth] = await Promise.all([
+        Promise.all(result.beforeChar.map((a) => renderEntry(a.entry))),
+        Promise.all(result.afterChar.map((a) => renderEntry(a.entry))),
+        Promise.all(
+          result.atDepth.map(async (a) => ({
+            entry: await renderEntry(a.entry),
+            depth: a.depth,
+            role: a.role,
+          })),
+        ),
+      ])
 
       return {
-        beforeChar: result.beforeChar.map((a) => toRecord(a.entry)),
-        afterChar: result.afterChar.map((a) => toRecord(a.entry)),
-        atDepth: result.atDepth.map((a) => ({
-          entry: toRecord(a.entry),
-          depth: a.depth,
-          role: a.role,
-        })),
+        beforeChar,
+        afterChar,
+        atDepth,
         activatedIds: result.activated.map((a, idx) => a.entry.id ?? idx),
       }
     },

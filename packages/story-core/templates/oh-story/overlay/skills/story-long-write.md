@@ -7,9 +7,9 @@
    - `write` 模式下卸载宿主文件工具，按当前模型 `(provider_id, model_glob)` 自动路由 `设定/预设/*.json` 并叠加无损 `write` Overlay（屏蔽第二人称/防抢话/互动选项/前端脚本），同时触发 Variable-to-WorldInfo 预扫描与 `{{xbgetvar::...}}` 宏替换；
    - 流式正文经双层正则与 `<thinking>` / `===【...】===` 剥离后确定性写入 `正文/第XXX章_章名.md`。
 3. **内置 TypeScript 确定性工具替代原版 Node 脚本**：
-   - 卷纲分段读取：`outline-view`（`--toc` / `--unit` / `--chapter` / `--contract` / `--check --strict`），严禁整读大卷纲；
-   - 章节写后体检：`chapter-check`（番茄/七猫/起点/晋江字数带、标点检查与可选自动修复、重复标题检测、竖屏短段节奏与落盘完整性校验）；
-   - AI 腔与毒句式检测：`ai-patterns`（完整整合 `banned-words.md` 与 `deslop-guide.md` 规则）。
+   - 卷纲分段读取：直接调用原生工具 `story_outline_view`（`mode: "toc" | "unit" | "chapter" | "contract" | "check"`），严禁整读大卷纲；
+   - 章节写后体检：直接调用原生工具 `story_chapter_check`（番茄/七猫/起点/晋江字数带、标点检查与可选自动修复、重复标题检测、竖屏短段节奏与落盘完整性校验）；
+   - AI 腔与毒句式检测：直接调用原生工具 `story_ai_patterns`（完整整合 `banned-words.md` 与 `deslop-guide.md` 规则）。
 4. **状态追踪与 `tavern` 飞轮联动**：
    - 原版 `追踪/_tracking-state.json` 与 `tracking_commit.js` 升级为 `@opentrope/story-state` SQLite CoW 变量树（`追踪/state.db` + 自动派生 `追踪/variables.current.json`、`追踪/上下文.md`、`追踪/summaries.md`），写章后由独立 `logistics` 模型槽异步结算变量 Patch 与分层剧情总结；
    - 任何卡文或高张力对手戏均可从当前章节快照 CoW `fork` 至 `tavern` 模式试戏，再一键 `distill` 提炼细纲、`polish` 润色收编或 `merge` 变量回 `main`。

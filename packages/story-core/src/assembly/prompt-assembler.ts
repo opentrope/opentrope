@@ -8,6 +8,12 @@
  * prefills, and `{{xbgetvar::...}}` soft-linked macros).
  */
 
+import {
+  loadProjectXbGetVarMap,
+  resolveXbGetVarDetailed,
+  type JsonObject,
+  type XbGetVarProjectMap,
+} from "@opentrope/story-state"
 import type {
   AllStoryModes,
   BuildPresetMode,
@@ -46,6 +52,10 @@ export interface PromptAssemblyRequest {
   lorebookEntries?: LorebookEntryRecord[]
   styleGuideMarkdown?: string | null
   overlayOverride?: PresetOverlayConfig
+  /** Optional workspace root for loading `.opentrope/xbgetvar-map.json` overrides. */
+  projectRoot?: string
+  /** Optional explicit `xbgetvar` mapping overrides (takes precedence over built-in semantic mappings). */
+  xbGetVarMappings?: XbGetVarProjectMap
   forceEnableScope?: boolean
   forceDisableScope?: boolean
 }
@@ -241,12 +251,18 @@ export class ScopedPromptAssembler {
     let wiDepthInjections: Array<{ depth: number; role: "system" | "user" | "assistant"; content: string; order: number }> = []
     let activatedWorldInfoIds: Array<string | number> = []
 
+    const charName = request.characterCard?.data.name ?? "Narrator"
+    const userName = request.protagonistCard?.data.name ?? "Protagonist"
+
     if (combinedEntries.length > 0) {
       if (this.tavernCompat) {
         const scanResult = await this.tavernCompat.scanWorldInfo(combinedEntries, {
           recentMessages: recentTextSamples,
           virtualScanTexts: preScan ? [preScan] : [],
           recursive: true,
+          variables,
+          charName,
+          userName,
         })
         beforeCharText = scanResult.beforeChar.map((e) => e.content).join("\n\n")
         afterCharText = scanResult.afterChar.map((e) => e.content).join("\n\n")
@@ -283,25 +299,58 @@ export class ScopedPromptAssembler {
       }
     }
 
-    // Pre-resolve any {{xbgetvar::...}} tokens referenced in active preset prompts
+    // Pre-resolve any {{xbgetvar::...}} tokens referenced in active preset prompts, World Info, or card fields.
+    // Project-level `.opentrope/xbgetvar-map.json` takes higher precedence than built-in semantic mappings.
     const xbLookup = new Map<string, string>()
-    if (overlay && this.storyState) {
+    const projectXbMappings: XbGetVarProjectMap =
+      request.xbGetVarMappings ??
+      (request.projectRoot ? loadProjectXbGetVarMap(request.projectRoot) : {})
+    const hasProjectXbMappings = Object.keys(projectXbMappings).length > 0
+
+    if (this.storyState || hasProjectXbMappings) {
       const xbKeys = new Set<string>()
       const xbRegex = /\{\{xbgetvar::([^}]+)\}\}/gi
-      for (const p of overlay.orderedActivePrompts) {
-        if (!p.content) continue
+      const collectXbKeys = (text: string | undefined): void => {
+        if (!text || !text.includes("{{")) return
+        xbRegex.lastIndex = 0
         let match: RegExpExecArray | null
-        while ((match = xbRegex.exec(p.content)) !== null) {
+        while ((match = xbRegex.exec(text)) !== null) {
           xbKeys.add(match[1].trim())
         }
       }
+      if (overlay) {
+        for (const p of overlay.orderedActivePrompts) collectXbKeys(p.content)
+      }
+      collectXbKeys(beforeCharText)
+      collectXbKeys(afterCharText)
+      for (const inj of wiDepthInjections) collectXbKeys(inj.content)
+      collectXbKeys(request.characterCard?.data.description)
+      collectXbKeys(request.characterCard?.data.personality)
+      collectXbKeys(request.characterCard?.data.scenario)
+      collectXbKeys(request.characterCard?.data.mes_example)
+      collectXbKeys(request.characterCard?.data.extensions?.depth_prompt?.prompt)
+
       for (const key of xbKeys) {
-        xbLookup.set(key, await this.storyState.resolveXbGetVar(key, branchId))
+        if (hasProjectXbMappings) {
+          const overrideDetail = resolveXbGetVarDetailed(key, {
+            variables: variables as JsonObject,
+            projectMappings: projectXbMappings,
+            projectRoot: request.projectRoot,
+            recalledSummary: summaryText || undefined,
+            writingStyle: styleText || undefined,
+            branchId,
+          })
+          if (overrideDetail.source === "override" && overrideDetail.value !== undefined) {
+            xbLookup.set(key, overrideDetail.value)
+            continue
+          }
+        }
+        if (this.storyState) {
+          xbLookup.set(key, await this.storyState.resolveXbGetVar(key, branchId))
+        }
       }
     }
 
-    const charName = request.characterCard?.data.name ?? "Narrator"
-    const userName = request.protagonistCard?.data.name ?? "Protagonist"
     const lastMessage = baseHistory.length > 0 ? baseHistory[baseHistory.length - 1].content : ""
     const lastUserMessage =
       [...baseHistory].reverse().find((m) => m.role === "user")?.content ?? request.userPrompt

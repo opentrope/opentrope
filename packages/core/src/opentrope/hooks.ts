@@ -233,6 +233,32 @@ export interface SubagentCompletedResult {
   readonly relativePath?: string
   readonly relativeBackupPath?: string
   readonly charCount?: number
+  readonly snapshotId?: string
+}
+
+export interface TurnCompletedContext {
+  readonly sessionID: string
+  readonly assistantMessageID?: string
+  readonly agentID: string
+  readonly directory: string
+  readonly mode?: AllStoryModes
+  readonly rootMode?: AllStoryModes
+  readonly providerID?: string
+  readonly modelID?: string
+  readonly userInput: string
+  readonly rawAssistantOutput: string
+  readonly sessionKind?: TurnSessionKind
+}
+
+export interface TurnCompletedResult {
+  readonly handled: boolean
+  readonly branchId?: string
+  readonly cleanedOutput?: string
+  readonly userFloorNodeId?: string
+  readonly assistantFloorNodeId?: string
+  readonly settlementTrack?: "inline" | "logistics" | "off" | "noop"
+  readonly appliedPatches?: number
+  readonly summaryUpdated?: boolean
 }
 
 export interface OpenTropeHookHandlers {
@@ -245,6 +271,9 @@ export interface OpenTropeHookHandlers {
   readonly onSubagentCompleted?: (
     ctx: SubagentCompletedContext,
   ) => SubagentCompletedResult | undefined | Promise<SubagentCompletedResult | undefined>
+  readonly onTurnCompleted?: (
+    ctx: TurnCompletedContext,
+  ) => TurnCompletedResult | undefined | Promise<TurnCompletedResult | undefined>
 }
 
 export interface OpenTropeHookBus {
@@ -254,6 +283,7 @@ export interface OpenTropeHookBus {
   readonly runBeforeCreativeGeneration: (ctx: CreativeTurnContext) => Promise<CreativeTurnDirective | undefined>
   readonly runTransformScopedPrompt: (ctx: PromptScopeContext) => Promise<ScopedPromptTransform | undefined>
   readonly runOnSubagentCompleted: (ctx: SubagentCompletedContext) => Promise<SubagentCompletedResult | undefined>
+  readonly runOnTurnCompleted: (ctx: TurnCompletedContext) => Promise<TurnCompletedResult | undefined>
 }
 
 export function createOpenTropeHookBus(): OpenTropeHookBus {
@@ -326,6 +356,14 @@ export function createOpenTropeHookBus(): OpenTropeHookBus {
       for (const handlers of registered.values()) {
         if (!handlers.onSubagentCompleted) continue
         const result = await handlers.onSubagentCompleted(ctx)
+        if (result?.handled) return result
+      }
+      return undefined
+    },
+    async runOnTurnCompleted(ctx) {
+      for (const handlers of registered.values()) {
+        if (!handlers.onTurnCompleted) continue
+        const result = await handlers.onTurnCompleted(ctx)
         if (result?.handled) return result
       }
       return undefined

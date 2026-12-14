@@ -446,42 +446,54 @@ describe("OpenTrope HTTP + SSE Routes (/api/experimental/opentrope/*)", () => {
       expect(initialProviders.providers).toHaveLength(0)
       expect(initialProviders.templates.length).toBeGreaterThan(0)
 
-      // 2. Reject plaintext secret on project scope (HTTP 400)
-      let rejectedError: unknown
+      // 2. Reject plaintext secret on BOTH project and global scopes (HTTP 400)
+      for (const scope of ["project", "global"] as const) {
+        let rejectedError: unknown
+        try {
+          await client.upsertConfigProvider({
+            dir,
+            scope,
+            id: `unsafe-${scope}`,
+            protocol: "openai-compatible",
+            baseURL: `http://127.0.0.1:${upstream.port}/v1`,
+            apiKey: "sk-plaintext-disallowed",
+          })
+        } catch (err) {
+          rejectedError = err
+        }
+        expect(rejectedError).toBeInstanceOf(OpenTropeApiError)
+        expect((rejectedError as OpenTropeApiError).status).toBe(400)
+      }
+
+      // 3. Upsert provider into global scope using {env:...} & probe discovered models
+      const prevEnvSecret = process.env.MOCK_PROBE_SECRET
+      process.env.MOCK_PROBE_SECRET = "mock-probe-secret"
       try {
-        await client.upsertConfigProvider({
+        const afterUpsert = await client.upsertConfigProvider({
           dir,
-          scope: "project",
-          id: "unsafe-proj",
+          scope: "global",
+          id: "mock-gw",
           protocol: "openai-compatible",
           baseURL: `http://127.0.0.1:${upstream.port}/v1`,
-          apiKey: "sk-plaintext-disallowed",
+          apiKey: "{env:MOCK_PROBE_SECRET}",
         })
-      } catch (err) {
-        rejectedError = err
+        expect(afterUpsert.providers.some((p) => p.id === "mock-gw" && p.scope === "global" && p.hasApiKey)).toBe(true)
+
+        const probe = await client.probeConfigProvider({
+          dir,
+          providerId: "mock-gw",
+          protocol: "openai-compatible",
+          baseURL: `http://127.0.0.1:${upstream.port}/v1`,
+        })
+        expect(probe.ok).toBe(true)
+        expect(probe.models.map((m) => m.id)).toEqual(["mock-model-a", "mock-model-b"])
+      } finally {
+        if (prevEnvSecret === undefined) {
+          delete process.env.MOCK_PROBE_SECRET
+        } else {
+          process.env.MOCK_PROBE_SECRET = prevEnvSecret
+        }
       }
-      expect(rejectedError).toBeInstanceOf(OpenTropeApiError)
-      expect((rejectedError as OpenTropeApiError).status).toBe(400)
-
-      // 3. Upsert provider into global scope & probe discovered models using saved key
-      const afterUpsert = await client.upsertConfigProvider({
-        dir,
-        scope: "global",
-        id: "mock-gw",
-        protocol: "openai-compatible",
-        baseURL: `http://127.0.0.1:${upstream.port}/v1`,
-        apiKey: "mock-probe-secret",
-      })
-      expect(afterUpsert.providers.some((p) => p.id === "mock-gw" && p.scope === "global" && p.hasApiKey)).toBe(true)
-
-      const probe = await client.probeConfigProvider({
-        dir,
-        providerId: "mock-gw",
-        protocol: "openai-compatible",
-        baseURL: `http://127.0.0.1:${upstream.port}/v1`,
-      })
-      expect(probe.ok).toBe(true)
-      expect(probe.models.map((m) => m.id)).toEqual(["mock-model-a", "mock-model-b"])
 
       // 4. Slots CRUD
       const initialSlots = await client.getConfigSlots({ dir })
@@ -546,5 +558,200 @@ describe("OpenTrope HTTP + SSE Routes (/api/experimental/opentrope/*)", () => {
     } finally {
       upstream.stop(true)
     }
+  })
+
+  test("serves POST /state/variables (RFC 6902 patch + undo + SSE + 400 validation)", async () => {
+    const dir = makeTempDir("ot-srv-varpatch-")
+    const server = await startTestServer()
+    const client = createOpenTropeClient({ baseUrl: server.url, defaultDir: dir })
+
+    const sseEvents: OpenTropeSseEvent[] = []
+    const sub = client.subscribeEvents({
+      dir,
+      onEvent: (evt) => sseEvents.push(evt),
+    })
+
+    try {
+      const waitForEvent = async (predicate: (e: OpenTropeSseEvent) => boolean, timeoutMs = 3000) => {
+        const deadline = Date.now() + timeoutMs
+        while (Date.now() < deadline) {
+          if (sseEvents.some(predicate)) return
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        throw new Error(`Timed out waiting for SSE event. Saw: ${sseEvents.map((e) => `${e.type}:${e.reason ?? ""}`).join(", ")}`)
+      }
+
+      await waitForEvent((e) => e.type === "opentrope.connected")
+
+      await client.init({
+        title: "变量编辑测试",
+        genre: "悬疑",
+        mode: "long",
+        protagonistName: "沈青",
+      })
+
+      const beforeState = await client.getState({ dir })
+      expect(beforeState.settlement).toBe("auto")
+
+      const patched = await client.patchVariables({
+        dir,
+        summaryNote: "手动设置线索",
+        patch: [
+          { op: "replace", path: "/position/scene", value: "钟楼密室" },
+          { op: "add", path: "/manual_clue", value: "青铜怀表" },
+        ],
+      })
+      expect(patched.ok).toBe(true)
+      expect(patched.undone).toBeFalsy()
+      expect((patched.variables.position as Record<string, unknown>).scene).toBe("钟楼密室")
+      expect(patched.variables.manual_clue).toBe("青铜怀表")
+      expect(patched.patchFromParent.length).toBeGreaterThan(0)
+      await waitForEvent((e) => e.type === "opentrope.state.updated" && e.reason === "variables-patched")
+
+      // Checkpoint snapshots must NOT pollute RP floors list
+      const branches = await client.getBranches({ dir })
+      expect(branches.floors).toHaveLength(0)
+
+      // Derived file synced
+      const varsFile = JSON.parse(fs.readFileSync(path.join(dir, "追踪", "variables.current.json"), "utf-8")) as Record<
+        string,
+        unknown
+      >
+      expect(varsFile.manual_clue).toBe("青铜怀表")
+
+      // Undo restores prior state
+      const undone = await client.patchVariables({ dir, undo: true })
+      expect(undone.ok).toBe(true)
+      expect(undone.undone).toBe(true)
+      expect(undone.variables.manual_clue).toBeUndefined()
+      await waitForEvent((e) => e.type === "opentrope.state.updated" && e.reason === "variables-undo")
+
+      // Invalid patch request returns HTTP 400
+      let invalidErr: unknown
+      try {
+        await client.patchVariables({ dir, patch: [] })
+      } catch (err) {
+        invalidErr = err
+      }
+      expect(invalidErr).toBeInstanceOf(OpenTropeApiError)
+      expect((invalidErr as OpenTropeApiError).status).toBe(400)
+    } finally {
+      sub.close()
+    }
+  })
+
+  test("serves POST /config/providers/migrate for env mode (standalone) and credential mode (ServerFetch + Credential.Service)", async () => {
+    const dir = makeTempDir("ot-srv-migrate-proj-")
+    const configDir = makeTempDir("ot-srv-migrate-global-")
+    process.env.OPENTROPE_CONFIG_DIR = configDir
+
+    // Seed legacy plaintext keys in project and global opentrope.json
+    fs.writeFileSync(
+      path.join(dir, "opentrope.json"),
+      JSON.stringify(
+        {
+          providers: {
+            "legacy-env-gw": {
+              protocol: "openai-compatible",
+              baseURL: "https://relay.example.com/v1",
+              apiKey: "sk-legacy-plaintext-env-123456",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    )
+    fs.writeFileSync(
+      path.join(configDir, "opentrope.json"),
+      JSON.stringify(
+        {
+          providers: {
+            "legacy-cred-gw": {
+              protocol: "openai-compatible",
+              baseURL: "https://cred.example.com/v1",
+              apiKey: "sk-legacy-plaintext-cred-987654",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    )
+
+    // 1. Standalone router: migrate project key to {env:...}
+    const server = await startTestServer()
+    const client = createOpenTropeClient({ baseUrl: server.url, defaultDir: dir })
+
+    const before = await client.getConfigProviders({ dir })
+    expect(before.plaintextKeyProviders?.map((p) => p.id).sort()).toEqual(["legacy-cred-gw", "legacy-env-gw"])
+
+    const envMigrated = await client.migrateConfigProviderKeys({
+      dir,
+      scope: "project",
+      providerId: "legacy-env-gw",
+      mode: "env",
+    })
+    expect(envMigrated.ok).toBe(true)
+    expect(envMigrated.migrated).toHaveLength(1)
+    expect(envMigrated.migrated[0]).toMatchObject({
+      id: "legacy-env-gw",
+      scope: "project",
+      mode: "env",
+      envVarName: "LEGACY_ENV_GW_API_KEY",
+    })
+    const updatedProjJson = JSON.parse(fs.readFileSync(path.join(dir, "opentrope.json"), "utf-8")) as {
+      providers: Record<string, { apiKey?: string }>
+    }
+    expect(updatedProjJson.providers["legacy-env-gw"]?.apiKey).toBe("{env:LEGACY_ENV_GW_API_KEY}")
+
+    // 2. Full ServerFetch router with live Credential.Service: migrate global key into credential store
+    const credMigrationRes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handler = yield* ServerFetch.make({
+            app: { version: "0.1.0-alpha.3" },
+            database: { path: ":memory:" },
+            config: { project: false, directory: configDir },
+            models: { fetch: false },
+            fs: { filewatcher: false },
+          })
+          return yield* Effect.promise(() =>
+            handler(
+              new Request(`http://opentrope.local${OPENTROPE_ENDPOINTS.configProvidersMigrate}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  dir,
+                  scope: "global",
+                  providerId: "legacy-cred-gw",
+                  mode: "credential",
+                }),
+              }),
+            ),
+          )
+        }),
+      ),
+    )
+    expect(credMigrationRes.status).toBe(200)
+    const credBody = (await credMigrationRes.json()) as {
+      ok: boolean
+      migrated: Array<{ id: string; scope: string; mode: string; migratedValue?: string }>
+      providers: { plaintextKeyProviders?: unknown[] }
+    }
+    expect(credBody.ok).toBe(true)
+    expect(credBody.migrated).toHaveLength(1)
+    expect(credBody.migrated[0]?.id).toBe("legacy-cred-gw")
+    expect(credBody.migrated[0]?.mode).toBe("credential")
+    // When Credential.Service persisted the secret, migratedValue is NOT echoed back in the HTTP payload
+    expect(credBody.migrated[0]?.migratedValue).toBeUndefined()
+    expect(credBody.providers.plaintextKeyProviders ?? []).toHaveLength(0)
+
+    const updatedGlobalJson = JSON.parse(fs.readFileSync(path.join(configDir, "opentrope.json"), "utf-8")) as {
+      providers: Record<string, { apiKey?: string }>
+    }
+    expect(updatedGlobalJson.providers["legacy-cred-gw"]?.apiKey).toBeUndefined()
   })
 })

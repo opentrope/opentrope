@@ -799,6 +799,10 @@ const Root = Spec.make(cliName, {
           Flag.withDescription("Protagonist name override"),
           Flag.optional,
         ),
+        deterministic: Flag.Boolean("deterministic").pipe(
+          Flag.withDescription("Force local deterministic conversion without calling an LLM"),
+          Flag.withDefault(false),
+        ),
         json: Flag.Boolean("json").pipe(Flag.withDescription("Output import summary as JSON"), Flag.withDefault(false)),
       },
     }),

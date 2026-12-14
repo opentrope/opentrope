@@ -4,6 +4,9 @@
  * and unified VariableAccessor factory for macro/EJS runtimes.
  */
 
+import fs from "node:fs"
+import path from "node:path"
+import { z } from "zod"
 import { MAIN_BRANCH_ID, type StoryStateStore } from "../store/story-state-store.ts"
 import { SummaryEngine } from "../summary/engine.ts"
 import type {
@@ -22,10 +25,95 @@ import type {
 import { deepClone, isPlainObject, toJsonValue } from "../variables/clone.ts"
 import { getVariableByPath, setVariableByPath } from "../variables/path.ts"
 
+const xbSemanticCategorySchema = z.enum([
+  "summary",
+  "writing_style",
+  "character_patch",
+  "relationship_progress",
+  "status_patch",
+  "plot_suggestion",
+])
+
+export const xbGetVarStructuredTargetSchema = z.discriminatedUnion("source", [
+  z.object({
+    source: z.literal("variable"),
+    path: z.string().min(1),
+  }),
+  z.object({
+    source: z.literal("summary"),
+    path: z.string().optional(),
+  }),
+  z.object({
+    source: z.literal("style"),
+    path: z.string().optional(),
+  }),
+  z.object({
+    source: z.literal("file"),
+    path: z.string().min(1),
+  }),
+  z.object({
+    source: z.literal("literal"),
+    value: z.string(),
+  }),
+  z.object({
+    source: z.literal("semantic"),
+    category: xbSemanticCategorySchema,
+  }),
+])
+
+export const xbGetVarMappingTargetSchema = z.union([z.string().min(1), xbGetVarStructuredTargetSchema])
+export type XbGetVarMappingTarget = z.infer<typeof xbGetVarMappingTargetSchema>
+
+const xbGetVarMapWrappedSchema = z.object({
+  version: z.union([z.string(), z.number()]).optional(),
+  description: z.string().optional(),
+  mappings: z.record(z.string(), xbGetVarMappingTargetSchema),
+})
+
+export const xbGetVarMapFileSchema = z.union([
+  xbGetVarMapWrappedSchema,
+  z.record(z.string(), xbGetVarMappingTargetSchema),
+])
+
+export type XbGetVarProjectMap = Record<string, XbGetVarMappingTarget>
+
+export function parseProjectXbGetVarMap(raw: unknown): XbGetVarProjectMap {
+  const parsed = xbGetVarMapFileSchema.parse(raw)
+  if ("mappings" in parsed && isPlainObject(parsed.mappings)) {
+    return { ...(parsed.mappings as XbGetVarProjectMap) }
+  }
+  return { ...(parsed as XbGetVarProjectMap) }
+}
+
+/**
+ * Reads and validates optional `<projectRoot>/.opentrope/xbgetvar-map.json`.
+ * Returns `{}` when absent or malformed so prompt assembly never crashes.
+ */
+export function loadProjectXbGetVarMap(projectRoot: string | undefined): XbGetVarProjectMap {
+  if (!projectRoot) return {}
+  const filePath = path.join(projectRoot, ".opentrope", "xbgetvar-map.json")
+  if (!fs.existsSync(filePath)) return {}
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(filePath, "utf-8"))
+    const parsed = xbGetVarMapFileSchema.safeParse(raw)
+    if (!parsed.success) return {}
+    if ("mappings" in parsed.data && isPlainObject(parsed.data.mappings)) {
+      return { ...(parsed.data.mappings as XbGetVarProjectMap) }
+    }
+    return { ...(parsed.data as XbGetVarProjectMap) }
+  } catch {
+    return {}
+  }
+}
+
 export interface XbVarContext {
   variables: VariableTree
   /** Explicit user/project custom overrides (checked before semantic soft-links). */
   customOverrides?: Record<string, string>
+  /** Project-level `.opentrope/xbgetvar-map.json` mappings (higher precedence than built-in semantic mappings). */
+  projectMappings?: XbGetVarProjectMap
+  /** Optional workspace root used to auto-load `.opentrope/xbgetvar-map.json` and resolve `file` targets. */
+  projectRoot?: string
   /** Pre-rendered hierarchical summary text or raw summary records. */
   recalledSummary?: string
   summaries?: readonly PlotSummaryRecord[]
@@ -446,12 +534,97 @@ function resolveSemanticProjection(
   }
 }
 
+function findMappingTarget(
+  mappings: XbGetVarProjectMap,
+  parsed: ParsedXbGetVarKey,
+): XbGetVarMappingTarget | undefined {
+  if (Object.prototype.hasOwnProperty.call(mappings, parsed.fullKey)) {
+    return mappings[parsed.fullKey]
+  }
+  if (Object.prototype.hasOwnProperty.call(mappings, parsed.field)) {
+    return mappings[parsed.field]
+  }
+  const lowerFull = parsed.fullKey.toLowerCase()
+  const lowerField = parsed.field.toLowerCase()
+  let fieldFallback: XbGetVarMappingTarget | undefined
+  for (const [k, v] of Object.entries(mappings)) {
+    const lk = k.toLowerCase()
+    if (lk === lowerFull) return v
+    if (lk === lowerField && fieldFallback === undefined) fieldFallback = v
+  }
+  return fieldFallback
+}
+
+function readSafeProjectFile(projectRoot: string | undefined, relativeOrPath: string): string | undefined {
+  if (!projectRoot) return undefined
+  const resolvedRoot = path.resolve(projectRoot)
+  const resolvedTarget = path.resolve(resolvedRoot, relativeOrPath)
+  const rel = path.relative(resolvedRoot, resolvedTarget)
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined
+  if (!fs.existsSync(resolvedTarget)) return undefined
+  try {
+    return fs.readFileSync(resolvedTarget, "utf-8").trim()
+  } catch {
+    return undefined
+  }
+}
+
+function resolveProjectMappingTarget(
+  target: XbGetVarMappingTarget,
+  ctx: XbVarContext,
+): string | undefined {
+  if (typeof target === "string") {
+    const trimmed = target.trim()
+    if (!trimmed) return undefined
+    if (trimmed.startsWith("literal:")) {
+      return trimmed.slice("literal:".length)
+    }
+    if (trimmed.startsWith("file:")) {
+      return readSafeProjectFile(ctx.projectRoot, trimmed.slice("file:".length).trim())
+    }
+    if (trimmed === "summary") {
+      return projectSummary(ctx)
+    }
+    if (trimmed === "style" || trimmed === "writing_style") {
+      return projectWritingStyle(ctx)
+    }
+    const varPath = trimmed.startsWith("variable:") ? trimmed.slice("variable:".length).trim() : trimmed
+    const val = getVariableByPath(ctx.variables, varPath)
+    if (val !== undefined) {
+      return formatScalarOrJson(val)
+    }
+    const semantic = matchXbSemanticCategory(varPath)
+    if (semantic) {
+      return resolveSemanticProjection(semantic, ctx)
+    }
+    return undefined
+  }
+
+  switch (target.source) {
+    case "literal":
+      return target.value
+    case "summary":
+      return projectSummary(ctx)
+    case "style":
+      return projectWritingStyle(ctx)
+    case "file":
+      return readSafeProjectFile(ctx.projectRoot, target.path)
+    case "semantic":
+      return resolveSemanticProjection(target.category, ctx)
+    case "variable": {
+      const val = getVariableByPath(ctx.variables, target.path)
+      return val !== undefined ? formatScalarOrJson(val) : undefined
+    }
+  }
+}
+
 /**
  * Resolves `{{xbgetvar::<any_namespace>.<field>}}` (or bare key) with detailed provenance:
  * 1. Explicit custom overrides (store + context)
- * 2. Exact namespaced path in `variables`
- * 3. Semantic soft-link to live summaries / writing style / characters / relationships / status / commitments
- * 4. Direct field fallback in `variables` (including `stat_data.*`)
+ * 2. Project-level `.opentrope/xbgetvar-map.json` overrides (takes precedence over built-in semantic soft-links)
+ * 3. Exact namespaced path in `variables`
+ * 4. Semantic soft-link to live summaries / writing style / characters / relationships / status / commitments
+ * 5. Direct field fallback in `variables` (including `stat_data.*`)
  */
 export function resolveXbGetVarDetailed(
   keyOrMacro: string,
@@ -471,6 +644,27 @@ export function resolveXbGetVarDetailed(
       ...parsed,
       source: "override",
       value: overrideVal,
+    }
+  }
+
+  // 2. Project-level `.opentrope/xbgetvar-map.json` overrides (higher precedence than built-in semantic mappings)
+  const effectiveProjectRoot =
+    ctx.projectRoot ?? (ctx.store?.trackingDir ? path.dirname(ctx.store.trackingDir) : undefined)
+  const projectMappings = ctx.projectMappings ?? loadProjectXbGetVarMap(effectiveProjectRoot)
+  if (Object.keys(projectMappings).length > 0) {
+    const target = findMappingTarget(projectMappings, parsed)
+    if (target !== undefined) {
+      const resolved = resolveProjectMappingTarget(target, {
+        ...ctx,
+        projectRoot: effectiveProjectRoot,
+      })
+      if (resolved !== undefined) {
+        return {
+          ...parsed,
+          source: "override",
+          value: resolved,
+        }
+      }
     }
   }
 
@@ -570,6 +764,8 @@ export interface XbVarBridgeOptions {
   branchId?: string
   variables?: VariableTree
   customOverrides?: Record<string, string>
+  projectMappings?: XbGetVarProjectMap
+  projectRoot?: string
   writingStyle?: string
   summaryMaxTokens?: number
 }
@@ -580,6 +776,8 @@ export class XbVarBridge {
   private readonly branchId: string
   private readonly staticVariables?: VariableTree
   private readonly overrides: Record<string, string>
+  private readonly projectMappings?: XbGetVarProjectMap
+  private readonly projectRoot?: string
   private readonly writingStyle?: string
   private readonly summaryMaxTokens: number
 
@@ -589,6 +787,8 @@ export class XbVarBridge {
     this.branchId = options.branchId ?? MAIN_BRANCH_ID
     this.staticVariables = options.variables ? deepClone(options.variables) : undefined
     this.overrides = { ...(options.customOverrides ?? {}) }
+    this.projectMappings = options.projectMappings ? { ...options.projectMappings } : undefined
+    this.projectRoot = options.projectRoot
     this.writingStyle = options.writingStyle
     this.summaryMaxTokens = options.summaryMaxTokens ?? 1500
   }
@@ -600,6 +800,8 @@ export class XbVarBridge {
     return {
       variables,
       customOverrides: this.overrides,
+      projectMappings: this.projectMappings,
+      projectRoot: this.projectRoot,
       store: this.store,
       summaryEngine: this.summaryEngine,
       branchId: this.branchId,
@@ -634,6 +836,8 @@ export interface CreateVariableAccessorOptions {
   summaryEngine?: SummaryEngine
   branchId?: string
   customOverrides?: Record<string, string>
+  projectMappings?: XbGetVarProjectMap
+  projectRoot?: string
   writingStyle?: string
   summaryMaxTokens?: number
   /** Optional callback invoked whenever `setVar` mutates the working variable tree. */
@@ -676,6 +880,8 @@ export function createVariableAccessor(
         summaryEngine: options.summaryEngine,
         branchId: options.branchId,
         customOverrides: options.customOverrides,
+        projectMappings: options.projectMappings,
+        projectRoot: options.projectRoot,
         writingStyle: options.writingStyle,
         summaryMaxTokens: options.summaryMaxTokens,
       })

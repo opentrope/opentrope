@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -9,6 +10,7 @@ import {
   inspectOtAvailability,
 } from "../src/util/alias-ot"
 import { loginChoices } from "../src/commands/handlers/auth/login"
+import { buildImportChatRequest, formatImportChatOutput } from "../src/commands/handlers/opentrope/import-chat"
 import { buildBundledOpenTropeTemplates } from "../script/opentrope-templates"
 import type { IntegrationInfo } from "@opencode/client"
 import { renderHelp } from "./fixture/help"
@@ -197,5 +199,87 @@ describe("opentrope alias-ot helper", () => {
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("opentrope import-chat --deterministic flag & engine output", () => {
+  test("documents --deterministic in import-chat --help", async () => {
+    const result = await renderHelp(["import-chat", "--help"])
+    expect(result.stdout).toContain("--deterministic")
+  })
+
+  test("forwards deterministic in buildImportChatRequest and formats LLM vs deterministic engine output", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "opentrope-import-chat-cli-"))
+    try {
+      const chatFile = path.join(tmpDir, "chat.jsonl")
+      await fs.writeFile(chatFile, '{"name":"林晚","is_user":false,"mes":"夜色如水。"}\n', "utf-8")
+
+      const baseInput = {
+        file: chatFile,
+        card: Option.none(),
+        lorebook: Option.none(),
+        mode: "literary_recast" as const,
+        protagonist: Option.none(),
+        title: Option.none(),
+        dir: Option.some(tmpDir),
+        server: Option.none(),
+        standalone: true,
+        json: false,
+      }
+
+      const reqDeterministic = buildImportChatRequest({
+        ...baseInput,
+        deterministic: true,
+      })
+      expect(reqDeterministic.proseMode).toBe("literary_recast")
+      expect(reqDeterministic.deterministic).toBe(true)
+
+      const reqDefault = buildImportChatRequest({
+        ...baseInput,
+        deterministic: false,
+      })
+      expect(reqDefault.deterministic).toBeUndefined()
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+
+    const baseResponse = {
+      ok: true as const,
+      dir: "/tmp/book",
+      bookTitle: "雨夜录",
+      sourceFormat: "jsonl" as const,
+      proseMode: "literary_recast" as const,
+      characterName: "林晚",
+      protagonistName: "沈青",
+      cardWasReverseGenerated: false,
+      branchId: "main",
+      restoredFloorCount: 4,
+      importedCardCount: 0,
+      chapters: [
+        {
+          chapterNumber: 1,
+          chapterTitle: "雨夜听风",
+          filePath: "/tmp/book/正文/第001章_雨夜听风.md",
+          sourceFloorRange: [1, 4] as readonly [number, number],
+          charCount: 420,
+        },
+      ],
+      writtenFiles: ["/tmp/book/正文/第001章_雨夜听风.md"],
+    }
+
+    const llmOutput = formatImportChatOutput({
+      ...baseResponse,
+      usedLlm: true,
+      resolvedModel: "newapi/glm-5",
+    }).join("\n")
+    expect(llmOutput).toContain("Engine:")
+    expect(llmOutput).toContain("LLM (newapi/glm-5)")
+
+    const detOutput = formatImportChatOutput({
+      ...baseResponse,
+      usedLlm: false,
+    }).join("\n")
+    expect(detOutput).toContain("Engine:")
+    expect(detOutput).toContain("deterministic (local rules)")
   })
 })

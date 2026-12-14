@@ -12,11 +12,15 @@
 
 import {
   getQuickJS,
+  newQuickJSWASMModuleFromVariant,
+  newVariant,
+  RELEASE_SYNC,
   shouldInterruptAfterDeadline,
   type QuickJSContext,
   type QuickJSHandle,
   type QuickJSWASMModule,
 } from "quickjs-emscripten"
+import { bundledQuickJsWasm } from "./bundled-wasm.ts"
 import type {
   EjsEvalOptions,
   EjsEvalResult,
@@ -32,7 +36,12 @@ let cachedModulePromise: Promise<QuickJSWASMModule> | null = null
 
 function loadQuickJsModule(): Promise<QuickJSWASMModule> {
   if (!cachedModulePromise) {
-    cachedModulePromise = getQuickJS()
+    if (bundledQuickJsWasm) {
+      const wasmBinary = bundledQuickJsWasm()
+      cachedModulePromise = newQuickJSWASMModuleFromVariant(newVariant(RELEASE_SYNC, { wasmBinary }))
+    } else {
+      cachedModulePromise = getQuickJS()
+    }
   }
   return cachedModulePromise
 }

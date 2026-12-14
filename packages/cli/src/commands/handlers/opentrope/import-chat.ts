@@ -44,14 +44,20 @@ export function buildImportChatRequest(
     protagonistName: Option.getOrUndefined(input.protagonist),
     cardFile,
     lorebookFile,
+    ...(input.deterministic ? { deterministic: true } : {}),
   }
 }
 
 export function formatImportChatOutput(result: ImportChatResponse): string[] {
+  const engineLine =
+    result.usedLlm === true
+      ? `LLM${result.resolvedModel ? ` (${result.resolvedModel})` : ""}`
+      : "deterministic (local rules)"
   const lines = [
     `Imported SillyTavern ${result.sourceFormat.toUpperCase()} chat into ${result.dir}`,
     `  Book title:     ${result.bookTitle}`,
     `  Prose mode:     ${result.proseMode}`,
+    `  Engine:         ${engineLine}`,
     `  Character:      ${result.characterName}${result.cardWasReverseGenerated ? " (reverse-generated)" : ""}`,
     `  Protagonist:    ${result.protagonistName}`,
     `  Restored floor: ${result.restoredFloorCount} floors in 追踪/`,

@@ -194,6 +194,7 @@ export interface MergedOpenTropeConfig {
   readonly mode?: PrimaryMode
   readonly build_preset: ConfigOpenTrope.BuildPresetMode
   readonly locale: ConfigOpenTrope.Locale
+  readonly settlement: ConfigOpenTrope.SettlementMode
   readonly experimental: {
     readonly subscription_logins: boolean
   }
@@ -215,6 +216,7 @@ export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTrope
   let mode: PrimaryMode | undefined
   let buildPreset: ConfigOpenTrope.BuildPresetMode = "off"
   let locale: ConfigOpenTrope.Locale = "en"
+  let settlement: ConfigOpenTrope.SettlementMode = "auto"
   let subscriptionLogins = false
   let main: ModelSelectionRef | undefined
   let planner: ModelSelectionRef | undefined
@@ -233,6 +235,7 @@ export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTrope
     if (ot.mode !== undefined) mode = ot.mode
     if (ot.build_preset !== undefined) buildPreset = ot.build_preset
     if (ot.locale !== undefined) locale = ot.locale
+    if (ot.settlement !== undefined) settlement = ot.settlement
     if (ot.experimental?.subscription_logins !== undefined) {
       subscriptionLogins = ot.experimental.subscription_logins
     }
@@ -254,6 +257,7 @@ export function mergeOpenTropeConfig(entries: readonly Entry[]): MergedOpenTrope
     ...(mode !== undefined ? { mode } : {}),
     build_preset: buildPreset,
     locale,
+    settlement,
     experimental: {
       subscription_logins: subscriptionLogins,
     },

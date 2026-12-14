@@ -1,5 +1,6 @@
 export * as OpenTropeRoutes from "./opentrope"
 
+import { Credential } from "@opencode/core/credential"
 import {
   OPENTROPE_ENDPOINTS,
   openTropeEventHub,
@@ -9,6 +10,7 @@ import {
   importStoryChat,
   exportStoryCard,
   getStoryState,
+  patchStoryVariables,
   setStoryMode,
   getStoryOutline,
   getStoryBranches,
@@ -23,6 +25,7 @@ import {
   updateStorySwitchOverlay,
   listConfiguredProviders,
   upsertConfiguredProvider,
+  migratePlaintextProviderKeys,
   deleteConfiguredProvider,
   probeProviderEndpoint,
   getConfiguredSlots,
@@ -40,7 +43,9 @@ import {
   type ImportPresetRequest,
   type InitWorkspaceRequest,
   type MergeBranchRequest,
+  type MigratePlaintextProvidersRequest,
   type OpenTropeSseEvent,
+  type PatchVariablesRequest,
   type PolishFloorsRequest,
   type RollbackBranchRequest,
   type SetStoryModeRequest,
@@ -55,7 +60,8 @@ import {
   type DeletePresetBindingRequest,
   type UpdateConfigSettingsRequest,
 } from "@opencode/core/opentrope"
-import { Effect, Queue, Stream } from "effect"
+import { Integration } from "@opencode/schema/integration"
+import { Effect, Option, Queue, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import path from "node:path"
 import { ServerAuth } from "../auth"
@@ -79,6 +85,7 @@ export {
   importStoryChat,
   exportStoryCard,
   getStoryState,
+  patchStoryVariables,
   setStoryMode,
   getStoryOutline,
   getStoryBranches,
@@ -93,6 +100,7 @@ export {
   updateStorySwitchOverlay,
   listConfiguredProviders,
   upsertConfiguredProvider,
+  migratePlaintextProviderKeys,
   deleteConfiguredProvider,
   probeProviderEndpoint,
   getConfiguredSlots,
@@ -136,6 +144,8 @@ export {
   type ExportCardRequest,
   type ExportCardResponse,
   type StoryStateSnapshotResponse,
+  type PatchVariablesRequest,
+  type PatchVariablesResponse,
   type SetStoryModeRequest,
   type SetStoryModeResponse,
   type StoryOutlineResponse,
@@ -161,10 +171,15 @@ export {
   type GatewayProtocolDto,
   type BuildPresetModeDto,
   type LocaleDto,
+  type SettlementModeDto,
   type ConfiguredProviderModelDto,
   type ConfiguredProviderEntryDto,
   type GatewayTemplateSummaryDto,
+  type PlaintextKeyProviderNoticeDto,
   type ConfigProvidersResponse,
+  type MigratePlaintextProvidersRequest,
+  type MigratedProviderKeyItemDto,
+  type MigratePlaintextProvidersResponse,
   type UpsertConfigProviderRequest,
   type DeleteConfigProviderRequest,
   type ProbeProviderRequest,
@@ -355,6 +370,7 @@ function sseEventsRoute(auth: ServerAuth.Info) {
 export const layer = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const auth = yield* ServerAuth.Config
+    const credentials = Option.getOrUndefined(yield* Effect.serviceOption(Credential.Service))
 
     yield* router.add("POST", OPENTROPE_ENDPOINTS.init, jsonPostRoute<InitWorkspaceRequest, unknown>(auth, initStoryWorkspace))
     yield* router.add("POST", OPENTROPE_ENDPOINTS.importCard, jsonPostRoute<ImportCardRequest, unknown>(auth, importStoryCards))
@@ -366,6 +382,11 @@ export const layer = HttpRouter.use((router) =>
       "GET",
       OPENTROPE_ENDPOINTS.state,
       jsonGetRoute(auth, (params) => getStoryState({ dir: queryDir(params), branch: params.get("branch") ?? undefined })),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.stateVariablesPatch,
+      jsonPostRoute<PatchVariablesRequest, unknown>(auth, patchStoryVariables),
     )
     yield* router.add("POST", OPENTROPE_ENDPOINTS.mode, jsonPostRoute<SetStoryModeRequest, unknown>(auth, setStoryMode))
     yield* router.add(
@@ -427,6 +448,36 @@ export const layer = HttpRouter.use((router) =>
       "POST",
       OPENTROPE_ENDPOINTS.configProvidersProbe,
       jsonPostRoute<ProbeProviderRequest, unknown>(auth, (req) => probeProviderEndpoint(req)),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.configProvidersMigrate,
+      jsonPostRoute<MigratePlaintextProvidersRequest, unknown>(auth, (req) =>
+        migratePlaintextProviderKeys(req, {
+          ...(credentials
+            ? {
+                storeCredential: async ({ providerId, apiKey, baseURL, protocol }) => {
+                  const metadata: Record<string, unknown> = {
+                    ...(baseURL ? { baseURL } : {}),
+                    ...(protocol ? { protocol } : {}),
+                  }
+                  await Effect.runPromise(
+                    credentials.create({
+                      integrationID: Integration.ID.make(providerId),
+                      label: "migrated-from-config",
+                      value: Credential.Key.make({
+                        type: "key",
+                        key: apiKey,
+                        ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+                      }),
+                      activate: true,
+                    }),
+                  )
+                },
+              }
+            : {}),
+        }),
+      ),
     )
 
     yield* router.add(

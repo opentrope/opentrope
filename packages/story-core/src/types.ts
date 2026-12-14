@@ -404,6 +404,9 @@ export interface TavernCompatBridge {
       tokenBudget?: number
       scanDepth?: number
       recursive?: boolean
+      variables?: VariableTree
+      charName?: string
+      userName?: string
     },
   ): Promise<{
     beforeChar: LorebookEntryRecord[]

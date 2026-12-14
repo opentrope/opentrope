@@ -316,6 +316,61 @@ jobs:
               }
               console.log(`Compiled binary smoke OK: ${requiredSkills.length} built-in skills, virtual reference (${refText.length} chars), 7 subagents (narrative-writer=${writer.system.length} chars)`);
             '
+            # Verify QuickJS WASM EJS sandbox inside compiled single-file binary via import-card
+            mkdir -p "$smoke_root/ejs-work"
+            SMOKE_ROOT="$smoke_root" "$bun_bin" -e '
+              const root = process.env.SMOKE_ROOT || "";
+              const validCard = {
+                spec: "chara_card_v3",
+                spec_version: "3.0",
+                data: {
+                  name: "QuickJS Smoke Valid",
+                  description: "Synthetic QuickJS WASM smoke fixture",
+                  personality: "Deterministic",
+                  scenario: "Smoke test",
+                  first_mes: "Hello",
+                  mes_example: "",
+                  character_book: {
+                    name: "Smoke Lorebook",
+                    entries: [{ id: 1, keys: ["smoke"], comment: "valid_ejs_sum", content: "sum=<%= 1 + 2 %>", constant: true, insertion_order: 100, enabled: true }],
+                  },
+                },
+              };
+              const probeCard = {
+                spec: "chara_card_v3",
+                spec_version: "3.0",
+                data: {
+                  name: "QuickJS Smoke Probe",
+                  description: "Proves QuickJS WASM executes arithmetic inside compiled binary",
+                  personality: "Deterministic",
+                  scenario: "Smoke test",
+                  first_mes: "Hello",
+                  mes_example: "",
+                  character_book: {
+                    name: "Probe Lorebook",
+                    entries: [{ id: 2, keys: ["probe"], comment: "wasm_exec_probe", content: "<% if ((1 + 2) !== 3) throw new Error(\"math_broken\"); throw new Error(\"QUICKJS_WASM_ALIVE_\" + (1 + 2)); %>", constant: true, insertion_order: 100, enabled: true }],
+                  },
+                },
+              };
+              await Bun.write(`${root}/ejs-valid.card.json`, JSON.stringify(validCard, null, 2));
+              await Bun.write(`${root}/ejs-probe.card.json`, JSON.stringify(probeCard, null, 2));
+            '
+            (cd "$work_real" && timeout 120 "$bin_abs" import-card --server "$url" --dir "$smoke_root/ejs-work" --json "$smoke_root/ejs-valid.card.json") > "$smoke_root/ejs-valid-out.json"
+            (cd "$work_real" && timeout 120 "$bin_abs" import-card --server "$url" --dir "$smoke_root/ejs-work" --json "$smoke_root/ejs-probe.card.json") > "$smoke_root/ejs-probe-out.json"
+            SMOKE_ROOT="$smoke_root" "$bun_bin" -e '
+              const root = process.env.SMOKE_ROOT || "";
+              const validOut = await Bun.file(`${root}/ejs-valid-out.json`).json();
+              const validCard = validOut.cards?.[0];
+              if (!validCard || (validCard.securityWarnings ?? []).length !== 0) {
+                throw new Error(`QuickJS WASM valid EJS check failed: ${JSON.stringify(validOut)}`);
+              }
+              const probeOut = await Bun.file(`${root}/ejs-probe-out.json`).json();
+              const probeWarnings = (probeOut.cards?.[0]?.securityWarnings ?? []).join("\n");
+              if (!probeWarnings.includes("QUICKJS_WASM_ALIVE_3")) {
+                throw new Error(`QuickJS WASM execution probe did not evaluate inside compiled binary: ${JSON.stringify(probeOut)}`);
+              }
+              console.log("Compiled binary QuickJS WASM EJS smoke OK: valid <%= 1 + 2 %> passed and execution probe confirmed QUICKJS_WASM_ALIVE_3");
+            '
           fi
       - uses: actions/upload-artifact@v4
         with:

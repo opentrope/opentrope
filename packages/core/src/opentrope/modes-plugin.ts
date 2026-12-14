@@ -121,7 +121,7 @@ export const Plugin = define({
         applySlotModel(item, slotInput, "plan")
       })
 
-      // Register `write` primary mode and promote it to OpenTrope's default primary agent
+      // Register `write` primary mode and default to `opentrope.mode` when configured (fallback: `write`)
       editor.update(WRITE_ID, (item) => {
         item.name = Agent.Name.make(PRIMARY_MODE_SPECS.write.name)
         item.description = PRIMARY_MODE_SPECS.write.description
@@ -129,7 +129,6 @@ export const Plugin = define({
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
         applySlotModel(item, slotInput, "write")
       })
-      editor.default(WRITE_ID)
 
       // Register `tavern` primary mode (CoW branch-forked RP theater; never mutates 正文/ directly)
       editor.update(TAVERN_ID, (item) => {
@@ -144,6 +143,14 @@ export const Plugin = define({
         )
         applySlotModel(item, slotInput, "tavern")
       })
+
+      const defaultModeId =
+        latestConfigState.otConfig.mode === "plan"
+          ? PLAN_ID
+          : latestConfigState.otConfig.mode === "tavern"
+            ? TAVERN_ID
+            : WRITE_ID
+      editor.default(defaultModeId)
 
       // Wire `logistics` model slot onto built-in utility agents if already registered
       for (const utilId of [COMPACTION_ID, TITLE_ID, SUMMARY_ID] as const) {
