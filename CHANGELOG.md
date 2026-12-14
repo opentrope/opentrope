@@ -5,6 +5,23 @@ All notable changes to OpenTrope will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.3] - 2026-12-14
+
+### Added
+
+- **Live `tavern` floor recording, branch-backed history hydration & output regex cleaning**: Every `tavern` turn now runs stacked preset + character card output regex cleaning (`StackedProseCleaner`), persists both user and assistant floors (preserving raw output alongside cleaned text) onto the active branch in `追踪/state.db`, pushes SSE updates, and hydrates active branch floors as conversation history so branch switches, rollbacks, swipe switches, and imported SillyTavern chats continue seamlessly.
+- **Automatic dual-track variable settlement, layered summaries & per-chapter snapshots**: Wired `setOpenTropeServiceLlmHooks` at server startup (`main` / `planner` / `logistics`), added `opentrope.settlement` (`auto` | `inline-only` | `off`, default `auto`, also in `/settings`), applied inline `<UpdateVariable>` / JSON Patch tags with zero extra LLM calls (Track A) and background `logistics` extraction + layered summary refresh (Track B), and committed forkable `state.db` snapshots whenever `narrative-writer` auto-saves a chapter.
+- **LLM-backed Distill, Polish & `import-chat --mode literary_recast`**: Connected Distill (`planner`), Polish (`main`), and `import-chat --mode literary_recast` (`main`) to live slot models with automatic fallback (and `--deterministic` CLI flag) when unconfigured, plus an inline model confirmation banner in the TUI Branches panel.
+- **Native writing & book-analysis tools + project `xbgetvar` overrides**: Registered `story_chapter_check`, `story_ai_patterns`, `story_outline_view`, and `story_export_analysis_cards` as native agent tools aligned with skill overlays, and added Zod-validated `.opentrope/xbgetvar-map.json` overrides.
+- **Unified Providers & Models Hub (`/hub`), slot vs `/models` precedence & credential-only keys**: Consolidated `/connect`, `/models` (`ctrl+a`), sidebar "Getting started", and Settings into `/hub` (alias `/opentrope-config`), combining signed-in integrations and custom Base URL gateways, adding a real model picker on Slots + session-effective preview, prompting "This session only" vs "Save as `<slot>`" when picking models in `/models`, banning plaintext secrets in global & project `opentrope.json(c)`, and providing one-time plaintext key migration (`POST /api/experimental/opentrope/config/providers/migrate`).
+- **Preset Studio merge (`/studio`), full panel keyboard control & inline variable editing**: Moved alternate greetings and Ch.1 outline seed into Preset Studio, streamlined the Workbench Switches tab into a read-only summary, added full keyboard navigation (`Tab`/`1`–`4`, arrows, `Space`, `Enter`, `Esc`) across Workbench, Sidebar, and Preset Studio, and added inline variable editing + undo (`POST /api/experimental/opentrope/state/variables`).
+- **Short slash commands, user-bindable OpenTrope keybinds, `/status` page & hidden advanced commands**: Added `/hub`, `/studio`, `/workbench [tab]`, `/mode [mode]`, OpenTrope `/status` (`ctrl+x s`), bindable `OpenTropeKeybinds` (`ctrl+x v/h/k/j/d/s`), global hiding of non-writing upstream commands behind Settings → **Show advanced commands** (`show_advanced_commands`), and full Simplified Chinese localization for OpenTrope dialogs, Config Hub wizards, Settings rows, and upstream palette/slash titles.
+- **Bundled QuickJS WASM + post-publish release verification**: Embedded QuickJS `emscripten-module.wasm` inside single-file compiled binaries with a live QuickJS EJS execution probe in `.github/workflows/release.yml`, and added post-publish npm registry verification in `script/opentrope-release.ts`.
+
+### Fixed
+
+- **14 audited TUI & mode-sync defects**: Unified mode switching via one `setStoryMode` path (fixing workbench mode bar, home screen switches, `Shift+Tab` server/overlay sync, `plan` overlay mapping, and `opentrope.mode` default-agent resolution; `Shift+Tab` now cycles `plan`/`write`/`tavern` only in story workspaces), removed disconnected Settings fallback controllers, preserved `locale` on Config Hub reopen, removed dead `[Sidebar]` button and dead `ctrl+u` keybind, resolved `<leader>q` double-binding, displayed a toast when opening Workbench outside a session, and cleaned up leftover OpenCode branding in `usage.tsx` and session banners.
+
 ## [0.1.0-alpha.2] - 2026-12-13
 
 ### Added
@@ -46,6 +63,7 @@ Initial public alpha release of OpenTrope (`AGPL-3.0-only`), an open-source AI w
 - **Packaging & CI/release pipelines**: Cross-platform npm distribution (`opentrope` and `@opentrope/cli-*` platform packages for macOS arm64/x64, Linux x64/arm64, and Windows x64), local pack dry-run verification, GitHub Actions CI, and npm trusted-publishing release workflow.
 - **Automated verification**: Unit and integration test suites across all OpenTrope packages plus a scripted mock-provider full-chain end-to-end suite (`bun run test:e2e`).
 
+[0.1.0-alpha.3]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.1
 [0.1.0-alpha.0]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.0
