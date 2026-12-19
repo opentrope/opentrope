@@ -173,6 +173,7 @@ export const make = (deps: Deps) => {
       jobState.mode === "none"
     ) {
       return {
+        mode: jobState.mode,
         commit: () => deps.store.release(sessionID, period?.startedSeq),
         deliver: Effect.void,
       }
@@ -235,7 +236,7 @@ export const make = (deps: Deps) => {
       }),
     )
 
-    return { commit, deliver }
+    return { mode: jobState.mode, commit, deliver }
   })
 
   return { started, clear, prepare }
