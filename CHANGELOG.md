@@ -5,6 +5,19 @@ All notable changes to OpenTrope will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.4] - 2026-12-19
+
+### Added
+
+- **Workspace sharing & backup (`opentrope pack` / `opentrope unpack`)**: Added OpenTrope-to-OpenTrope `.otpack` archives (standard ZIP + `manifest.json` with SHA-256 checksums and stripped-items log) across three tiers: default share pack (`设定/**`, `大纲/**`, sanitized shareable `opentrope.json` keys, `.opentrope/overlays.json`, `.opentrope/xbgetvar-map.json`, and earliest `.opentrope/initial-variables.json`), `--include-manuscript` (adds `正文/**`, excluding `正文/.history/**`), and `--full` (adds `追踪/**` with `VACUUM INTO` clean `追踪/state.db` backup and derived-view refresh on unpack). Strictly strips API keys, credential headers, provider configs, `opentrope.models`, session data, and external absolute paths at every tier; enforces zip-slip rejection, entry/size caps, pre-write SHA-256 verification, interactive/`--yes`/`--json` conflict handling, and prints a post-unpack `/hub` setup hint.
+- **Plain-text & Markdown manuscript import (`opentrope import-manuscript`)**: Added local chapter splitting for single `.txt`/`.md` files and natural-sorted directories supporting Arabic/Chinese `第N章` headings, Markdown `#`/`##` headings, and custom `--split-regex`, auto-initializing workspaces in `long` mode, writing `正文/第XXX章_标题.md`, and committing a per-chapter SQLite snapshot for every imported chapter. When a `logistics` model slot is configured (and `--deterministic` is omitted), runs `chapter-extractor` to generate character cards, lorebook, `大纲/大纲.md` with per-chapter outlines, and an initial variable tree via existing card/lorebook projection, reporting `usedLlm` and `resolvedModel`; updated the `@story-import` skill overlay to recommend `opentrope import-manuscript`.
+- **Audited upstream OpenCode improvements**: Ported 59 curated upstream fixes and improvements from `anomalyco/opencode` (`85d6d1dd..20461dfee`), including immediate first-delta streaming TTFT, Claude 1M-context compaction cap (~367k) paired with the removed-model guard, server HTTP keep-alive 60s / gzip SSE `/api/event` / weak ETag 304, collapsible TUI compaction summaries, full `/timeline` history loading, nested `@` reference completion, clipped skill descriptions below picker lists, Azure Foundry Claude prompt caching, and Anthropic/Bedrock `tool_use`/media cache markers.
+
+### Fixed
+
+- **Post-publish npm verification against Cloudflare CDN lag (`script/opentrope-release.ts`)**: Switched `verifyPublishedPackages` to poll all published packages concurrently over a shared 6-minute window using cache-busted direct version and `/-/package/<pkg>/dist-tags` checks, and replaced `npm view` in `isVersionPublished` with cache-busted HTTP checks so Cloudflare's 300s packument cache is never poisoned before publish.
+- **Upstream security, data-integrity & stability fixes**: Hardened `Media.download` against cross-origin redirect credential leaks, scoped MCP headers strictly to same-origin OAuth requests, waited for global plugins before `auth logout` revocation, prevented empty `toModelOutput` arrays from leaking raw tool output, recovered SQLite session sequence numbers across all four event/session tables, prevented Mermaid layout errors from crashing TUI, locked `prompt-stash.jsonl` across terminals with `Flock`, added NFC Unicode normalization in patch matching, fixed `!` accidentally entering shell mode while typing prose, replayed OpenRouter `reasoning_details` across tool calls, unwrapped array-wrapped Google/Vertex streaming errors, settled subagent jobs atomically on terminal publication failure, and fixed non-interactive `run` child-session exit hangs.
+
 ## [0.1.0-alpha.3] - 2026-12-14
 
 ### Added
@@ -63,6 +76,7 @@ Initial public alpha release of OpenTrope (`AGPL-3.0-only`), an open-source AI w
 - **Packaging & CI/release pipelines**: Cross-platform npm distribution (`opentrope` and `@opentrope/cli-*` platform packages for macOS arm64/x64, Linux x64/arm64, and Windows x64), local pack dry-run verification, GitHub Actions CI, and npm trusted-publishing release workflow.
 - **Automated verification**: Unit and integration test suites across all OpenTrope packages plus a scripted mock-provider full-chain end-to-end suite (`bun run test:e2e`).
 
+[0.1.0-alpha.4]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.1
