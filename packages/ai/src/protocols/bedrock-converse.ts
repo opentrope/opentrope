@@ -227,6 +227,7 @@ const textWithCache = (
   text: string,
   cache: CacheHint | undefined,
 ): Array<BedrockTextBlock | BedrockCache.CachePointBlock> => {
+  if (text.trim().length === 0) return []
   const cachePoint = BedrockCache.block(breakpoints, cache)
   return cachePoint ? [{ text }, cachePoint] : [{ text }]
 }
@@ -325,6 +326,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
     if (message.role === "system") {
       const part = yield* ProviderShared.wrappedSystemUpdate("Bedrock Converse", message)
       const content = textWithCache(breakpoints, part.text, part.cache)
+      if (content.length === 0) continue
       const previous = messages.at(-1)
       if (previous?.role === "user")
         messages[messages.length - 1] = { role: "user", content: [...previous.content, ...content] }
@@ -341,9 +343,12 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
         }
         if (part.type === "media") {
           content.push(...(yield* BedrockMedia.lower(part, documentNames)))
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
+      if (content.length === 0) continue
       const previous = messages.at(-1)
       if (previous?.role === "user")
         messages[messages.length - 1] = { role: "user", content: [...previous.content, ...content] }
@@ -377,6 +382,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
         }
         if (part.type === "tool-call") {
           content.push(lowerToolCall(part, normalizeID))
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
@@ -418,9 +425,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 // System prompts share the cache-point convention: emit the text block, then
 // optionally a positional `cachePoint` marker.
 const lowerSystem = (breakpoints: BedrockCache.Breakpoints, system: ReadonlyArray<LLMRequest["system"][number]>) => {
-  const content = system
-    .filter((part) => part.text.length > 0)
-    .flatMap((part) => textWithCache(breakpoints, part.text, part.cache))
+  const content = system.flatMap((part) => textWithCache(breakpoints, part.text, part.cache))
   return content.length === 0 ? undefined : content
 }
 
