@@ -5,7 +5,11 @@ import { Effect, Layer, Scope, Stream } from "effect"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { verifyPublishedPackages } from "../../../script/opentrope-release.js"
+import {
+  DEFAULT_VERIFY_TIMEOUT_MS,
+  isVersionPublished,
+  verifyPublishedPackages,
+} from "../../../script/opentrope-release.js"
 import { Config } from "../src/config.js"
 import { Generate } from "../src/generate.js"
 import { Location } from "../src/location.js"
@@ -971,27 +975,47 @@ describe("P2-9 + P2-10: Variable patch/undo service, release registry verificati
     expect(undone.variables.affinity).toBeUndefined()
   })
 
-  test("verifyPublishedPackages retries with exponential backoff, supports scoped packument fallback, and throws on exhaustion", async () => {
+  test("verifyPublishedPackages polls concurrently with cache-busted direct/dist-tags/packument checks over a 6-minute window", async () => {
+    expect(DEFAULT_VERIFY_TIMEOUT_MS).toBe(360_000)
+
+    const seenQueries = new Map<string, string[]>()
+    const pathCounts = new Map<string, number>()
+    const activeOrder: string[] = []
     const sleeps: number[] = []
-    const attempts = new Map<string, number>()
+    let virtualNow = 1_700_000_000_000
 
     const mockFetch: typeof globalThis.fetch = (async (input) => {
-      const url = String(input)
-      const count = (attempts.get(url) ?? 0) + 1
-      attempts.set(url, count)
+      const parsed = new URL(String(input))
+      const cacheBuster = parsed.searchParams.get("_")
+      expect(cacheBuster).toBeTruthy()
 
-      // Unscoped package fails twice with 404 (CDN lag), then succeeds on attempt 3
-      if (url.endsWith("/opentrope/0.1.0-alpha.3")) {
+      const key = parsed.pathname
+      const prevQueries = seenQueries.get(key) ?? []
+      prevQueries.push(cacheBuster!)
+      seenQueries.set(key, prevQueries)
+
+      const count = (pathCounts.get(key) ?? 0) + 1
+      pathCounts.set(key, count)
+      activeOrder.push(`${key}#${count}`)
+
+      // 1. Unscoped package returns 404 twice (CDN lag), then 200 on attempt 3
+      if (key === "/opentrope/0.1.0-alpha.4") {
         if (count < 3) return new Response("Not Found", { status: 404 })
-        return Response.json({ name: "opentrope", version: "0.1.0-alpha.3" })
+        return Response.json({ name: "opentrope", version: "0.1.0-alpha.4" })
       }
 
-      // Scoped package returns 404 on /<pkg>/<ver> and succeeds via packument fallback!
-      if (url.endsWith("/@opentrope/cli-linux-x64/0.1.0-alpha.3")) {
-        return new Response("Not Found", { status: 404 })
+      // 2. Scoped package returns 404 on direct endpoint, stale dist-tags on attempt 1, then matches dist-tags on attempt 2
+      if (key === "/-/package/@opentrope/story-core/dist-tags") {
+        if (count < 2) return Response.json({ latest: "0.1.0-alpha.3" })
+        return Response.json({ latest: "0.1.0-alpha.4" })
       }
-      if (url.endsWith("/%40opentrope%2Fcli-linux-x64")) {
-        return Response.json({ versions: { "0.1.0-alpha.3": {} } })
+
+      // 3. Scoped package on proxy returning only packument after >300s simulated lag (inside 360s window)
+      if (key === "/%40opentrope%2Fcli-linux-x64") {
+        if (virtualNow - 1_700_000_000_000 < 310_000) {
+          return Response.json({ versions: { "0.1.0-alpha.3": {} } })
+        }
+        return Response.json({ versions: { "0.1.0-alpha.4": {} } })
       }
 
       return new Response("Not Found", { status: 404 })
@@ -999,31 +1023,79 @@ describe("P2-9 + P2-10: Variable patch/undo service, release registry verificati
 
     const okResult = await verifyPublishedPackages(
       [
-        { name: "opentrope", version: "0.1.0-alpha.3" },
-        { name: "@opentrope/cli-linux-x64", version: "0.1.0-alpha.3" },
+        { name: "opentrope", version: "0.1.0-alpha.4" },
+        { name: "@opentrope/story-core", version: "0.1.0-alpha.4" },
+        { name: "@opentrope/cli-linux-x64", version: "0.1.0-alpha.4" },
       ],
       {
-        maxAttempts: 4,
-        baseDelayMs: 100,
-        maxDelayMs: 500,
+        baseDelayMs: 2_000,
+        maxDelayMs: 15_000,
         fetchImpl: mockFetch,
+        now: () => virtualNow,
         sleep: async (ms) => {
           sleeps.push(ms)
+          virtualNow += ms
         },
       },
     )
-    expect(okResult.verified).toEqual(["opentrope@0.1.0-alpha.3", "@opentrope/cli-linux-x64@0.1.0-alpha.3"])
-    expect(sleeps).toEqual([100, 200])
 
-    // Exhausted retries throws clear error naming missing package
+    expect(okResult.verified).toEqual([
+      "opentrope@0.1.0-alpha.4",
+      "@opentrope/story-core@0.1.0-alpha.4",
+      "@opentrope/cli-linux-x64@0.1.0-alpha.4",
+    ])
+    // Concurrent polling: all 3 packages issue their first direct check before any package reaches attempt #2
+    const firstAttemptIdx = [
+      activeOrder.indexOf("/opentrope/0.1.0-alpha.4#1"),
+      activeOrder.indexOf("/@opentrope/story-core/0.1.0-alpha.4#1"),
+      activeOrder.indexOf("/@opentrope/cli-linux-x64/0.1.0-alpha.4#1"),
+    ]
+    const firstRetryIdx = activeOrder.findIndex((entry) => entry.endsWith("#2"))
+    expect(Math.max(...firstAttemptIdx)).toBeLessThan(firstRetryIdx)
+    // Every retry uses a distinct cache-busting query value
+    const opentropeQueries = seenQueries.get("/opentrope/0.1.0-alpha.4") ?? []
+    expect(new Set(opentropeQueries).size).toBe(opentropeQueries.length)
+    expect(sleeps.length).toBeGreaterThan(0)
+
+    // Version that never appears fails once the shared wait window expires
+    let failNow = 1_700_000_000_000
     await expect(
-      verifyPublishedPackages([{ name: "@opentrope/cli-win32-x64", version: "0.1.0-alpha.3" }], {
-        maxAttempts: 2,
-        baseDelayMs: 50,
+      verifyPublishedPackages([{ name: "@opentrope/cli-windows-x64", version: "0.1.0-alpha.4" }], {
+        timeoutMs: 10_000,
+        baseDelayMs: 2_000,
+        maxDelayMs: 4_000,
         fetchImpl: mockFetch,
-        sleep: async () => {},
+        now: () => failNow,
+        sleep: async (ms) => {
+          failNow += ms
+        },
       }),
-    ).rejects.toThrow(/@opentrope\/cli-win32-x64@0\.1\.0-alpha\.3/)
+    ).rejects.toThrow(/@opentrope\/cli-windows-x64@0\.1\.0-alpha\.4/)
+  })
+
+  test("isVersionPublished uses cache-busted direct/dist-tags requests without querying bare packuments", async () => {
+    const requestedUrls: string[] = []
+    const mockFetch: typeof globalThis.fetch = (async (input) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      const parsed = new URL(url)
+      expect(parsed.searchParams.get("_")).toBeTruthy()
+      expect(parsed.pathname).not.toBe("/%40opentrope%2Fstory-core")
+      expect(parsed.pathname).not.toBe("/opentrope")
+
+      if (parsed.pathname === "/opentrope/0.1.0-alpha.3") {
+        return Response.json({ name: "opentrope", version: "0.1.0-alpha.3" })
+      }
+      if (parsed.pathname === "/-/package/@opentrope/story-core/dist-tags") {
+        return Response.json({ latest: "0.1.0-alpha.3" })
+      }
+      return new Response("Not Found", { status: 404 })
+    }) as typeof globalThis.fetch
+
+    expect(await isVersionPublished("opentrope", "0.1.0-alpha.3", { fetchImpl: mockFetch })).toBe(true)
+    expect(await isVersionPublished("@opentrope/story-core", "0.1.0-alpha.3", { fetchImpl: mockFetch })).toBe(true)
+    expect(await isVersionPublished("@opentrope/story-core", "0.1.0-alpha.4", { fetchImpl: mockFetch })).toBe(false)
+    expect(requestedUrls.length).toBeGreaterThanOrEqual(4)
   })
 
   test("importStoryCards verifies lorebook EJS entries inside the offline QuickJS WASM sandbox", async () => {

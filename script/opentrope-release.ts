@@ -144,21 +144,82 @@ export async function checkOidcPublishingEnvironment(options: { execute: boolean
   return problems
 }
 
-/** True when name@version already exists on the registry (lets a failed release be re-run safely). */
-export async function isVersionPublished(name: string, version: string): Promise<boolean> {
-  const result = await runNpm(["view", `${name}@${version}`, "version", "--json", "--registry", NPM_REGISTRY_URL])
-  if (result.exitCode === 0) return result.stdout.trim().length > 0
-  if (/E404|404 Not Found|is not in this registry/i.test(result.stderr + result.stdout)) return false
-  throw new Error(`npm view ${name}@${version} failed (exit ${result.exitCode}):\n${result.stderr || result.stdout}`)
+export const DEFAULT_VERIFY_TIMEOUT_MS = 360_000
+export const DEFAULT_VERIFY_BASE_DELAY_MS = 2_000
+export const DEFAULT_VERIFY_MAX_DELAY_MS = 15_000
+
+let cacheBustSequence = 0
+
+function nextCacheBuster(now: () => number): string {
+  cacheBustSequence += 1
+  return `${now()}-${cacheBustSequence}`
+}
+
+function appendCacheBuster(url: string, cacheBuster: string): string {
+  const separator = url.includes("?") ? "&" : "?"
+  return `${url}${separator}_=${encodeURIComponent(cacheBuster)}`
+}
+
+async function readJsonSafe(res: Response): Promise<unknown> {
+  try {
+    return await res.json()
+  } catch {
+    return undefined
+  }
+}
+
+export interface IsVersionPublishedOptions {
+  readonly registryUrl?: string
+  readonly fetchImpl?: typeof globalThis.fetch
+  readonly now?: () => number
+}
+
+/**
+ * True when name@version already exists on the registry (lets a failed release be re-run safely).
+ * Queries direct version and dist-tags endpoints with a unique cache-busting parameter instead of
+ * `npm view`, so we never populate Cloudflare's 300-second packument cache before publish.
+ */
+export async function isVersionPublished(
+  name: string,
+  version: string,
+  options: IsVersionPublishedOptions = {},
+): Promise<boolean> {
+  const registryUrl = (options.registryUrl ?? NPM_REGISTRY_URL).replace(/\/+$/, "")
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const now = options.now ?? Date.now
+  const cacheBuster = nextCacheBuster(now)
+  const headers = { Accept: "application/json", "Cache-Control": "no-cache" }
+
+  const directUrl = appendCacheBuster(`${registryUrl}/${name}/${encodeURIComponent(version)}`, cacheBuster)
+  const directRes = await fetchImpl(directUrl, { headers })
+  if (directRes.ok) {
+    const body = (await readJsonSafe(directRes)) as { readonly version?: unknown } | undefined
+    if (body === undefined || body.version === version) return true
+  }
+  if (!directRes.ok && directRes.status !== 404 && directRes.status !== 405) {
+    throw new Error(`Registry check for ${name}@${version} failed (HTTP ${directRes.status})`)
+  }
+
+  const distTagsUrl = appendCacheBuster(`${registryUrl}/-/package/${name}/dist-tags`, cacheBuster)
+  const distTagsRes = await fetchImpl(distTagsUrl, { headers })
+  if (distTagsRes.ok) {
+    const tags = (await readJsonSafe(distTagsRes)) as Record<string, unknown> | undefined
+    if (tags && Object.values(tags).includes(version)) return true
+    return false
+  }
+  if (distTagsRes.status === 404 || distTagsRes.status === 405) return false
+  throw new Error(`Registry dist-tags check for ${name}@${version} failed (HTTP ${distTagsRes.status})`)
 }
 
 export interface VerifyPublishedPackagesOptions {
   readonly registryUrl?: string
+  readonly timeoutMs?: number
   readonly maxAttempts?: number
   readonly baseDelayMs?: number
   readonly maxDelayMs?: number
   readonly fetchImpl?: typeof globalThis.fetch
   readonly sleep?: (ms: number) => Promise<void>
+  readonly now?: () => number
 }
 
 export interface VerifyPublishedPackagesResult {
@@ -174,94 +235,128 @@ async function checkRegistryPackageVersion(
   version: string,
   registryUrl: string,
   fetchImpl: typeof globalThis.fetch,
+  cacheBuster: string,
 ): Promise<{ readonly ok: boolean; readonly detail: string }> {
   const base = registryUrl.replace(/\/+$/, "")
-  const directUrl = `${base}/${name}/${encodeURIComponent(version)}`
-  const directRes = await fetchImpl(directUrl, {
-    headers: { Accept: "application/json" },
-  })
+  const headers = { Accept: "application/json", "Cache-Control": "no-cache" }
+
+  const directUrl = appendCacheBuster(`${base}/${name}/${encodeURIComponent(version)}`, cacheBuster)
+  const directRes = await fetchImpl(directUrl, { headers })
   if (directRes.ok) {
-    try {
-      const body = (await directRes.json()) as { readonly version?: unknown }
-      if (body.version === version) {
-        return { ok: true, detail: `HTTP ${directRes.status}` }
-      }
-    } catch {
+    const body = (await readJsonSafe(directRes)) as { readonly version?: unknown } | undefined
+    if (body === undefined || body.version === version) {
       return { ok: true, detail: `HTTP ${directRes.status}` }
     }
   }
 
-  // Fallback for registries/proxies that serve scoped packages only via the packument endpoint
+  // Query npm's uncached dist-tags endpoint with a cache-busting query; accepts version appearing on any dist-tag.
+  const distTagsUrl = appendCacheBuster(`${base}/-/package/${name}/dist-tags`, cacheBuster)
+  const distTagsRes = await fetchImpl(distTagsUrl, { headers })
+  if (distTagsRes.ok) {
+    const tags = (await readJsonSafe(distTagsRes)) as Record<string, unknown> | undefined
+    if (tags) {
+      const matched = Object.entries(tags).find((entry) => entry[1] === version)
+      if (matched) {
+        return { ok: true, detail: `dist-tags HTTP ${distTagsRes.status} (${matched[0]}=${version})` }
+      }
+    }
+  }
+
+  // Fallback for registries/proxies that serve scoped packages only via the packument endpoint (cache-busted).
   if (name.startsWith("@") && (directRes.status === 404 || directRes.status === 405)) {
-    const packumentUrl = `${base}/${encodeURIComponent(name)}`
+    const packumentUrl = appendCacheBuster(`${base}/${encodeURIComponent(name)}`, cacheBuster)
     const packRes = await fetchImpl(packumentUrl, {
-      headers: { Accept: "application/vnd.npm.install-v1+json, application/json" },
+      headers: {
+        Accept: "application/vnd.npm.install-v1+json, application/json",
+        "Cache-Control": "no-cache",
+      },
     })
     if (packRes.ok) {
-      const data = (await packRes.json()) as { readonly versions?: Record<string, unknown> }
-      if (data.versions && Object.hasOwn(data.versions, version)) {
+      const data = (await readJsonSafe(packRes)) as { readonly versions?: Record<string, unknown> } | undefined
+      if (data?.versions && Object.hasOwn(data.versions, version)) {
         return { ok: true, detail: `packument HTTP ${packRes.status}` }
       }
     }
-    return { ok: false, detail: `HTTP ${directRes.status} / packument HTTP ${packRes.status}` }
+    return {
+      ok: false,
+      detail: `HTTP ${directRes.status} / dist-tags HTTP ${distTagsRes.status} / packument HTTP ${packRes.status}`,
+    }
   }
 
-  return { ok: false, detail: `HTTP ${directRes.status}` }
+  return { ok: false, detail: `HTTP ${directRes.status} / dist-tags HTTP ${distTagsRes.status}` }
 }
 
 /**
- * Post-publish verification loop: queries the npm registry with exponential backoff retries
- * for EVERY published package to handle CDN propagation lag cleanly and abort if any package
- * failed to materialize.
+ * Post-publish verification loop: polls EVERY published package concurrently within a shared
+ * wait window (~6 minutes by default, covering npm's 300-second Cloudflare CDN cache) using
+ * cache-busted direct version and dist-tags queries, and aborts if any package fails to materialize.
  */
 export async function verifyPublishedPackages(
   packages: ReadonlyArray<{ readonly name: string; readonly version: string }>,
   options: VerifyPublishedPackagesOptions = {},
 ): Promise<VerifyPublishedPackagesResult> {
   const registryUrl = options.registryUrl ?? NPM_REGISTRY_URL
-  const maxAttempts = Math.max(1, options.maxAttempts ?? 6)
-  const baseDelayMs = Math.max(0, options.baseDelayMs ?? 2_000)
-  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 30_000)
+  const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS)
+  const baseDelayMs = Math.max(0, options.baseDelayMs ?? DEFAULT_VERIFY_BASE_DELAY_MS)
+  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? DEFAULT_VERIFY_MAX_DELAY_MS)
+  const maxAttempts =
+    options.maxAttempts !== undefined ? Math.max(1, options.maxAttempts) : maxDelayMs === 0 ? 1 : undefined
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const sleep = options.sleep ?? defaultVerifySleep
+  const now = options.now ?? Date.now
+  const startedAt = now()
 
-  const verified: string[] = []
-  const failures: string[] = []
+  console.log(
+    `\nPost-publish npm registry verification (${packages.length} packages concurrently, window=${Math.round(timeoutMs / 1000)}s, registry=${registryUrl}):`,
+  )
 
-  console.log(`\nPost-publish npm registry verification (${packages.length} packages, registry=${registryUrl}):`)
-  for (const pkg of packages) {
-    const spec = `${pkg.name}@${pkg.version}`
-    let materialized = false
-    let lastDetail = "not checked"
+  const results = await Promise.all(
+    packages.map(async (pkg) => {
+      const spec = `${pkg.name}@${pkg.version}`
+      let attempt = 0
+      let sleptMs = 0
+      let lastDetail = "not checked"
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      try {
-        const res = await checkRegistryPackageVersion(pkg.name, pkg.version, registryUrl, fetchImpl)
-        if (res.ok) {
-          materialized = true
-          console.log(`  [VERIFY] PASS ${spec} (attempt ${attempt}/${maxAttempts}, ${res.detail})`)
-          verified.push(spec)
-          break
+      while (true) {
+        attempt += 1
+        try {
+          const res = await checkRegistryPackageVersion(
+            pkg.name,
+            pkg.version,
+            registryUrl,
+            fetchImpl,
+            nextCacheBuster(now),
+          )
+          if (res.ok) {
+            const elapsedSec = Math.round(Math.max(now() - startedAt, sleptMs) / 1000)
+            console.log(`  [VERIFY] PASS ${spec} (attempt ${attempt}, ${elapsedSec}s, ${res.detail})`)
+            return { ok: true as const, spec }
+          }
+          lastDetail = res.detail
+        } catch (error) {
+          lastDetail = error instanceof Error ? error.message : String(error)
         }
-        lastDetail = res.detail
-      } catch (error) {
-        lastDetail = error instanceof Error ? error.message : String(error)
-      }
 
-      if (attempt < maxAttempts) {
-        const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1))
+        if (maxAttempts !== undefined && attempt >= maxAttempts) break
+        const elapsedMs = Math.max(now() - startedAt, sleptMs)
+        const remainingMs = timeoutMs - elapsedMs
+        if (remainingMs <= 0) break
+
+        const delayMs = Math.min(Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)), remainingMs)
         console.log(
-          `  [VERIFY] WAIT ${spec} (attempt ${attempt}/${maxAttempts} failed: ${lastDetail}; retrying in ${delayMs}ms)`,
+          `  [VERIFY] WAIT ${spec} (attempt ${attempt} failed: ${lastDetail}; retrying in ${delayMs}ms, ${Math.ceil(remainingMs / 1000)}s left)`,
         )
         await sleep(delayMs)
+        sleptMs += delayMs
       }
-    }
 
-    if (!materialized) {
-      console.error(`  [VERIFY] FAIL ${spec} after ${maxAttempts} attempts (${lastDetail})`)
-      failures.push(`${spec} (${lastDetail})`)
-    }
-  }
+      console.error(`  [VERIFY] FAIL ${spec} after ${attempt} attempt(s) (${lastDetail})`)
+      return { ok: false as const, spec, detail: lastDetail }
+    }),
+  )
+
+  const verified = results.filter((item) => item.ok).map((item) => item.spec)
+  const failures = results.filter((item) => !item.ok).map((item) => `${item.spec} (${item.detail})`)
 
   if (failures.length > 0) {
     throw new Error(
