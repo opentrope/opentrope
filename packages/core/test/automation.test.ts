@@ -1325,6 +1325,15 @@ describe("Automation", () => {
       expect(yield* Effect.flip(automations.get(id))).toMatchObject({ _tag: "Automation.DisabledError" })
       expect(yield* automations.list()).toEqual([])
       expect(yield* pendingIDs).toEqual([])
+
+      // A process with automations off leaves the lease free for one that has them on.
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(
+        yield* db.select().from(KVTable).where(eq(KVTable.key, "automation:leader")).get().pipe(Effect.orDie),
+      ).toBeUndefined()
+      yield* Fiber.interrupt(runner)
+
       const reads = toggle.reads
       expect(reads).toBeGreaterThan(before)
 

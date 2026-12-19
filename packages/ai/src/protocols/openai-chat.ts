@@ -331,6 +331,7 @@ export interface ParserState {
 // OpenAI Chat wire format. Keep provider quirks here instead of leaking native
 // fields into `LLMRequest`.
 interface LoweringOptions {
+  readonly replayReasoningDetails?: boolean
   readonly cacheControl?: (cache: CacheHint | undefined) => OpenAIChatCacheControl | undefined
   readonly toolCallID?: (id: string) => string
   /** Project provider-specific fields from the exact source, even when other messages are dropped during lowering. */
@@ -520,8 +521,8 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
   const opaque = reasoningOpaque(reasoning, options.metadataKey)
   const reasoningText =
     reasoning.length === 0 || (opaque !== undefined && text === "") ? (requireReasoning ? "" : undefined) : text
-  // A model that declares a different reasoning field reads reasoning there, so structured details and opaque values
-  // from earlier turns (including another model served under the same provider metadata key) must not be replayed.
+  // A model switch can keep the same metadata key. Only replay details alongside a configured scalar field
+  // when the provider explicitly accepts them; opaque values still follow the model field.
   const replaysStructured = configuredField === undefined || configuredField === "reasoning_details"
   const result = {
     role: "assistant" as const,
@@ -531,7 +532,9 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
       return content.map((part) => part.text).join("")
     })(),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
-    ...(details !== undefined && replaysStructured ? { reasoning_details: details } : {}),
+    ...(details !== undefined && (replaysStructured || options.replayReasoningDetails)
+      ? { reasoning_details: details }
+      : {}),
     ...(opaque !== undefined && replaysStructured ? { reasoning_opaque: opaque } : {}),
   }
   // `reasoning_details` is the structured list itself, so scalar text must not be written over it.
