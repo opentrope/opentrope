@@ -135,9 +135,9 @@ it.live("distinguishes directories, preserves weak ETag across gzip, skips gzip 
     }))
     yield* Effect.promise(() =>
       Promise.all([
-        fs.writeFile(path.join(projectA, "opencode.json"), JSON.stringify({ permissions })),
+        fs.writeFile(path.join(projectA, "opentrope.json"), JSON.stringify({ permissions })),
         fs.writeFile(
-          path.join(projectB, "opencode.json"),
+          path.join(projectB, "opentrope.json"),
           JSON.stringify({ permissions: [{ action: "shell", resource: "pwd", effect: "ask" }] }),
         ),
       ]),

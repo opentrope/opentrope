@@ -286,9 +286,9 @@ const fallbackShell = process.platform === "win32" ? undefined : (Bun.which("sh"
       )
       yield* Effect.promise(() =>
         Promise.all([
-          fs.writeFile(path.join(sessionDirectory, "opencode.json"), JSON.stringify({ shell: configuredShell })),
-          fs.writeFile(path.join(cwdDirectory, "opencode.json"), JSON.stringify({ shell: fallbackShell })),
-          fs.writeFile(path.join(fallbackDirectory, "opencode.json"), JSON.stringify({ shell: fallbackShell })),
+          fs.writeFile(path.join(sessionDirectory, "opentrope.json"), JSON.stringify({ shell: configuredShell })),
+          fs.writeFile(path.join(cwdDirectory, "opentrope.json"), JSON.stringify({ shell: fallbackShell })),
+          fs.writeFile(path.join(fallbackDirectory, "opentrope.json"), JSON.stringify({ shell: fallbackShell })),
         ]),
       )
       const created = yield* request(base, "POST", "/api/session", { location: { directory: sessionDirectory } })
