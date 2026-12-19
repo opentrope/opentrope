@@ -31,11 +31,12 @@ export const OpenAIContextCapsPlugin = define({
     yield* ctx.model.transform((models) => {
       if (!signedIn) return
       for (const model of models.list(Provider.ID.openai)) {
-        models.update(model.providerID, model.id, (draft) => {
-          const input = cap(draft.modelID ?? draft.id)
-          if ((draft.limit.input || draft.limit.context) <= input) return
-          draft.limit = { ...draft.limit, input, context: input + draft.limit.output }
-        })
+        const input = cap(model.modelID ?? model.id)
+        if ((model.limit.input || model.limit.context) <= input) continue
+        // Mutate via get() instead of update() so models removed by earlier transforms are never recreated as stubs.
+        const draft = models.get(model.providerID, model.id)
+        if (!draft) continue
+        draft.limit = { ...draft.limit, input, context: input + draft.limit.output }
       }
     })
     yield* ProviderRefresh.onSwitch(integrationID, ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload()))
