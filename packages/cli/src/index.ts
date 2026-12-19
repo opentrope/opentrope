@@ -118,7 +118,10 @@ const Handlers = Runtime.handlers(Commands, {
   "import-card": () => import("./commands/handlers/opentrope/import-card"),
   "import-preset": () => import("./commands/handlers/opentrope/import-preset"),
   "import-chat": () => import("./commands/handlers/opentrope/import-chat"),
+  "import-manuscript": () => import("./commands/handlers/opentrope/import-manuscript"),
   "export-card": () => import("./commands/handlers/opentrope/export-card"),
+  pack: () => import("./commands/handlers/opentrope/pack"),
+  unpack: () => import("./commands/handlers/opentrope/unpack"),
 })
 
 Effect.gen(function* () {

@@ -1,6 +1,7 @@
 export * as OpenTropeService from "./service.js"
 
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { parse, type ParseError } from "jsonc-parser"
 import {
@@ -13,12 +14,18 @@ import {
   createStoryStateBridge,
   createTavernCompatBridge,
   filterStyleGuideSections,
+  importManuscript,
+  packWorkspace,
   padChapterNumber,
   parseChapterHeadingLine,
   parseStyleGuideMarkdown,
+  resolveDefaultPackOutPath,
   sanitizeFileSegment,
+  unpackWorkspace,
   type ChatMessage,
+  type ConflictDecision,
   type LlmStreamAdapter,
+  type ManuscriptLlmExtractor,
   type PresetOverlayConfig,
   type TavernPresetDocument,
 } from "@opentrope/story-core"
@@ -76,6 +83,8 @@ import type {
   ImportCardResponse,
   ImportChatRequest,
   ImportChatResponse,
+  ImportManuscriptRequest,
+  ImportManuscriptResponse,
   ImportPresetRequest,
   ImportPresetResponse,
   ImportedCardSummary,
@@ -90,6 +99,8 @@ import type {
   OpenTropeSseEvent,
   OpenTropeSseEventType,
   OverlayProfileMode,
+  PackWorkspaceRequest,
+  PackWorkspaceResponse,
   PatchVariablesRequest,
   PatchVariablesResponse,
   PolishFloorsRequest,
@@ -117,10 +128,14 @@ import type {
   SwitchBranchRequest,
   SwitchBranchResponse,
   SwitchesStateResponse,
+  UnpackWorkspaceRequest,
+  UnpackWorkspaceResponse,
   UpdateSwitchOverlayRequest,
   WorldbookSwitchGroupDto,
 } from "./contract.js"
-import type { ModelSlotName, PresetBindingLike, PrimaryMode } from "./slots.js"
+import { getProviderTemplate, inferProtocolFromPackage } from "./gateway.js"
+import { createOpenCodeLlmAdapter, formatModelKey, normalizeSlotModelRef, type OpenCodeProviderEndpoint } from "./llm-adapter.js"
+import { resolveModelSlot, type ModelSlotName, type PresetBindingLike, type PrimaryMode } from "./slots.js"
 
 // ---------------------------------------------------------------------------
 // Live In-Process SSE Event Hub
@@ -190,6 +205,7 @@ export interface OpenTropeServiceLlmHooks {
   readonly distillWithLlm?: (prompt: string) => Promise<string>
   readonly polishWithLlm?: (prompt: string) => Promise<string>
   readonly recastWithLlm?: (prompt: string) => Promise<string>
+  readonly chapterExtractWithLlm?: (prompt: string, systemPrompt?: string) => Promise<string>
   readonly logisticsComplete?: (prompt: string) => Promise<string>
   readonly resolveSlotModel?: (slot: ModelSlotName) => string | undefined
 }
@@ -1981,6 +1997,338 @@ export async function exportStoryCard(request: ExportCardRequest): Promise<Expor
     byteLength: jsonBytes,
     includedLorebookEntries,
     ...(request.includePayload ? { cardJson: card as unknown as Record<string, unknown> } : {}),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5b. importStoryManuscript
+// ---------------------------------------------------------------------------
+
+function resolveEnvPlaceholder(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const envMatch = /^\{env:([A-Za-z0-9_]+)\}$/.exec(trimmed)
+  if (envMatch?.[1]) {
+    const val = process.env[envMatch[1]]?.trim()
+    return val || undefined
+  }
+  return trimmed
+}
+
+function asObjectRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+function readMergedStandaloneSlotDocs(dir: string): {
+  readonly projectDoc: Record<string, unknown>
+  readonly globalDoc: Record<string, unknown>
+} {
+  const globalDir = resolveGlobalConfigDir()
+  const globalDoc =
+    safeReadJsoncFile(path.join(globalDir, "opentrope.jsonc")) ??
+    safeReadJsoncFile(path.join(globalDir, "opentrope.json")) ??
+    {}
+  const projectDoc =
+    safeReadJsoncFile(path.join(dir, "opentrope.json")) ??
+    safeReadJsoncFile(path.join(dir, "opentrope.jsonc")) ??
+    {}
+  return { projectDoc, globalDoc }
+}
+
+function resolveStandaloneProviderEndpoint(
+  providerID: string,
+  projectDoc: Record<string, unknown>,
+  globalDoc: Record<string, unknown>,
+): OpenCodeProviderEndpoint | undefined {
+  const projProviders = asObjectRecord(projectDoc.providers)
+  const globProviders = asObjectRecord(globalDoc.providers)
+  const raw = asObjectRecord(projProviders?.[providerID]) ?? asObjectRecord(globProviders?.[providerID])
+  const template = getProviderTemplate(
+    (typeof raw?.template === "string" && raw.template.trim() ? raw.template.trim() : undefined) ?? providerID,
+  )
+  if (!raw && !template) return undefined
+
+  const settings = asObjectRecord(raw?.settings)
+  const rawProtocol = typeof raw?.protocol === "string" ? raw.protocol : undefined
+  const rawPkg = typeof raw?.package === "string" ? raw.package : undefined
+  const protocol =
+    rawProtocol === "openai-compatible" ||
+    rawProtocol === "openai-responses" ||
+    rawProtocol === "anthropic" ||
+    rawProtocol === "google"
+      ? rawProtocol
+      : inferProtocolFromPackage(rawPkg) ?? template?.protocol ?? "openai-compatible"
+
+  const baseURL =
+    (typeof raw?.baseURL === "string" && raw.baseURL.trim() ? raw.baseURL.trim() : undefined) ??
+    (typeof settings?.baseURL === "string" && settings.baseURL.trim() ? settings.baseURL.trim() : undefined) ??
+    template?.defaultBaseURL
+
+  let apiKey = resolveEnvPlaceholder(raw?.apiKey) ?? resolveEnvPlaceholder(settings?.apiKey)
+  if (!apiKey) {
+    const envNames = Array.isArray(raw?.env)
+      ? raw.env.filter((item): item is string => typeof item === "string")
+      : (template?.env ?? [])
+    for (const envName of envNames) {
+      const val = process.env[envName]?.trim()
+      if (val) {
+        apiKey = val
+        break
+      }
+    }
+  }
+
+  const rawHeaders = asObjectRecord(raw?.headers)
+  const headers: Record<string, string> = {}
+  if (rawHeaders) {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      const resolved = resolveEnvPlaceholder(v)
+      if (resolved !== undefined) headers[k] = resolved
+    }
+  }
+
+  const rawModelMap = asObjectRecord(raw?.modelMap)
+  const modelMap: Record<string, string> = {}
+  if (rawModelMap) {
+    for (const [k, v] of Object.entries(rawModelMap)) {
+      if (typeof v === "string" && v.trim()) modelMap[k] = v.trim()
+    }
+  }
+
+  // Only consider a provider callable if explicitly configured in config OR has an API key for a template
+  if (!raw && !apiKey) return undefined
+
+  return {
+    id: providerID,
+    protocol,
+    ...(baseURL ? { baseURL } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    ...(Object.keys(modelMap).length > 0 ? { modelMap } : {}),
+  }
+}
+
+function resolveLogisticsChapterExtractor(dir: string): {
+  readonly executor: ManuscriptLlmExtractor
+  readonly resolvedModel?: string
+  readonly dispose?: () => Promise<void>
+} | null {
+  // 1. Live runtime / plugin / test-injected hooks take priority
+  const hookFn = registeredLlmHooks.chapterExtractWithLlm ?? registeredLlmHooks.logisticsComplete
+  if (hookFn && hasConfiguredSlot("logistics")) {
+    const resolvedModel = registeredLlmHooks.resolveSlotModel?.("logistics")
+    const executor: ManuscriptLlmExtractor = registeredLlmHooks.chapterExtractWithLlm
+      ? (prompt, systemPrompt) => registeredLlmHooks.chapterExtractWithLlm!(prompt, systemPrompt)
+      : (prompt, systemPrompt) =>
+          registeredLlmHooks.logisticsComplete!(systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt)
+    return { executor, ...(resolvedModel ? { resolvedModel } : {}) }
+  }
+
+  // 2. Standalone CLI fallback: inspect project & global opentrope.json(c) for `logistics` slot
+  const { projectDoc, globalDoc } = readMergedStandaloneSlotDocs(dir)
+  const projModels = asObjectRecord(asObjectRecord(projectDoc.opentrope)?.models)
+  const globModels = asObjectRecord(asObjectRecord(globalDoc.opentrope)?.models)
+
+  const tryRef = (val: unknown) => {
+    try {
+      return normalizeSlotModelRef(val as string | { readonly providerID: string; readonly model: string } | undefined)
+    } catch {
+      return undefined
+    }
+  }
+
+  const mainRef = tryRef(projModels?.main) ?? tryRef(globModels?.main)
+  const plannerRef = tryRef(projModels?.planner) ?? tryRef(globModels?.planner)
+  const logisticsRef = tryRef(projModels?.logistics) ?? tryRef(globModels?.logistics)
+  const defaultRef = tryRef(projectDoc.model) ?? tryRef(globalDoc.model)
+
+  const resolvedSlot = resolveModelSlot(
+    {
+      ...(defaultRef ? { model: defaultRef } : {}),
+      opentrope: {
+        models: {
+          ...(mainRef ? { main: mainRef } : {}),
+          ...(plannerRef ? { planner: plannerRef } : {}),
+          ...(logisticsRef ? { logistics: logisticsRef } : {}),
+        },
+      },
+    },
+    "logistics",
+  )
+  if (!resolvedSlot) return null
+
+  const providerID = resolvedSlot.selection.providerID
+  const modelID = resolvedSlot.selection.model
+  const endpoint = resolveStandaloneProviderEndpoint(providerID, projectDoc, globalDoc)
+  if (!endpoint) return null
+
+  const modelKey = formatModelKey(providerID, modelID)
+  const adapter = createOpenCodeLlmAdapter({
+    providers: { [providerID]: endpoint },
+    slots: { logistics: modelKey },
+    retry: { maxRetries: 2, baseDelayMs: 250, maxDelayMs: 2_000 },
+  })
+
+  return {
+    resolvedModel: modelKey,
+    executor: (prompt, systemPrompt) =>
+      adapter.completeOnSlot("logistics", prompt, {
+        systemPrompt,
+        temperature: 0.2,
+        maxTokens: 4096,
+      }),
+    dispose: () => adapter.dispose(),
+  }
+}
+
+export async function importStoryManuscript(
+  request: ImportManuscriptRequest,
+): Promise<ImportManuscriptResponse> {
+  const dir = resolveWorkspaceDir(request.dir)
+  const extractorHandle = request.deterministic === true ? null : resolveLogisticsChapterExtractor(dir)
+
+  try {
+    const result = await importManuscript({
+      sourcePath: request.source,
+      manuscriptContent: request.manuscriptContent,
+      manuscriptFiles: request.manuscriptFiles,
+      targetDir: dir,
+      title: request.title,
+      splitRegex: request.splitRegex,
+      protagonistName: request.protagonistName,
+      deterministic: request.deterministic,
+      ...(extractorHandle
+        ? {
+            chapterExtractor: extractorHandle.executor,
+            resolvedModel: extractorHandle.resolvedModel,
+          }
+        : {}),
+    })
+
+    openTropeEventHub.emit({ type: "opentrope.outline.updated", dir, reason: "import-manuscript" })
+    openTropeEventHub.emit({
+      type: "opentrope.branch.updated",
+      dir,
+      branchId: MAIN_BRANCH_ID,
+      reason: "import-manuscript",
+    })
+    openTropeEventHub.emit({
+      type: "opentrope.state.updated",
+      dir,
+      branchId: MAIN_BRANCH_ID,
+      reason: "import-manuscript",
+    })
+    if (result.writtenCardFiles.length > 0 || result.writtenLorebookFiles.length > 0) {
+      openTropeEventHub.emit({ type: "opentrope.switches.updated", dir, reason: "import-manuscript" })
+    }
+
+    return result
+  } finally {
+    if (extractorHandle?.dispose) {
+      await extractorHandle.dispose()
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5c. packStoryWorkspace & unpackStoryWorkspace
+// ---------------------------------------------------------------------------
+
+export async function packStoryWorkspace(request: PackWorkspaceRequest): Promise<PackWorkspaceResponse> {
+  const dir = resolveWorkspaceDir(request.dir)
+  const wantsPayload = request.includePayload === true
+  let tempDir: string | undefined
+  let resolvedOut = request.outPath ? path.resolve(request.outPath) : undefined
+
+  if (!resolvedOut && wantsPayload) {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "opentrope-pack-http-"))
+    resolvedOut = path.join(tempDir, path.basename(resolveDefaultPackOutPath(dir)))
+  }
+
+  try {
+    const result = await packWorkspace({
+      workspaceDir: dir,
+      outPath: resolvedOut,
+      level: request.level,
+      opentropeVersion: request.opentropeVersion,
+    })
+
+    const archiveBase64 = wantsPayload
+      ? Buffer.from(fs.readFileSync(result.outPath)).toString("base64")
+      : undefined
+
+    return {
+      ok: true,
+      dir: result.workspaceDir,
+      outPath: tempDir ? path.basename(result.outPath) : result.outPath,
+      level: result.level,
+      archiveBytes: result.archiveBytes,
+      manifest: result.manifest,
+      ...(archiveBase64 !== undefined ? { archiveBase64 } : {}),
+    }
+  } finally {
+    if (tempDir) {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  }
+}
+
+export async function unpackStoryWorkspace(
+  request: UnpackWorkspaceRequest,
+  options?: { readonly onConflict?: (relativePath: string) => Promise<ConflictDecision> },
+): Promise<UnpackWorkspaceResponse> {
+  const dir = resolveWorkspaceDir(request.dir)
+  let tempDir: string | undefined
+  let archivePath = request.archivePath ? path.resolve(request.archivePath) : undefined
+
+  if (!archivePath && request.archiveBase64) {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "opentrope-unpack-http-"))
+    archivePath = path.join(tempDir, "upload.otpack")
+    fs.writeFileSync(archivePath, Buffer.from(request.archiveBase64, "base64"))
+  }
+
+  if (!archivePath) {
+    throw new Error("unpackStoryWorkspace requires either `archivePath` or `archiveBase64`")
+  }
+
+  try {
+    const result = await unpackWorkspace({
+      archivePath,
+      targetDir: dir,
+      yes: request.yes,
+      failOnConflict: request.failOnConflict,
+      onConflict: options?.onConflict,
+      limits: request.limits,
+    })
+
+    if (result.ok) {
+      openTropeEventHub.emit({ type: "opentrope.outline.updated", dir, reason: "unpack" })
+      openTropeEventHub.emit({ type: "opentrope.switches.updated", dir, reason: "unpack" })
+      if (result.stateRestored || result.initialVariablesSeeded) {
+        openTropeEventHub.emit({ type: "opentrope.state.updated", dir, branchId: MAIN_BRANCH_ID, reason: "unpack" })
+        openTropeEventHub.emit({ type: "opentrope.branch.updated", dir, branchId: MAIN_BRANCH_ID, reason: "unpack" })
+      }
+    }
+
+    return {
+      ok: result.ok,
+      ...(result.aborted ? { aborted: true } : {}),
+      archivePath: request.archivePath ? path.resolve(request.archivePath) : "upload.otpack",
+      dir: result.targetDir,
+      manifest: result.manifest,
+      extractedFiles: result.extractedFiles,
+      overwrittenFiles: result.overwrittenFiles,
+      skippedFiles: result.skippedFiles,
+      conflicts: result.conflicts,
+      stateRestored: result.stateRestored,
+      initialVariablesSeeded: result.initialVariablesSeeded,
+      hint: result.hint,
+    }
+  } finally {
+    if (tempDir) {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   }
 }
 

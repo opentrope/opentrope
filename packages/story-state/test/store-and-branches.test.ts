@@ -374,4 +374,71 @@ describe("Copy-on-Write Snapshot DAG, Swipes, Rollback & 3-Way Merge", () => {
 
     store.close()
   })
+
+  test("returns earliest variable state and exports clean self-contained SQLite snapshot via VACUUM INTO", () => {
+    const projectDir = makeProjectDir()
+    const exportDir = makeProjectDir()
+    const initialVars: VariableTree = {
+      position: { volume: 1, chapter: 0, scene: "初始客栈" },
+      gold: 50,
+      reputation: 0,
+    }
+
+    const store = new StoryStateStore({
+      projectRoot: projectDir,
+      initialVariables: initialVars,
+      autoSyncFiles: true,
+    })
+
+    const ch1 = store.commitChapterSnapshot({
+      chapterNumber: 1,
+      title: "风云初起",
+      content: "第一章正文。",
+      patches: [
+        { op: "replace", path: "/position/chapter", value: 1 },
+        { op: "replace", path: "/gold", value: 250 },
+      ],
+    })
+
+    const summaries = new SummaryEngine(store)
+    summaries.recordChapterSummary({
+      branchId: MAIN_BRANCH_ID,
+      volumeNumber: 1,
+      chapterNumber: 1,
+      title: "风云初起",
+      content: "主角在初始客栈获得关键线索并积攒盘缠。",
+      keyFacts: ["获得盘缠250两"],
+      sourceSnapshotIds: [ch1.id],
+    })
+
+    const altBranch = store.forkBranch(ch1.id, "dark-route", { mode: "tavern" })
+    store.appendFloor(altBranch.id, {
+      role: "assistant",
+      content: "暗线结局分歧。",
+      patches: [{ op: "replace", path: "/reputation", value: -40 }],
+    })
+
+    // Earliest variable state must remain the initial root snapshot, NOT the mutated head
+    expect(store.getEarliestVariables()).toEqual(initialVars)
+    expect(store.getBranchHead(MAIN_BRANCH_ID).variables.gold).toBe(250)
+
+    // Export clean standalone SQLite file while store is open in WAL mode
+    const exportedDbPath = join(exportDir, "追踪", "state.db")
+    store.exportSnapshotToFile(exportedDbPath)
+    store.close()
+
+    expect(existsSync(exportedDbPath)).toBe(true)
+    expect(existsSync(`${exportedDbPath}-wal`)).toBe(false)
+    expect(existsSync(`${exportedDbPath}-shm`)).toBe(false)
+
+    // Open exported DB in fresh workspace and verify full fidelity (variables, summaries, branches)
+    const restored = new StoryStateStore({ projectRoot: exportDir, autoSyncFiles: true })
+    expect(restored.getEarliestVariables()).toEqual(initialVars)
+    expect(restored.getBranchHead(MAIN_BRANCH_ID).variables.gold).toBe(250)
+    expect(restored.listBranches().map((b) => b.name)).toEqual(["main", "dark-route"])
+    expect(restored.getBranchHead("dark-route").variables.reputation).toBe(-40)
+    expect(restored.listSummaries(MAIN_BRANCH_ID)).toHaveLength(1)
+    expect(restored.listSummaries(MAIN_BRANCH_ID)[0].title).toBe("风云初起")
+    restored.close()
+  })
 })

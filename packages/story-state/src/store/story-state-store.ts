@@ -5,7 +5,7 @@
 
 import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
-import { mkdirSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import {
   BranchManager,
@@ -781,6 +781,42 @@ export class StoryStateStore {
   // -------------------------------------------------------------------------
   // Filesystem Derived Views Sync
   // -------------------------------------------------------------------------
+
+  public getRootSnapshot(branchId: string = MAIN_BRANCH_ID): TimelineNode | null {
+    const branch = this.getBranch(branchId) ?? this.getBranchByName(branchId)
+    if (branch) {
+      const chain = this.getAncestryChain(branch.headSnapshotId)
+      if (chain.length > 0) return chain[0]
+    }
+    const row = this.db
+      .query<SnapshotRow, []>("SELECT * FROM snapshots ORDER BY sequence ASC, created_at ASC LIMIT 1")
+      .get()
+    return row ? this.mapSnapshotRow(row) : null
+  }
+
+  /**
+   * Returns a deep copy of the earliest recorded variable state on `branchId`
+   * (typically the root `init` snapshot before any chapters or RP floors mutated it).
+   */
+  public getEarliestVariables(branchId: string = MAIN_BRANCH_ID): VariableTree {
+    const root = this.getRootSnapshot(branchId)
+    if (root) return deepClone(root.variables)
+    return deepClone(this.getBranchHead(branchId).variables)
+  }
+
+  /**
+   * Exports a clean, self-contained SQLite snapshot via `VACUUM INTO`, folding all
+   * committed WAL frames into a single portable database file without `-wal`/`-shm` sidecars.
+   */
+  public exportSnapshotToFile(destinationPath: string): void {
+    mkdirSync(dirname(destinationPath), { recursive: true })
+    for (const candidate of [destinationPath, `${destinationPath}-wal`, `${destinationPath}-shm`]) {
+      if (existsSync(candidate)) {
+        rmSync(candidate, { force: true })
+      }
+    }
+    this.db.query("VACUUM INTO ?").run(destinationPath)
+  }
 
   public syncDerivedViews(): DerivedFilePaths | null {
     if (!this.trackingDir) {

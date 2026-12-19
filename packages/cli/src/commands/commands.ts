@@ -838,6 +838,79 @@ const Root = Spec.make(cliName, {
         json: Flag.Boolean("json").pipe(Flag.withDescription("Output export summary as JSON"), Flag.withDefault(false)),
       },
     }),
+    Spec.make("import-manuscript", {
+      description:
+        "Import a plain-text or Markdown novel manuscript (file or directory) into chapters and optionally reverse-engineer settings",
+      globalFlags: ServerFlags,
+      params: {
+        source: Argument.String("file-or-dir").pipe(
+          Argument.withDescription("Path to a .txt/.md manuscript file or directory of chapter files"),
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Target book workspace directory (defaults to current working directory)"),
+          Flag.optional,
+        ),
+        title: Flag.String("title").pipe(
+          Flag.withDescription("Book title override for the imported workspace"),
+          Flag.optional,
+        ),
+        splitRegex: Flag.String("split-regex").pipe(
+          Flag.withDescription("Custom regular expression pattern for chapter heading lines"),
+          Flag.optional,
+        ),
+        deterministic: Flag.Boolean("deterministic").pipe(
+          Flag.withDescription("Skip LLM reverse-engineering and only split/import chapters locally"),
+          Flag.withDefault(false),
+        ),
+        protagonist: Flag.String("protagonist").pipe(
+          Flag.withDescription("Protagonist name override for workspace init and reverse-engineered character cards"),
+          Flag.optional,
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output import summary as JSON"), Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("pack", {
+      description: "Package an OpenTrope workspace into a portable .otpack archive (never includes API keys or providers)",
+      globalFlags: ServerFlags,
+      params: {
+        dir: Argument.String("dir").pipe(
+          Argument.withDescription("Workspace directory to pack (defaults to current working directory)"),
+          Argument.optional,
+        ),
+        includeManuscript: Flag.Boolean("include-manuscript").pipe(
+          Flag.withDescription("Include 正文/ manuscript chapters (excluding 正文/.history/)"),
+          Flag.withDefault(false),
+        ),
+        full: Flag.Boolean("full").pipe(
+          Flag.withDescription("Create a full backup including 正文/ and 追踪/state.db (still excludes keys, providers, and history)"),
+          Flag.withDefault(false),
+        ),
+        out: Flag.String("out").pipe(
+          Flag.withDescription("Output .otpack archive file path (defaults to <title>.otpack in current directory)"),
+          Flag.optional,
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output pack summary and manifest as JSON"), Flag.withDefault(false)),
+      },
+    }),
+    Spec.make("unpack", {
+      description: "Verify and extract an .otpack archive into a workspace directory",
+      globalFlags: ServerFlags,
+      params: {
+        file: Argument.String("file").pipe(
+          Argument.withDescription("Path to the .otpack archive file to unpack"),
+        ),
+        dir: Flag.String("dir").pipe(
+          Flag.withDescription("Target workspace directory (defaults to current working directory)"),
+          Flag.optional,
+        ),
+        yes: Flag.Boolean("yes").pipe(
+          Flag.withAlias("y"),
+          Flag.withDescription("Overwrite existing conflicting files without prompting"),
+          Flag.withDefault(false),
+        ),
+        json: Flag.Boolean("json").pipe(Flag.withDescription("Output unpack summary as JSON"), Flag.withDefault(false)),
+      },
+    }),
   ],
 })
 

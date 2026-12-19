@@ -963,6 +963,13 @@ function buildLiveServiceLlmHooks(deps: {
         "You are OpenTrope's Narrative Writer. Recast SillyTavern roleplay logs into cohesive, publication-ready web-novel chapters with consistent POV, starting with a `# 第N章 标题` heading.",
         prompt,
       ),
+    chapterExtractWithLlm: (prompt, systemPrompt) =>
+      completeOnSlot(
+        "logistics",
+        systemPrompt ??
+          "You are OpenTrope's chapter-extractor subagent. Return valid JSON matching the requested schema without extra commentary.",
+        prompt,
+      ),
     logisticsComplete: (prompt) =>
       completeOnSlot(
         "logistics",

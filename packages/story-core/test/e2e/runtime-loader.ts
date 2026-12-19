@@ -67,6 +67,7 @@ export interface CoreOpenTropeModule {
     readonly distillWithLlm?: (prompt: string) => Promise<string>
     readonly polishWithLlm?: (prompt: string) => Promise<string>
     readonly recastWithLlm?: (prompt: string) => Promise<string>
+    readonly chapterExtractWithLlm?: (prompt: string, systemPrompt?: string) => Promise<string>
     readonly logisticsComplete?: (prompt: string) => Promise<string>
     readonly resolveSlotModel?: (slot: "main" | "planner" | "logistics") => string | undefined
   }) => void
@@ -208,6 +209,9 @@ export interface CoreOpenTropeModule {
     readonly auth?: { readonly username?: string; readonly password?: string }
   }) => OpenTropeHttpClientFacade
   readonly OPENTROPE_ENDPOINTS: Record<string, string>
+  readonly importStoryManuscript: (req: Record<string, unknown>) => Promise<Record<string, unknown>>
+  readonly packStoryWorkspace: (req: Record<string, unknown>) => Promise<Record<string, unknown>>
+  readonly unpackStoryWorkspace: (req: Record<string, unknown>) => Promise<Record<string, unknown>>
 }
 
 export interface OpenTropeSseEventDto {
@@ -223,7 +227,10 @@ export interface OpenTropeHttpClientFacade {
   importCard(req: Record<string, unknown>): Promise<Record<string, unknown>>
   importPreset(req: Record<string, unknown>): Promise<Record<string, unknown>>
   importChat(req: Record<string, unknown>): Promise<Record<string, unknown>>
+  importManuscript(req: Record<string, unknown>): Promise<Record<string, unknown>>
   exportCard(req: Record<string, unknown>): Promise<Record<string, unknown>>
+  packWorkspace(req: Record<string, unknown>): Promise<Record<string, unknown>>
+  unpackWorkspace(req: Record<string, unknown>): Promise<Record<string, unknown>>
   getState(opts?: { dir?: string; branch?: string }): Promise<{
     readonly dir: string
     readonly initialized: boolean

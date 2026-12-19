@@ -8,7 +8,10 @@ import {
   importStoryCards,
   importStoryPreset,
   importStoryChat,
+  importStoryManuscript,
   exportStoryCard,
+  packStoryWorkspace,
+  unpackStoryWorkspace,
   getStoryState,
   patchStoryVariables,
   setStoryMode,
@@ -40,17 +43,20 @@ import {
   type ForkBranchRequest,
   type ImportCardRequest,
   type ImportChatRequest,
+  type ImportManuscriptRequest,
   type ImportPresetRequest,
   type InitWorkspaceRequest,
   type MergeBranchRequest,
   type MigratePlaintextProvidersRequest,
   type OpenTropeSseEvent,
+  type PackWorkspaceRequest,
   type PatchVariablesRequest,
   type PolishFloorsRequest,
   type RollbackBranchRequest,
   type SetStoryModeRequest,
   type SwipeFloorRequest,
   type SwitchBranchRequest,
+  type UnpackWorkspaceRequest,
   type UpdateSwitchOverlayRequest,
   type UpsertConfigProviderRequest,
   type DeleteConfigProviderRequest,
@@ -83,7 +89,10 @@ export {
   importStoryCards,
   importStoryPreset,
   importStoryChat,
+  importStoryManuscript,
   exportStoryCard,
+  packStoryWorkspace,
+  unpackStoryWorkspace,
   getStoryState,
   patchStoryVariables,
   setStoryMode,
@@ -141,8 +150,20 @@ export {
   type ImportPresetResponse,
   type ImportChatRequest,
   type ImportChatResponse,
+  type ImportManuscriptFileInput,
+  type ImportManuscriptRequest,
+  type ImportManuscriptChapterDto,
+  type ImportManuscriptResponse,
   type ExportCardRequest,
   type ExportCardResponse,
+  type PackLevelDto,
+  type PackManifestFileDto,
+  type PackManifestDto,
+  type PackWorkspaceRequest,
+  type PackWorkspaceResponse,
+  type UnpackWorkspaceLimitsDto,
+  type UnpackWorkspaceRequest,
+  type UnpackWorkspaceResponse,
   type StoryStateSnapshotResponse,
   type PatchVariablesRequest,
   type PatchVariablesResponse,
@@ -376,7 +397,18 @@ export const layer = HttpRouter.use((router) =>
     yield* router.add("POST", OPENTROPE_ENDPOINTS.importCard, jsonPostRoute<ImportCardRequest, unknown>(auth, importStoryCards))
     yield* router.add("POST", OPENTROPE_ENDPOINTS.importPreset, jsonPostRoute<ImportPresetRequest, unknown>(auth, importStoryPreset))
     yield* router.add("POST", OPENTROPE_ENDPOINTS.importChat, jsonPostRoute<ImportChatRequest, unknown>(auth, importStoryChat))
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.importManuscript,
+      jsonPostRoute<ImportManuscriptRequest, unknown>(auth, importStoryManuscript),
+    )
     yield* router.add("POST", OPENTROPE_ENDPOINTS.exportCard, jsonPostRoute<ExportCardRequest, unknown>(auth, exportStoryCard))
+    yield* router.add("POST", OPENTROPE_ENDPOINTS.pack, jsonPostRoute<PackWorkspaceRequest, unknown>(auth, packStoryWorkspace))
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.unpack,
+      jsonPostRoute<UnpackWorkspaceRequest, unknown>(auth, (req) => unpackStoryWorkspace(req)),
+    )
 
     yield* router.add(
       "GET",

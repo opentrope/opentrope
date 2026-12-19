@@ -13,7 +13,10 @@ export const OPENTROPE_ENDPOINTS = {
   importCard: `${OPENTROPE_API_PREFIX}/import-card`,
   importPreset: `${OPENTROPE_API_PREFIX}/import-preset`,
   importChat: `${OPENTROPE_API_PREFIX}/import-chat`,
+  importManuscript: `${OPENTROPE_API_PREFIX}/import-manuscript`,
   exportCard: `${OPENTROPE_API_PREFIX}/export-card`,
+  pack: `${OPENTROPE_API_PREFIX}/pack`,
+  unpack: `${OPENTROPE_API_PREFIX}/unpack`,
   state: `${OPENTROPE_API_PREFIX}/state`,
   stateVariablesPatch: `${OPENTROPE_API_PREFIX}/state/variables`,
   mode: `${OPENTROPE_API_PREFIX}/mode`,
@@ -449,6 +452,131 @@ export interface ExportCardResponse {
   readonly includedLorebookEntries: number
   readonly cardJson?: Record<string, unknown>
   readonly pngBase64?: string
+}
+
+// ---------------------------------------------------------------------------
+// 5b. POST /api/experimental/opentrope/import-manuscript
+// ---------------------------------------------------------------------------
+
+export interface ImportManuscriptFileInput {
+  readonly name: string
+  readonly content: string
+}
+
+export interface ImportManuscriptRequest {
+  readonly dir?: string
+  /** Local filesystem path to a `.txt`/`.md` manuscript file or directory of chapter files. */
+  readonly source?: string
+  /** Inline manuscript text when not reading from `source`. */
+  readonly manuscriptContent?: string
+  /** Inline file collection when forwarding directory input over HTTP. */
+  readonly manuscriptFiles?: readonly ImportManuscriptFileInput[]
+  readonly title?: string
+  readonly splitRegex?: string
+  readonly protagonistName?: string
+  /** Skip LLM reverse-engineering (`chapter-extractor`) and run deterministic local chapter splitting only. */
+  readonly deterministic?: boolean
+}
+
+export interface ImportManuscriptChapterDto {
+  readonly chapterNumber: number
+  readonly chapterTitle: string
+  readonly filePath: string
+  readonly relativePath: string
+  readonly outlinePath?: string
+  readonly snapshotId: string
+  readonly charCount: number
+  readonly sourceFile?: string
+}
+
+export interface ImportManuscriptResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly title: string
+  readonly initializedWorkspace: boolean
+  readonly sourceKind: "file" | "directory" | "inline"
+  readonly sourceFiles: readonly string[]
+  readonly chapters: readonly ImportManuscriptChapterDto[]
+  readonly usedLlm: boolean
+  readonly resolvedModel?: string
+  readonly reverseEngineered: boolean
+  readonly writtenCardFiles: readonly string[]
+  readonly writtenLorebookFiles: readonly string[]
+  readonly writtenOutlineFiles: readonly string[]
+  readonly outlinePath?: string
+  readonly variablesPath?: string
+  readonly warnings: readonly string[]
+}
+
+// ---------------------------------------------------------------------------
+// 5c. POST /api/experimental/opentrope/pack & /unpack
+// ---------------------------------------------------------------------------
+
+export type PackLevelDto = "share" | "manuscript" | "full"
+
+export interface PackManifestFileDto {
+  readonly path: string
+  readonly size: number
+  readonly sha256: string
+}
+
+export interface PackManifestDto {
+  readonly formatVersion: 1
+  readonly opentropeVersion: string
+  readonly level: PackLevelDto
+  readonly createdAt: string
+  readonly title: string
+  readonly files: readonly PackManifestFileDto[]
+  readonly stripped: readonly string[]
+}
+
+export interface PackWorkspaceRequest {
+  readonly dir?: string
+  readonly level?: PackLevelDto
+  readonly outPath?: string
+  readonly opentropeVersion?: string
+  /** Include base64-encoded `.otpack` payload in the HTTP response body for remote clients. */
+  readonly includePayload?: boolean
+}
+
+export interface PackWorkspaceResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly outPath: string
+  readonly level: PackLevelDto
+  readonly archiveBytes: number
+  readonly manifest: PackManifestDto
+  readonly archiveBase64?: string
+}
+
+export interface UnpackWorkspaceLimitsDto {
+  readonly maxFiles?: number
+  readonly maxTotalBytes?: number
+  readonly maxEntryBytes?: number
+}
+
+export interface UnpackWorkspaceRequest {
+  readonly dir?: string
+  readonly archivePath?: string
+  readonly archiveBase64?: string
+  readonly yes?: boolean
+  readonly failOnConflict?: boolean
+  readonly limits?: UnpackWorkspaceLimitsDto
+}
+
+export interface UnpackWorkspaceResponse {
+  readonly ok: boolean
+  readonly aborted?: boolean
+  readonly archivePath: string
+  readonly dir: string
+  readonly manifest: PackManifestDto
+  readonly extractedFiles: readonly string[]
+  readonly overwrittenFiles: readonly string[]
+  readonly skippedFiles: readonly string[]
+  readonly conflicts: readonly string[]
+  readonly stateRestored: boolean
+  readonly initialVariablesSeeded: boolean
+  readonly hint: string
 }
 
 // ---------------------------------------------------------------------------
@@ -1002,7 +1130,10 @@ export interface OpenTropeClient {
   readonly importCard: (req: ImportCardRequest) => Promise<ImportCardResponse>
   readonly importPreset: (req: ImportPresetRequest) => Promise<ImportPresetResponse>
   readonly importChat: (req: ImportChatRequest) => Promise<ImportChatResponse>
+  readonly importManuscript: (req: ImportManuscriptRequest) => Promise<ImportManuscriptResponse>
   readonly exportCard: (req: ExportCardRequest) => Promise<ExportCardResponse>
+  readonly packWorkspace: (req: PackWorkspaceRequest) => Promise<PackWorkspaceResponse>
+  readonly unpackWorkspace: (req: UnpackWorkspaceRequest) => Promise<UnpackWorkspaceResponse>
   readonly getState: (params?: { readonly dir?: string; readonly branch?: string }) => Promise<StoryStateSnapshotResponse>
   readonly patchVariables: (req: PatchVariablesRequest) => Promise<PatchVariablesResponse>
   readonly setMode: (req: SetStoryModeRequest) => Promise<SetStoryModeResponse>
@@ -1113,7 +1244,10 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
     importCard: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importCard, { body: withDir(req) }),
     importPreset: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importPreset, { body: withDir(req) }),
     importChat: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importChat, { body: withDir(req) }),
+    importManuscript: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.importManuscript, { body: withDir(req) }),
     exportCard: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.exportCard, { body: withDir(req) }),
+    packWorkspace: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.pack, { body: withDir(req) }),
+    unpackWorkspace: (req) => requestJson("POST", OPENTROPE_ENDPOINTS.unpack, { body: withDir(req) }),
     getState: (params) =>
       requestJson("GET", OPENTROPE_ENDPOINTS.state, {
         query: { dir: params?.dir ?? options.defaultDir, branch: params?.branch },

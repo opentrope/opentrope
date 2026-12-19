@@ -5,18 +5,30 @@ import {
   exportStoryCard,
   importStoryCards,
   importStoryChat,
+  importStoryManuscript,
   importStoryPreset,
   initStoryWorkspace,
+  packStoryWorkspace,
+  unpackStoryWorkspace,
   type ExportCardRequest,
   type ExportCardResponse,
   type ImportCardRequest,
   type ImportCardResponse,
   type ImportChatRequest,
   type ImportChatResponse,
+  type ImportManuscriptFileInput,
+  type ImportManuscriptRequest,
+  type ImportManuscriptResponse,
   type ImportPresetRequest,
   type ImportPresetResponse,
   type InitWorkspaceRequest,
   type InitWorkspaceResponse,
+  type PackLevelDto,
+  type PackManifestDto,
+  type PackWorkspaceRequest,
+  type PackWorkspaceResponse,
+  type UnpackWorkspaceRequest,
+  type UnpackWorkspaceResponse,
 } from "@opencode/server/routes/opentrope"
 import { Effect, Option, Redacted } from "effect"
 import fs from "node:fs"
@@ -27,6 +39,8 @@ import { Env } from "../../../env"
 import { ServiceConfig } from "../../../services/service-config"
 import { errorMessage } from "../../../util/error"
 
+export { unpackStoryWorkspace }
+
 export type {
   ExportCardRequest,
   ExportCardResponse,
@@ -34,10 +48,19 @@ export type {
   ImportCardResponse,
   ImportChatRequest,
   ImportChatResponse,
+  ImportManuscriptFileInput,
+  ImportManuscriptRequest,
+  ImportManuscriptResponse,
   ImportPresetRequest,
   ImportPresetResponse,
   InitWorkspaceRequest,
   InitWorkspaceResponse,
+  PackLevelDto,
+  PackManifestDto,
+  PackWorkspaceRequest,
+  PackWorkspaceResponse,
+  UnpackWorkspaceRequest,
+  UnpackWorkspaceResponse,
 }
 
 export interface OpenTropeCliService {
@@ -45,7 +68,10 @@ export interface OpenTropeCliService {
   readonly importCard: (req: ImportCardRequest) => Promise<ImportCardResponse>
   readonly importPreset: (req: ImportPresetRequest) => Promise<ImportPresetResponse>
   readonly importChat: (req: ImportChatRequest) => Promise<ImportChatResponse>
+  readonly importManuscript: (req: ImportManuscriptRequest) => Promise<ImportManuscriptResponse>
   readonly exportCard: (req: ExportCardRequest) => Promise<ExportCardResponse>
+  readonly pack: (req: PackWorkspaceRequest) => Promise<PackWorkspaceResponse>
+  readonly unpack: (req: UnpackWorkspaceRequest) => Promise<UnpackWorkspaceResponse>
 }
 
 export interface ResolvedOpenTropeTarget {
@@ -66,7 +92,10 @@ const standaloneService: OpenTropeCliService = {
   importCard: importStoryCards,
   importPreset: importStoryPreset,
   importChat: importStoryChat,
+  importManuscript: importStoryManuscript,
   exportCard: exportStoryCard,
+  pack: packStoryWorkspace,
+  unpack: (req) => unpackStoryWorkspace(req),
 }
 
 export function isLoopbackUrl(urlString: string): boolean {
@@ -97,7 +126,10 @@ function makeHttpTarget(
       importCard: (req) => client.importCard(req),
       importPreset: (req) => client.importPreset(req),
       importChat: (req) => client.importChat(req),
+      importManuscript: (req) => client.importManuscript(req),
       exportCard: (req) => client.exportCard(req),
+      pack: (req) => client.packWorkspace(req),
+      unpack: (req) => client.unpackWorkspace(req),
     },
   }
 }
