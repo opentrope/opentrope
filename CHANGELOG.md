@@ -5,6 +5,26 @@ All notable changes to OpenTrope will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.1] - 2026-12-23
+
+### Added
+
+- **OpenTrope Desktop v1 for Windows (x64) and macOS (Apple Silicon & Intel)**:
+  - Shipped standalone unsigned Electron + SolidJS desktop installers (`OpenTrope-0.1.0-beta.1-mac-arm64.{dmg,zip}`, `OpenTrope-0.1.0-beta.1-mac-x64.{dmg,zip}`, `OpenTrope-0.1.0-beta.1-win-x64-setup.exe`, `OpenTrope-0.1.0-beta.1-win-x64.zip`, and `SHA256SUMS.txt`) via parallel `.github/workflows/release-desktop.yml`.
+  - Bundles the compiled platform CLI sidecar (`opentrope-cli`) for zero-terminal double-click startup, adopts/upgrades the shared local `serve --service` daemon against `~/.config/opentrope` so Desktop and CLI seamlessly share credentials, presets, and history, includes macOS menu CLI PATH installation (`~/.opentrope/bin/opentrope`), removes all remote telemetry (`@sentry/solid`) and upstream `opencode.ai` auto-updater hijack paths, replaces silent auto-updates with read-only GitHub Releases notifications, and ships OpenTrope branding (`com.opentrope.desktop`, `opentrope://`, generated `.icns`/`.ico` icons, default English UI with one-click Simplified Chinese toggle synced to `opentrope.locale`).
+  - Built-in Desktop Story GUI plugin (`packages/gui-plugins/src/story/`): header mode switcher (`plan`/`write`/`tavern`/`build`) + branch/slot badges, graphical `/hub` and `/studio` (`/presets`) dialogs, right-hand 4-tab Story Workbench (`Variables` with inline edit + undo, `Outline & Chapters`, `Floors & Branches` with swipe/fork/rollback/distill/polish/merge, `Switches`), and zero-terminal graphical wizards for New Book, Asset/Manuscript Import, and `.otpack` Pack/Unpack.
+  - **Opt-in strict offline CSP `<iframe sandbox>` (`opentrope.desktop_html_sandbox`, default `false`)**: Global & per-project toggle for safely rendering SillyTavern character-card HTML status bars inside `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">` with strict `default-src 'none'; connect-src 'none'` CSP, hostile meta/base stripping, zero parent-frame auth header injection, permanent View Raw toggle, and schema-validated bidirectional `postMessage` bridge (`resize`, `fill_input`, rate-limited `send_reply`, and undoable `patch_variables`).
+- **Official built-in provider custom Base URL & transparent AI gateway overrides**:
+  - Added non-destructive **Endpoint / Proxy Override** support in `/hub` (both TUI and Desktop) for official catalog providers (`google`, `openai`, `anthropic`, `deepseek`, `xai`, `openrouter`, etc.) without overwriting native provider packages or full model catalogs.
+  - Applies universal, vendor-agnostic protocol suffix rules (`google` idempotently ensures `/v1beta`, `anthropic` idempotently ensures `/v1`, OpenAI-family paths preserved cleanly) consistently across live generation, background slot adapters, and connectivity probing; stores sensitive gateway headers (e.g. `cf-aig-authorization`, `x-gateway-token`) in the secure credential store or embedded `{env:VAR}` templates, defaults custom OpenAI/xAI endpoints to HTTP transport instead of WebSocket, and offers one-click Reset to Official Default.
+- **`oh-story` `v0.14.0+` sync & decoupled native writing tools**:
+  - Synced `zenstory-ai/oh-story` `v0.14.0+` (`f557d99`, 62 empirical genre packs: 38 long-form + 24 short-form with v2.1 archetypes, 14 skills, 7 subagents, 383 bundled template files; excluded upstream standalone web dashboard), updated canonical attribution in `NOTICE`, and aligned all 27 overlay targets with SillyTavern CCv3 cards, lorebooks, and MVU state.
+  - Upgraded native TS tools (`story_ai_patterns`, `story_chapter_check`, `story_outline_view`) with decoupled `long` vs `short` pattern profiles, calm-simile (`平静比喻腔`) detection, dialectic-hedging/quote-emphasis rules, multi-line `【...】` panel masking/counting, and chapter outline contract verification.
+- **Multi-format & idempotent incremental `opentrope import-manuscript`**:
+  - Added zero-dependency `.epub` (OPF spine order) and `.docx` (`word/document.xml` heading/outline-level) parsers, automatic `UTF-8`/`UTF-16`/`GBK`/`GB18030` decoding (`--encoding auto|utf-8|gb18030`), base64 upload support for Desktop/remote servers, and smart idempotent incremental import (skipping existing chapters by default, `--append`, `--from-chapter <n>`, and non-destructive incremental `chapter-extractor` extraction that never overwrites existing user-edited character cards).
+- **Curated Dec 21–23 upstream OpenCode fixes**:
+  - Ported 21 clean upstream TS runtime fixes including single-pass `{env:...}`/`{file:...}` substitution, command-argument text safety, non-Git workspace file search, Windows default shell alias resolution, Anthropic `schema_enforcement_failed` stream handling, `@skill-id` direct attachment without popup, and client SSE live replay preservation.
+
 ## [0.1.0-alpha.4] - 2026-12-19
 
 ### Added
@@ -76,6 +96,7 @@ Initial public alpha release of OpenTrope (`AGPL-3.0-only`), an open-source AI w
 - **Packaging & CI/release pipelines**: Cross-platform npm distribution (`opentrope` and `@opentrope/cli-*` platform packages for macOS arm64/x64, Linux x64/arm64, and Windows x64), local pack dry-run verification, GitHub Actions CI, and npm trusted-publishing release workflow.
 - **Automated verification**: Unit and integration test suites across all OpenTrope packages plus a scripted mock-provider full-chain end-to-end suite (`bun run test:e2e`).
 
+[0.1.0-beta.1]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-beta.1
 [0.1.0-alpha.4]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.3
 [0.1.0-alpha.2]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.2
