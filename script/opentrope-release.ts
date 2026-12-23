@@ -144,7 +144,7 @@ export async function checkOidcPublishingEnvironment(options: { execute: boolean
   return problems
 }
 
-export const DEFAULT_VERIFY_TIMEOUT_MS = 360_000
+export const DEFAULT_VERIFY_TIMEOUT_MS = 600_000
 export const DEFAULT_VERIFY_BASE_DELAY_MS = 2_000
 export const DEFAULT_VERIFY_MAX_DELAY_MS = 15_000
 
@@ -288,8 +288,9 @@ async function checkRegistryPackageVersion(
 
 /**
  * Post-publish verification loop: polls EVERY published package concurrently within a shared
- * wait window (~6 minutes by default, covering npm's 300-second Cloudflare CDN cache) using
- * cache-busted direct version and dist-tags queries, and aborts if any package fails to materialize.
+ * wait window (~10 minutes by default, covering npm's async indexing on multi-hundred-file packages
+ * and Cloudflare CDN cache propagation) using cache-busted direct version and dist-tags queries,
+ * and aborts if any package fails to materialize.
  */
 export async function verifyPublishedPackages(
   packages: ReadonlyArray<{ readonly name: string; readonly version: string }>,

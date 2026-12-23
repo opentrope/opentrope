@@ -975,8 +975,8 @@ describe("P2-9 + P2-10: Variable patch/undo service, release registry verificati
     expect(undone.variables.affinity).toBeUndefined()
   })
 
-  test("verifyPublishedPackages polls concurrently with cache-busted direct/dist-tags/packument checks over a 6-minute window", async () => {
-    expect(DEFAULT_VERIFY_TIMEOUT_MS).toBe(360_000)
+  test("verifyPublishedPackages polls concurrently with cache-busted direct/dist-tags/packument checks over a 10-minute window", async () => {
+    expect(DEFAULT_VERIFY_TIMEOUT_MS).toBe(600_000)
 
     const seenQueries = new Map<string, string[]>()
     const pathCounts = new Map<string, number>()

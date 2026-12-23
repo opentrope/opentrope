@@ -295,6 +295,16 @@ async function compileExecutable(item: (typeof allTargets)[number]) {
   const release = process.env.BUN_COMPILE_RELEASE
   if (!release) return
 
+  if (
+    item.os === process.platform &&
+    item.arch === process.arch &&
+    !item.abi &&
+    item.avx2 !== false &&
+    release === `bun-v${Bun.version}`
+  ) {
+    return process.execPath
+  }
+
   const platform = item.os === "win32" ? "windows" : item.os
   const name = [
     "bun",
@@ -339,7 +349,11 @@ async function compileExecutable(item: (typeof allTargets)[number]) {
     await rm(archive)
     throw new Error(`Checksum mismatch for ${name}.zip in Bun release ${release}`)
   }
-  await $`unzip -oq ${archive} -d ${cache}`
+  if (process.platform === "win32") {
+    await $`tar -xf ${archive} -C ${cache}`
+  } else {
+    await $`unzip -oq ${archive} -d ${cache}`
+  }
   await rm(archive)
   return executable
 }
