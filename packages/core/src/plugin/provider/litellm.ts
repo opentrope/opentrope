@@ -521,7 +521,7 @@ function signIn(http: HttpClient.HttpClient, app: App.Info, root: string | undef
           response.writeHead(400, { "Content-Type": "text/html" }).end(OauthCallbackPage.error("Invalid OAuth state"))
           return
         }
-        const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+        const error = url.searchParams.get("error_description") || url.searchParams.get("error")
         if (error) {
           response
             .writeHead(400, { "Content-Type": "text/html" })
