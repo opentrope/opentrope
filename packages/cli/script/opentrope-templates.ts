@@ -75,6 +75,16 @@ export function buildBundledOpenTropeTemplates(templatesRoot?: string): BundledT
     throw new Error(`OpenTrope templates bundle is missing required files (${missing.length}): ${missing.join(", ")}`)
   }
 
+  const forbidden = Object.keys(files).filter(
+    (relPath) =>
+      relPath.endsWith("dashboard-server.mjs") ||
+      relPath.startsWith("upstream/story/assets/") ||
+      relPath === "upstream/story/references/dashboard-and-update.md",
+  )
+  if (forbidden.length > 0) {
+    throw new Error(`OpenTrope templates bundle contains excluded ZenStory dashboard files: ${forbidden.join(", ")}`)
+  }
+
   const archive: BundledTemplatesArchive = {
     encoding: "gzip-json-base64",
     data: gzipSync(JSON.stringify(files), { level: 9 }).toString("base64"),
@@ -90,9 +100,9 @@ export function buildBundledOpenTropeTemplates(templatesRoot?: string): BundledT
   if (catalog.agents.length !== expectedSubagents.length) {
     throw new Error(`Bundled TemplateLoader returned ${catalog.agents.length} subagents, expected ${expectedSubagents.length}`)
   }
-  if (catalog.longGenres.length === 0 || catalog.shortGenres.length === 0 || catalog.references.length === 0) {
+  if (catalog.longGenres.length < 38 || catalog.shortGenres.length < 24 || catalog.references.length === 0) {
     throw new Error(
-      `Bundled TemplateLoader catalog is incomplete (longGenres=${catalog.longGenres.length}, shortGenres=${catalog.shortGenres.length}, references=${catalog.references.length})`,
+      `Bundled TemplateLoader catalog is incomplete (longGenres=${catalog.longGenres.length}, shortGenres=${catalog.shortGenres.length}, references=${catalog.references.length}; expected >=38 long + >=24 short)`,
     )
   }
   for (const agent of expectedSubagents) {

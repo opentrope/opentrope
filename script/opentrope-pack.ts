@@ -140,6 +140,24 @@ async function validateStagedStoryCoreTemplates(stageDir: string, pkgName: strin
       `${pkgName}: expected ${REQUIRED_OH_STORY_SKILLS.length} staged SKILL.md files under templates/oh-story/upstream/, found ${discoveredSkillCount}`,
     )
   }
+
+  const longGenreFiles = (
+    await readdir(path.join(upstreamRoot, "story-long-write", "references", "genre-styles"))
+  ).filter((name) => name.endsWith(".md"))
+  const shortGenreFiles = (
+    await readdir(path.join(upstreamRoot, "story-short-write", "references", "genre-styles"))
+  ).filter((name) => name.endsWith(".md"))
+  if (longGenreFiles.length < 38 || shortGenreFiles.length < 24) {
+    throw new Error(
+      `${pkgName}: expected >=38 long and >=24 short genre packs in staged templates/oh-story/upstream/, found ${longGenreFiles.length} long + ${shortGenreFiles.length} short`,
+    )
+  }
+  if (
+    (await fileExists(path.join(upstreamRoot, "story", "scripts", "dashboard-server.mjs"))) ||
+    (await fileExists(path.join(upstreamRoot, "story", "assets")))
+  ) {
+    throw new Error(`${pkgName}: staged templates/oh-story/upstream/ must not include excluded ZenStory dashboard files`)
+  }
 }
 
 function validatePackedStoryCoreTemplates(packedFiles: readonly string[], pkgName: string): void {
@@ -153,6 +171,26 @@ function validatePackedStoryCoreTemplates(packedFiles: readonly string[], pkgNam
     throw new Error(
       `${pkgName}: expected ${REQUIRED_OH_STORY_SKILLS.length} packed SKILL.md files under templates/oh-story/upstream/, found ${packedSkillFiles.length}`,
     )
+  }
+  const packedLongGenres = packedFiles.filter((file) =>
+    /^templates\/oh-story\/upstream\/story-long-write\/references\/genre-styles\/[^/]+\.md$/.test(file),
+  )
+  const packedShortGenres = packedFiles.filter((file) =>
+    /^templates\/oh-story\/upstream\/story-short-write\/references\/genre-styles\/[^/]+\.md$/.test(file),
+  )
+  if (packedLongGenres.length < 38 || packedShortGenres.length < 24) {
+    throw new Error(
+      `${pkgName}: expected >=38 long and >=24 short packed genre packs, found ${packedLongGenres.length} long + ${packedShortGenres.length} short`,
+    )
+  }
+  const forbiddenPacked = packedFiles.filter(
+    (file) =>
+      file.endsWith("dashboard-server.mjs") ||
+      file.startsWith("templates/oh-story/upstream/story/assets/") ||
+      file === "templates/oh-story/upstream/story/references/dashboard-and-update.md",
+  )
+  if (forbiddenPacked.length > 0) {
+    throw new Error(`${pkgName}: npm pack output includes excluded ZenStory dashboard files: ${forbiddenPacked.join(", ")}`)
   }
 }
 

@@ -105,6 +105,8 @@ describe("Built-in Subagent & Skill Registries", () => {
     const catalog = bundledLoader.listAvailableTemplates()
     expect(catalog.skills.length).toBe(14)
     expect(catalog.agents.length).toBe(7)
+    expect(catalog.longGenres.length).toBe(38)
+    expect(catalog.shortGenres.length).toBe(24)
     expect(catalog.longGenres).toContain("通用长篇.md")
     expect(catalog.shortGenres).toContain("通用短篇.md")
     expect(catalog.references.length).toBeGreaterThan(0)

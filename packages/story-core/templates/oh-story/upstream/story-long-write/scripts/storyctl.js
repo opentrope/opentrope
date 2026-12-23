@@ -13,6 +13,7 @@ const path = require('node:path');
 
 const core = require('./wordcount_core.js');
 const tracking = require('./tracking_commit.js');
+const { usesRelaxedParagraphs } = require('./long_write_utils.js');
 
 const {
   MEASUREMENT_SCHEMA,
@@ -272,6 +273,84 @@ function proseBalance(text) {
       narr_conn_per_1k: HUMAN_NARR_CONN_PER_1K,
       tc_ba_ratio: HUMAN_TC_BA_RATIO,
     },
+  };
+}
+
+function stripHtmlCommentsLine(line, inComment) {
+  let result = '';
+  let pos = 0;
+  let commenting = inComment;
+  while (pos < line.length) {
+    if (commenting) {
+      const end = line.indexOf('-->', pos);
+      if (end < 0) return { text: result, inComment: true };
+      pos = end + 3;
+      commenting = false;
+    } else {
+      const start = line.indexOf('<!--', pos);
+      if (start < 0) {
+        result += line.slice(pos);
+        break;
+      }
+      result += line.slice(pos, start);
+      pos = start + 4;
+      commenting = true;
+    }
+  }
+  return { text: result, inComment: commenting };
+}
+
+function paragraphRhythm(text, project = null) {
+  const relaxedGenre = usesRelaxedParagraphs(project);
+  const rawLines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const paras = [];
+  let inComment = false;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const stripped = stripHtmlCommentsLine(rawLines[i], inComment);
+    const ln = stripped.text;
+    inComment = stripped.inComment;
+    const trimmed = ln.trim();
+    if (!trimmed || /^#{1,6}\s/.test(trimmed) || /^-{3,}$/.test(trimmed) || /^[…·.\-—~*=]{2,}$/.test(trimmed)) continue;
+    const len = Array.from(trimmed).filter((ch) => !/\s/u.test(ch)).length;
+    if (len > 0) paras.push({ line: i + 1, len });
+  }
+  if (!paras.length) {
+    return {
+      paragraph_count: 0,
+      avg_chars: null,
+      short_30_ratio: null,
+      heavy_lines: [],
+      relaxed_genre: relaxedGenre,
+      advisory: null,
+    };
+  }
+  const totalChars = paras.reduce((sum, p) => sum + p.len, 0);
+  const avgChars = Number((totalChars / paras.length).toFixed(1));
+  const short30Count = paras.filter((p) => p.len <= 30).length;
+  const short30Ratio = Number((short30Count / paras.length).toFixed(3));
+  const heavyThreshold = relaxedGenre ? 65 : 55;
+  const heavyLines = paras
+    .filter((p) => p.len >= heavyThreshold)
+    .sort((a, b) => b.len - a.len || a.line - b.line)
+    .slice(0, 6)
+    .map((p) => p.line)
+    .sort((a, b) => a - b);
+  const avgLimit = relaxedGenre ? 46 : 36;
+  const shortFloor = relaxedGenre ? 0.30 : 0.48;
+  const isHeavy = paras.length >= 8 && totalChars >= 800 && (avgChars > avgLimit || short30Ratio < shortFloor);
+  const lineHint = heavyLines.length ? `，建议优先拆短第 ${heavyLines.join('、')} 行等较长段落` : '，建议把多动作混在一起的长段按动作、对话和反应拆短';
+  return {
+    paragraph_count: paras.length,
+    avg_chars: avgChars,
+    short_30_ratio: short30Ratio,
+    heavy_lines: heavyLines,
+    relaxed_genre: relaxedGenre,
+    advisory: isHeavy
+      ? {
+          code: 'heavy-paragraphs',
+          message: `段落偏厚（均长 ${avgChars} 字，≤30字短段 ${Math.round(short30Ratio * 100)}%）${lineHint}，更贴近手机竖屏阅读节奏。`,
+        }
+      : null,
   };
 }
 
@@ -580,6 +659,7 @@ function chapterCheck(project, chapter, authorRange = null) {
     };
   }
   const balance = proseBalance(body);
+  const rhythm = paragraphRhythm(body, project);
   const warnings = [];
   if (balance.advisory) {
     warnings.push({
@@ -598,6 +678,7 @@ function chapterCheck(project, chapter, authorRange = null) {
     review_required_items: reviewItems,
     fragmentation: fragmentation(body),
     prose_balance: balance,
+    paragraph_rhythm: rhythm,
     compression,
     state_revision: state ? state.state_revision : null,
     tracking_committed: state ? state.last_committed_chapter >= chapter : false,
@@ -889,6 +970,10 @@ function plainReport(result) {
       (med !== null && med !== undefined && med < shortest);
     const tail = choppy ? '。偏碎：同一个动作或同一层意思的几句可以接成一句、并成一段。' : '。';
     lines.push(`这章碎不碎（只作参考，不拦）：${parts.join('，')}${tail}`);
+  }
+  const rhythm = result.paragraph_rhythm || {};
+  if (rhythm.advisory && rhythm.advisory.message) {
+    lines.push(`分段节奏提醒（只作参考，不拦）：${rhythm.advisory.message}`);
   }
   const balance = result.prose_balance || {};
   const actRatio = balance.body_action_sentence_ratio;
@@ -1241,6 +1326,7 @@ module.exports = {
   _hooks,
   fragmentation,
   proseBalance,
+  paragraphRhythm,
   deslopSkipped,
   checkBlockingQuality,
   checkStatus,

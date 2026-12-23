@@ -6,28 +6,39 @@
  */
 
 import { describe, expect, test } from "bun:test"
-import * as crypto from "node:crypto"
-import * as fs from "node:fs"
-import * as os from "node:os"
-import * as path from "node:path"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import {
+  AI_PATTERN_SIGNAL_INDEX,
+  LONG_AI_PATTERN_PROFILE,
   PLATFORM_WORDCOUNT_BANDS,
+  SHORT_AI_PATTERN_PROFILE,
   TemplateLoader,
   analyzeParagraphRhythm,
   checkAndNormalizePunctuation,
   checkChapterFile,
   checkChapterText,
   checkDiskIntegrity,
+  countClosedPanels,
   countVisibleChars,
   detectAiPatterns,
+  detectAiPatternsFile,
   detectDuplicateHeadings,
   evaluateWordcount,
   executeOutlineViewArgs,
+  extractOutlineChapterSlice,
+  formatAiPatternsSummaryLine,
   formatChapterCheckPlain,
   listBuiltinSkillFiles,
   listSkillDefinitions,
   listSubagentDefinitions,
+  parseOutlineWordcountMetric,
+  parseOutlineWordcountRange,
+  parseOutlineWordcountTarget,
   parseVolumeOutline,
+  verifyChapterOutlineContract,
   viewVolumeOutline,
 } from "../src/index.ts"
 import { syncOhStory } from "../../../script/sync-oh-story.ts"
@@ -42,19 +53,27 @@ function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
 }
 
 describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
-  test("verifies verbatim upstream manifest, SHA-256 integrity, MIT license, all 22 long + 14 short genres", () => {
+  test("verifies verbatim upstream manifest, SHA-256 integrity, MIT license, all 38 long + 24 short genres, and zero dashboard files", () => {
     const loader = new TemplateLoader()
     expect(loader.hasUpstreamLayout()).toBe(true)
 
     const manifest = loader.getUpstreamManifest()
     expect(manifest).not.toBeNull()
-    expect(manifest!.upstream.name).toBe("oh-story-claudecode")
-    expect(manifest!.upstream.repo).toBe("https://github.com/zenstory-ai/oh-story-claudecode")
+    expect(manifest!.upstream.name).toBe("oh-story")
+    expect(manifest!.upstream.repo).toBe("https://github.com/zenstory-ai/oh-story")
     expect(manifest!.upstream.license).toBe("MIT")
-    expect(manifest!.upstream.version).toBe("0.13.0")
+    expect(manifest!.upstream.version).toBe("0.14.0")
     expect(manifest!.skillDirs.length).toBe(14)
     expect(manifest!.fileCount).toBe(Object.keys(manifest!.files).length)
-    expect(manifest!.fileCount).toBeGreaterThanOrEqual(320)
+    expect(manifest!.fileCount).toBeGreaterThanOrEqual(340)
+
+    // Verify excluded ZenStory standalone dashboard files are NEVER vendored
+    const upstreamFiles = Object.keys(manifest!.files)
+    expect(upstreamFiles.some((f) => f.endsWith("dashboard-server.mjs"))).toBe(false)
+    expect(upstreamFiles.some((f) => f.startsWith("story/assets/"))).toBe(false)
+    expect(upstreamFiles.includes("story/references/dashboard-and-update.md")).toBe(false)
+    expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "story", "scripts", "dashboard-server.mjs"))).toBe(false)
+    expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "story", "assets"))).toBe(false)
 
     // Verify upstream/LICENSE.MIT exists and every manifest file matches exact SHA-256 on disk
     expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "LICENSE.MIT"))).toBe(true)
@@ -67,22 +86,31 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
       expect(buf.byteLength).toBe(meta.bytes)
     }
 
-    // Verify full genre catalog: 22 long + 14 short
+    // Verify full v0.14.0+ empirical genre catalog: 38 long + 24 short = 62 genre packs
     const catalog = loader.listAvailableTemplates()
     expect(catalog.agents.length).toBe(7)
     expect(catalog.skills.length).toBe(14)
-    expect(catalog.longGenres.length).toBe(22)
-    expect(catalog.shortGenres.length).toBe(14)
+    expect(catalog.longGenres.length).toBe(38)
+    expect(catalog.shortGenres.length).toBe(24)
+    expect(catalog.longGenres.length + catalog.shortGenres.length).toBe(62)
     expect(catalog.longGenres).toContain("都市脑洞系统.md")
     expect(catalog.longGenres).toContain("古言宅斗重生.md")
+    expect(catalog.longGenres).toContain("刑侦探案悬疑.md")
+    expect(catalog.longGenres).toContain("历史脑洞天幕.md")
     expect(catalog.longGenres).toContain("通用长篇.md")
     expect(catalog.shortGenres).toContain("追妻火葬场.md")
     expect(catalog.shortGenres).toContain("悬疑.md")
+    expect(catalog.shortGenres).toContain("规则民俗怪谈.md")
+    expect(catalog.shortGenres).toContain("男频历史架空.md")
     expect(catalog.shortGenres).toContain("通用短篇.md")
 
-    // Load specific genres & fallback
-    expect(loader.loadGenrePack("long", "都市脑洞系统").content.length).toBeGreaterThan(500)
-    expect(loader.loadGenrePack("short", "追妻火葬场").content.length).toBeGreaterThan(500)
+    // Load every single one of the 62 genre packs cleanly & verify fallback
+    for (const genreFile of catalog.longGenres) {
+      expect(loader.loadGenrePack("long", genreFile).content.length).toBeGreaterThan(300)
+    }
+    for (const genreFile of catalog.shortGenres) {
+      expect(loader.loadGenrePack("short", genreFile).content.length).toBeGreaterThan(300)
+    }
     expect(loader.loadGenrePack("long", "不存在的冷门题材").content).toContain("通用长篇")
     expect(loader.loadGenrePack("short", "不存在的短篇题材").content).toContain("通用短篇")
   })
@@ -159,15 +187,34 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
       expect(entry.attribution).toBe("oh-story-claudecode (MIT)")
     }
 
+    const storySkill = entries.find((e) => e.id === "story")!
+    expect(storySkill.content).toContain("dashboard-server.mjs")
+    expect(storySkill.content).toContain("/workbench")
+    expect(storySkill.content).toContain("Story Workbench")
+
     const shortWrite = entries.find((e) => e.id === "story-short-write")!
     expect(shortWrite.content).toContain("三单文件")
     expect(shortWrite.content).toContain("严禁创建")
+    expect(shortWrite.content).toContain("24 套")
 
     const longAnalyze = entries.find((e) => e.id === "story-long-analyze")!
     expect(longAnalyze.content).toContain("extensions.opentrope.archetype")
+    expect(longAnalyze.content).toContain("三层同轴诊断")
 
     const importSkill = entries.find((e) => e.id === "story-import")!
     expect(importSkill.content).toContain(".jsonl")
+    expect(importSkill.content).toContain(".epub")
+    expect(importSkill.content).toContain(".docx")
+    expect(importSkill.content).toContain("GB18030")
+    expect(importSkill.content).toContain("--append")
+
+    const reviewSkill = entries.find((e) => e.id === "story-review")!
+    expect(reviewSkill.content).toContain("3 位正交子代理")
+    expect(reviewSkill.content).toContain("只诊不改")
+
+    const deslopSkill = entries.find((e) => e.id === "story-deslop")!
+    expect(deslopSkill.content).toContain("平静比喻腔")
+    expect(deslopSkill.content).toContain("ai-patterns-long")
   })
 })
 
@@ -201,7 +248,8 @@ describe("Upstream Sync & Overlay Conflict Detector (script/sync-oh-story.ts)", 
       expect(cleanReport.conflicts).toEqual([])
       expect(cleanReport.unchangedCount).toBeGreaterThanOrEqual(320)
 
-      // 2. Introduce changes: modify overlaid skill, modify non-overlaid genre, remove overlaid agent, add new file
+      // 2. Introduce changes: modify overlaid skill, modify non-overlaid genre, remove overlaid agent, add new file,
+      //    plus place excluded dashboard-server.mjs & story/assets/ files to verify sync filters them out.
       const overlaidSkillPath = path.join(mockUpstream, "story-long-write", "SKILL.md")
       fs.appendFileSync(overlaidSkillPath, "\n<!-- upstream simulated update -->\n", "utf-8")
       fs.appendFileSync(
@@ -212,7 +260,21 @@ describe("Upstream Sync & Overlay Conflict Detector (script/sync-oh-story.ts)", 
       fs.rmSync(
         path.join(mockUpstream, "story-setup", "references", "templates", "agents", "narrative-writer.md"),
       )
+      fs.mkdirSync(path.join(mockUpstream, "story", "references"), { recursive: true })
       fs.writeFileSync(path.join(mockUpstream, "story", "references", "new-upstream-doc.md"), "# New Doc\n", "utf-8")
+      fs.writeFileSync(
+        path.join(mockUpstream, "story", "references", "dashboard-and-update.md"),
+        "# Excluded Dashboard Doc\n",
+        "utf-8",
+      )
+      fs.mkdirSync(path.join(mockUpstream, "story", "scripts"), { recursive: true })
+      fs.writeFileSync(
+        path.join(mockUpstream, "story", "scripts", "dashboard-server.mjs"),
+        "console.log('should never be synced')\n",
+        "utf-8",
+      )
+      fs.mkdirSync(path.join(mockUpstream, "story", "assets"), { recursive: true })
+      fs.writeFileSync(path.join(mockUpstream, "story", "assets", "index.html"), "<html></html>\n", "utf-8")
 
       // Dry-run flags exact diff & 2 overlay conflicts without mutating disk
       const dryReport = syncOhStory({
@@ -237,7 +299,7 @@ describe("Upstream Sync & Overlay Conflict Detector (script/sync-oh-story.ts)", 
       // Verify dry-run did not mutate target
       expect(fs.existsSync(path.join(targetRoot, "upstream", "story", "references", "new-upstream-doc.md"))).toBe(false)
 
-      // 3. Apply sync updates upstream/ + manifest.json
+      // 3. Apply sync updates upstream/ + manifest.json (and excludes dashboard artifacts)
       const appliedReport = syncOhStory({
         source: mockUpstream,
         targetRoot,
@@ -247,6 +309,11 @@ describe("Upstream Sync & Overlay Conflict Detector (script/sync-oh-story.ts)", 
       })
       expect(appliedReport.applied).toBe(true)
       expect(fs.existsSync(path.join(targetRoot, "upstream", "story", "references", "new-upstream-doc.md"))).toBe(true)
+      expect(fs.existsSync(path.join(targetRoot, "upstream", "story", "scripts", "dashboard-server.mjs"))).toBe(false)
+      expect(fs.existsSync(path.join(targetRoot, "upstream", "story", "assets", "index.html"))).toBe(false)
+      expect(fs.existsSync(path.join(targetRoot, "upstream", "story", "references", "dashboard-and-update.md"))).toBe(
+        false,
+      )
 
       // Follow-up dry-run is now clean
       const afterReport = syncOhStory({
@@ -370,6 +437,91 @@ describe("Deterministic Tool 1: outline-view.ts (Segmented Volume Outline Reader
       expect(cliCh.ok).toBe(true)
       expect(cliCh.resolvedUnit).toBe("L1-02")
     })
+  })
+
+  test("verifies chapter outline contract (wordcount_core & check-outline-contract v0.14.0+ parity)", () => {
+    const validOutline = [
+      "## 细纲（第 3 章）",
+      "",
+      "### 第 3 章：夜查盐仓",
+      "- 核心事件：陈安潜入官盐仓拿到假印契",
+      "- 字数目标：约 2,300 字",
+      "- 字数范围：2000-2600",
+      "- 字数口径：visible_chars_v1",
+      "- 属于哪段剧情：L1-01",
+      "- 目标情绪：压抑提防 → 掌握反杀把柄后的冷硬痛快",
+      "- 主角目标/关键选择：冒险留底账副本而不当场打草惊蛇",
+      "- 章首钩子：更夫脚步停在门外三步",
+      "- 爽点：反手偷换真假火漆印",
+      "",
+      "#### 这章怎么走",
+      "- 起因：翻墙进院",
+      "- 发展：撬开暗格",
+      "- 转折：掌柜提前回仓",
+      "- 高潮：借灯影掉包印契",
+      "- 结尾：账册最后一页写着县令私章",
+      "",
+      "#### 情节安排",
+      "- 主线推进：坐实盐税贪墨链条",
+      "",
+      "#### 人物关系和出场顺序",
+      "- 陈安、盐仓管事",
+      "",
+      "#### 情节细化",
+      "| # | 情节点 | 作用 |",
+      "|---|---|---|",
+      "| 1 | 摸进西侧账房 | 发现双份印模 |",
+    ].join("\n")
+
+    expect(parseOutlineWordcountTarget(validOutline)).toEqual({
+      status: "ok",
+      value: 2300,
+      raw: ["约 2,300 字"],
+    })
+    expect(parseOutlineWordcountRange(validOutline)).toEqual({
+      status: "ok",
+      value: { min: 2000, max: 2600 },
+      raw: ["2000-2600"],
+    })
+    expect(parseOutlineWordcountMetric(validOutline).ok).toBe(true)
+
+    const passReport = verifyChapterOutlineContract(validOutline, { strict: true })
+    expect(passReport.ok).toBe(true)
+    expect(passReport.status).toBe("pass")
+    expect(passReport.wordcount?.target).toBe(2300)
+
+    // Hollow intent fields & bad metric trigger blocking failures
+    const badOutline = [
+      "### 第 4 章：空壳细纲",
+      "- 目标情绪：[待补充]",
+      "- 主角目标/关键选择：{填写选择}",
+      "- 字数目标：2200 字",
+      "- 字数口径：bad_metric",
+    ].join("\n")
+    const failReport = verifyChapterOutlineContract(badOutline)
+    expect(failReport.ok).toBe(false)
+    expect(failReport.hardFailures.map((c) => c.id).sort()).toEqual([
+      "outline.intent-fields-substantive",
+      "outline.wordcount-target",
+    ])
+
+    // Range outline chapter slice extraction
+    const rangeOutline = [
+      "## 第 1 章：起始",
+      "- 字数目标：2200",
+      "- 目标情绪：紧张到松气",
+      "- 主角目标/关键选择：先稳住债主",
+      "## 第 2 章：反击",
+      "- 字数目标：2400",
+      "- 目标情绪：压抑到爆发",
+      "- 主角目标/关键选择：亮出旧契约",
+    ].join("\n")
+    const slice2 = extractOutlineChapterSlice(rangeOutline, 2)
+    expect(slice2).toContain("反击")
+    expect(slice2).not.toContain("起始")
+    const rangeReport = verifyChapterOutlineContract(rangeOutline, { chapter: 2, fromRangeFile: true })
+    expect(rangeReport.ok).toBe(true)
+    expect(rangeReport.wordcount?.target).toBe(2400)
   })
 })
 
@@ -585,5 +737,100 @@ describe("Deterministic Tool 3: ai-patterns.ts (AI-Slop, Banned-Words & Degenera
     const unified = checkChapterText(skippedText, { target: 40 })
     expect(unified.status).toBe("blocked")
     expect(unified.blockingIssues.some((b) => b.type === "meta-leak")).toBe(true)
+  })
+
+  test("distinguishes decoupled long vs short profiles, catches calm-simile, dialectic hedging, multi-line panels, and near-repeat", () => {
+    expect(LONG_AI_PATTERN_PROFILE.notIsAdvisoryMinHits).toBe(1)
+    expect(SHORT_AI_PATTERN_PROFILE.notIsAdvisoryMinHits).toBe(3)
+    expect(LONG_AI_PATTERN_PROFILE.emDash.reviewMinHits).toBe(8)
+    expect(SHORT_AI_PATTERN_PROFILE.emDash.allowReviewRequired).toBe(false)
+    expect(AI_PATTERN_SIGNAL_INDEX["calm-simile"].tier).toBe("tier1A_template")
+    expect(AI_PATTERN_SIGNAL_INDEX["dialectic-hedging-tic"].tier).toBe("tier1A_template")
+
+    // 1. Long vs short noise floor separation (single voice-contrast + single not-is)
+    const singleHitText = [
+      "这根本不是误会，而是早有预谋。",
+      "她声音不大，却稳稳钉住了全场。",
+      "说完她转身推门离开。",
+    ].join("\n")
+    const longSingle = detectAiPatterns(singleHitText, { format: "long" })
+    expect(longSingle.mode).toBe("long")
+    expect(longSingle.findings.some((f) => f.type === "not-is-comparison")).toBe(true)
+    expect(longSingle.findings.some((f) => f.type === "voice-contrast")).toBe(true)
+
+    const shortSingle = detectAiPatterns(singleHitText, { format: "short" })
+    expect(shortSingle.mode).toBe("short")
+    expect(shortSingle.findings.some((f) => f.type === "not-is-comparison")).toBe(false)
+    expect(shortSingle.findings.some((f) => f.type === "voice-contrast")).toBe(false)
+
+    // 2. Calm-simile (平静比喻腔): 1 hit -> advisory, 2 hits -> review_required; natural scenery exempt
+    const calmOne = "她语气平静得好像在讨论明天的早饭。\n"
+    const calmOneReport = detectAiPatterns(calmOne, { mode: "long" })
+    const calmOneHit = calmOneReport.findings.find((f) => f.type === "calm-simile")
+    expect(calmOneHit).toBeDefined()
+    expect(calmOneHit!.severity).toBe("advisory")
+
+    const calmTwo = [
+      "她语气平静得好像在讨论明天的早饭。",
+      "他神色平淡，像是在菜市场挑一根萝卜。",
+    ].join("\n")
+    const calmTwoReport = detectAiPatterns(calmTwo, { mode: "long" })
+    const calmTwoHits = calmTwoReport.findings.filter((f) => f.type === "calm-simile")
+    expect(calmTwoHits.length).toBe(2)
+    expect(calmTwoHits.every((h) => h.severity === "review_required")).toBe(true)
+
+    const sceneryCalm = "夜风散去后，湖面平静得像一面铜镜。\n"
+    expect(detectAiPatterns(sceneryCalm, { mode: "long" }).findings.some((f) => f.type === "calm-simile")).toBe(false)
+
+    // 3. Multi-line 【...】 status panel counting & masking
+    const panelDoc = [
+      "## 第1章 系统唤醒",
+      "【个人属性面板",
+      "宿主：陈安！",
+      "骨节分明的大手等级：满级！",
+      "换言之：不可否认的是面板里自带公文词！",
+      "战力：9999！",
+      "状态：激活！】",
+      "陈安关掉眼前的淡蓝色面板，把半截凉透的馒头塞进嘴里。",
+    ].join("\n")
+    expect(countClosedPanels(panelDoc)).toBe(1)
+    const panelReport = detectAiPatterns(panelDoc, { mode: "long" })
+    expect(panelReport.panelCount).toBe(1)
+    // Masked multi-line panel contents must NOT trigger romance/dialectic findings
+    expect(panelReport.findings.some((f) => f.type === "romance-cliche-tic")).toBe(false)
+    expect(panelReport.findings.some((f) => f.type === "dialectic-hedging-tic")).toBe(false)
+
+    // 4. Dialectic hedging outside panels IS detected
+    const dialecticDoc = [
+      "与其说他在求情，不如说他在拖延时间。",
+      "换言之，这笔账从一开始就算不平。",
+    ].join("\n")
+    const dialecticReport = detectAiPatterns(dialecticDoc, { mode: "long" })
+    expect(dialecticReport.findings.some((f) => f.type === "dialectic-hedging-tic")).toBe(true)
+    expect(formatAiPatternsSummaryLine(dialecticReport)).toContain("dialectic-hedging-tic:1")
+
+    // 5. Updated degeneration: everyday role words exempt, non-book-world `系统` no longer exempts meta-leak, near-repeat caught
+    const realWorldRole = "今晚的主角还没到场，读者现场提问的声音已经响成一片。\n"
+    expect(detectAiPatterns(realWorldRole, { mode: "long" }).findings.some((f) => f.type === "meta-leak")).toBe(false)
+
+    const urbanSystemMeta = "监控系统刚刚重启，本章的伏笔马上就会揭晓。\n"
+    expect(detectAiPatterns(urbanSystemMeta, { mode: "long" }).findings.some((f) => f.type === "meta-leak")).toBe(true)
+
+    const nearRepeatDoc = [
+      "陈安把铜印放在桌角，手指轻轻叩了三下木板，院外风声顿止。",
+      "掌柜端着一壶凉茶从后堂走出来，抬头扫了一眼窗棂。",
+      "陈安把铜印放在桌角，手指轻轻叩了三下木板，院外风声顿止。",
+    ].join("\n")
+    expect(detectAiPatterns(nearRepeatDoc, { mode: "long" }).findings.some((f) => f.type === "near-repeat")).toBe(true)
+
+    // 6. Auto-inference from short-story file layout (`正文.md` + `题材与大纲.md`)
+    withTempDir("opentrope-short-auto-", (tmp) => {
+      fs.writeFileSync(path.join(tmp, "题材与大纲.md"), "# 题材\n", "utf-8")
+      const shortBodyPath = path.join(tmp, "正文.md")
+      fs.writeFileSync(shortBodyPath, singleHitText, "utf-8")
+      const autoReport = detectAiPatternsFile(shortBodyPath)
+      expect(autoReport.mode).toBe("short")
+      expect(autoReport.findings.some((f) => f.type === "voice-contrast")).toBe(false)
+    })
   })
 })

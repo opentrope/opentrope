@@ -2,20 +2,22 @@
  * @opentrope/story-core — Deterministic Chapter Quality, Wordcount, Punctuation & Integrity Checker
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * TypeScript replacement for oh-story's `storyctl.js chapter check`,
- * `wordcount_core.js`, and `normalize-punctuation.js`.
+ * TypeScript implementation synced with `zenstory-ai/oh-story` (MIT) v0.14.0+:
+ * `storyctl.js chapter check`, `wordcount_core.js`, and `normalize-punctuation.js`.
  * Performs deterministic platform word count bands (番茄/七猫/起点/晋江/短篇),
- * punctuation checks & optional auto-fix, duplicate heading detection,
- * vertical-screen paragraph rhythm (竖屏网感) metrics, and on-disk integrity checks.
+ * outline wordcount field parsing, punctuation checks & optional auto-fix,
+ * duplicate heading detection, vertical-screen paragraph rhythm (竖屏网感) metrics,
+ * and on-disk integrity checks.
  */
 
-import * as crypto from "node:crypto"
-import * as fs from "node:fs"
-import * as path from "node:path"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
 import {
   type AiPatternMode,
   type AiPatternReport,
   detectAiPatterns,
+  inferAiPatternMode,
   loadStyleWhitelist,
 } from "./ai-patterns.ts"
 
@@ -156,6 +158,8 @@ export interface DiskIntegrityResult {
 export interface ChapterCheckOptions {
   platform?: PlatformAlias
   mode?: AiPatternMode
+  /** Alias for `mode` ("long" | "short") matching book format terminology. */
+  format?: AiPatternMode
   target?: number
   authorRange?: { min: number; max: number } | null
   quoteMode?: QuoteMode
@@ -165,6 +169,23 @@ export interface ChapterCheckOptions {
   includeAiPatterns?: boolean
   expectedSha256?: string
   expectedChapterNumber?: number
+}
+
+export interface OutlineWordcountTargetParse {
+  status: "ok" | "missing" | "invalid" | "conflict"
+  value: number | null
+  raw: string[]
+}
+
+export interface OutlineWordcountRangeParse {
+  status: "ok" | "missing" | "invalid"
+  value: { min: number; max: number } | null
+  raw: string[]
+}
+
+export interface OutlineWordcountMetricParse {
+  ok: boolean
+  raw: string[]
 }
 
 export interface ChapterCheckReport {
@@ -213,6 +234,99 @@ const CHAPTER_HEADING_LINE_RE =
 
 const SHORT_PARAGRAPH_CHARS = 20
 const LONG_PARAGRAPH_CHARS = 100
+
+// Outline wordcount field grammar synced from oh-story `wordcount_core.js`
+const WORDCOUNT_METRIC_ID = "visible_chars_v1"
+const OUTLINE_NUMBER_SRC = "([1-9][0-9]{0,2}(?:[,，][0-9]{3})+|[1-9][0-9]*)"
+const OUTLINE_NOTE_SRC = "(?:[（(][^（）()]*[）)])?"
+const OUTLINE_TARGET_VALUE_RE = new RegExp(`^(?:约|大约)?[ \\t]*${OUTLINE_NUMBER_SRC}[ \\t]*字?(?:左右)?[ \\t]*${OUTLINE_NOTE_SRC}$`)
+const OUTLINE_RANGE_VALUE_RE = new RegExp(
+  `^${OUTLINE_NUMBER_SRC}[ \\t]*字?[ \\t]*(?:-|~|～|—|–|－|至|到)[ \\t]*${OUTLINE_NUMBER_SRC}[ \\t]*字?[ \\t]*${OUTLINE_NOTE_SRC}$`,
+)
+const OUTLINE_METRIC_VALUE_RE = new RegExp(`^([A-Za-z0-9_-]+)[ \\t]*${OUTLINE_NOTE_SRC}$`)
+const OUTLINE_HAS_DIGIT_RE = /[0-9０-９]/
+const OUTLINE_CHAPTER_SLICE_HEADING_RE = /^#{2,3}[ \t]*第[ \t]*(\d+)[ \t]*章(?:[：:\s]|$)/
+
+function extractOutlineFieldValues(text: string, label: string): string[] {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const pattern = new RegExp(
+    `^[ \\t>]*(?:[-*+][ \\t]*)?(?:\\*\\*)?${escaped}(?:\\*\\*)?[ \\t]*[:：][ \\t]*(.*?)[ \\t]*$`,
+    "gm",
+  )
+  const values: string[] = []
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    values.push(match[1]!.replace(/\*\*/g, "").trim())
+  }
+  return values
+}
+
+function parseFormattedNumber(raw: string): number {
+  return Number(raw.replace(/[,，]/g, ""))
+}
+
+export function parseOutlineWordcountTarget(text: string): OutlineWordcountTargetParse {
+  const normalized = normalizeNewlines(text).replace(/^\ufeff/, "")
+  const raws = extractOutlineFieldValues(normalized, "字数目标").filter((raw) => OUTLINE_HAS_DIGIT_RE.test(raw))
+  if (raws.length === 0) return { status: "missing", value: null, raw: raws }
+  const matches = raws.map((raw) => OUTLINE_TARGET_VALUE_RE.exec(raw))
+  if (!matches.every((m): m is RegExpExecArray => m !== null)) {
+    return { status: "invalid", value: null, raw: raws }
+  }
+  const values = [...new Set(matches.map((m) => parseFormattedNumber(m[1]!)))].sort((a, b) => a - b)
+  if (values.length !== 1) return { status: "conflict", value: null, raw: raws }
+  return { status: "ok", value: values[0]!, raw: raws }
+}
+
+export function parseOutlineWordcountRange(text: string): OutlineWordcountRangeParse {
+  const normalized = normalizeNewlines(text).replace(/^\ufeff/, "")
+  const raws = extractOutlineFieldValues(normalized, "字数范围").filter((raw) => OUTLINE_HAS_DIGIT_RE.test(raw))
+  if (raws.length === 0) return { status: "missing", value: null, raw: raws }
+  const matches = raws.map((raw) => OUTLINE_RANGE_VALUE_RE.exec(raw))
+  if (!matches.every((m): m is RegExpExecArray => m !== null)) {
+    return { status: "invalid", value: null, raw: raws }
+  }
+  const pairKeys = [...new Set(matches.map((m) => `${parseFormattedNumber(m[1]!)}:${parseFormattedNumber(m[2]!)}`))]
+  if (pairKeys.length !== 1) return { status: "invalid", value: null, raw: raws }
+  const [low, high] = pairKeys[0]!.split(":").map(Number)
+  if (low === undefined || high === undefined || low > high) {
+    return { status: "invalid", value: null, raw: raws }
+  }
+  return { status: "ok", value: { min: low, max: high }, raw: raws }
+}
+
+export function parseOutlineWordcountMetric(text: string): OutlineWordcountMetricParse {
+  const normalized = normalizeNewlines(text).replace(/^\ufeff/, "")
+  const raws = extractOutlineFieldValues(normalized, "字数口径")
+  const matches = raws.map((raw) => OUTLINE_METRIC_VALUE_RE.exec(raw))
+  const ok =
+    raws.length === 0 ||
+    (matches.every((m): m is RegExpExecArray => m !== null) &&
+      new Set(matches.map((m) => m[1]!)).size === 1 &&
+      matches[0]![1] === WORDCOUNT_METRIC_ID)
+  return { ok, raw: raws }
+}
+
+export function extractOutlineChapterSlice(text: string, chapter: number): string | null {
+  const lines = normalizeNewlines(text).replace(/^\ufeff/, "").split("\n")
+  let start = -1
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = OUTLINE_CHAPTER_SLICE_HEADING_RE.exec(lines[i]!)
+    if (match && Number(match[1]) === chapter) {
+      start = i
+      break
+    }
+  }
+  if (start === -1) return null
+  let end = lines.length
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (OUTLINE_CHAPTER_SLICE_HEADING_RE.test(lines[i]!)) {
+      end = i
+      break
+    }
+  }
+  return lines.slice(start, end).join("\n")
+}
 
 function normalizeNewlines(value: string): string {
   return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
@@ -1153,7 +1267,8 @@ export function checkChapterText(
   punctuationFixed = false,
 ): ChapterCheckReport {
   const platform = normalizePlatform(options.platform)
-  const mode: AiPatternMode = options.mode ?? (platform ? PLATFORM_WORDCOUNT_BANDS[platform].format : "long")
+  const mode: AiPatternMode =
+    options.mode ?? options.format ?? (platform ? PLATFORM_WORDCOUNT_BANDS[platform].format : inferAiPatternMode(text))
   const whitelist = options.whitelist ?? []
 
   const wordcount = evaluateWordcount(text, {
@@ -1315,7 +1430,17 @@ export function checkChapterFile(filePath: string, options: ChapterCheckOptions 
     }
   }
 
-  return checkChapterText(text, { ...options, whitelist }, integrity, punctuationFixed)
+  const resolvedMode: AiPatternMode | undefined =
+    options.mode ??
+    options.format ??
+    (normalizePlatform(options.platform) ? undefined : inferAiPatternMode(text, resolved))
+
+  return checkChapterText(
+    text,
+    { ...options, ...(resolvedMode ? { mode: resolvedMode } : {}), whitelist },
+    integrity,
+    punctuationFixed,
+  )
 }
 
 export function formatChapterCheckPlain(report: ChapterCheckReport): string {

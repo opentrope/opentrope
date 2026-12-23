@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "OpenTrope Tavern-adapted overlay patches layered over verbatim oh-story-claudecode (MIT) upstream files at load time.",
+  "description": "OpenTrope Tavern-adapted overlay patches layered over verbatim oh-story (formerly oh-story-claudecode, MIT) upstream files at load time.",
   "patches": [
     {
       "id": "agent-story-architect",

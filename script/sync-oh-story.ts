@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
- * OpenTrope — Upstream `oh-story-claudecode` Sync & Overlay Conflict Detector
+ * OpenTrope — Upstream `oh-story` (formerly `oh-story-claudecode`) Sync & Overlay Conflict Detector
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Syncs verbatim MIT methodology templates from `zenstory-ai/oh-story-claudecode`
+ * Syncs verbatim MIT methodology templates from `zenstory-ai/oh-story`
  * into `packages/story-core/templates/oh-story/upstream/` without ever mutating
  * upstream files in place, compares SHA-256 digests against `upstream/manifest.json`,
  * and flags conflicts whenever an added/modified/removed upstream file is targeted
@@ -13,13 +13,13 @@
  *   bun run script/sync-oh-story.ts --source <local-dir-or-git-url> [--dry-run] [--json] [--ref <git-ref>] [--target <dir>] [--fail-on-conflict]
  */
 
-import * as crypto from "node:crypto"
-import * as fs from "node:fs"
-import * as os from "node:os"
-import * as path from "node:path"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { spawnSync } from "node:child_process"
 
-export const UPSTREAM_REPO_URL = "https://github.com/zenstory-ai/oh-story-claudecode"
+export const UPSTREAM_REPO_URL = "https://github.com/zenstory-ai/oh-story"
 export const UPSTREAM_GIT_URL = `${UPSTREAM_REPO_URL}.git`
 
 export const UPSTREAM_SKILL_DIRS = [
@@ -39,8 +39,20 @@ export const UPSTREAM_SKILL_DIRS = [
   "story-short-write",
 ] as const
 
-export const IGNORED_BASENAMES = new Set(["__pycache__", ".DS_Store", "node_modules", ".git", "Thumbs.db"])
+export const IGNORED_BASENAMES = new Set([
+  "__pycache__",
+  ".DS_Store",
+  "node_modules",
+  ".git",
+  "Thumbs.db",
+  "dashboard-server.mjs",
+])
 export const IGNORED_EXTENSIONS = new Set([".pyc", ".pyo"])
+export const IGNORED_RELATIVE_PATHS = new Set([
+  "story/scripts/dashboard-server.mjs",
+  "story/references/dashboard-and-update.md",
+])
+export const IGNORED_RELATIVE_PREFIXES = ["story/assets/"] as const
 
 export interface UpstreamFileEntry {
   sha256: string
@@ -50,7 +62,8 @@ export interface UpstreamFileEntry {
 export interface UpstreamManifest {
   schemaVersion: 1
   upstream: {
-    name: "oh-story-claudecode"
+    name: "oh-story" | "oh-story-claudecode"
+    formerName?: "oh-story-claudecode"
     repo: string
     license: "MIT"
     version: string
@@ -143,8 +156,13 @@ export function sha256Buffer(buf: Uint8Array): string {
   return crypto.createHash("sha256").update(buf).digest("hex")
 }
 
-function shouldIgnoreEntry(name: string): boolean {
+function shouldIgnoreEntry(name: string, relPosixPath?: string, isDirectory = false): boolean {
   if (IGNORED_BASENAMES.has(name)) return true
+  if (relPosixPath) {
+    if (IGNORED_RELATIVE_PATHS.has(relPosixPath)) return true
+    const probe = isDirectory ? `${relPosixPath}/` : relPosixPath
+    if (IGNORED_RELATIVE_PREFIXES.some((prefix) => probe.startsWith(prefix))) return true
+  }
   const ext = path.extname(name).toLowerCase()
   return IGNORED_EXTENSIONS.has(ext)
 }
@@ -225,14 +243,15 @@ export function scanUpstreamSkillFiles(skillsRoot: string): {
   const walk = (absDir: string, relPrefix: string): void => {
     const entries = fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (shouldIgnoreEntry(entry.name)) continue
-      const absChild = path.join(absDir, entry.name)
       const relChild = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+      const posixChild = toPosix(relChild)
+      if (shouldIgnoreEntry(entry.name, posixChild, entry.isDirectory())) continue
+      const absChild = path.join(absDir, entry.name)
       if (entry.isDirectory()) {
         walk(absChild, relChild)
       } else if (entry.isFile()) {
         const buf = fs.readFileSync(absChild)
-        files[toPosix(relChild)] = {
+        files[posixChild] = {
           sha256: sha256Buffer(buf),
           bytes: buf.byteLength,
         }
@@ -375,14 +394,26 @@ function applyUpstreamFiles(
   const manifest: UpstreamManifest = {
     schemaVersion: 1,
     upstream: {
-      name: "oh-story-claudecode",
+      name: "oh-story",
+      formerName: "oh-story-claudecode",
       repo: UPSTREAM_REPO_URL,
       license: "MIT",
       version: scanned.version,
       commit,
     },
     skillDirs: [...scanned.skillDirs].sort(),
-    ignoredPatterns: ["__pycache__", "*.pyc", "*.pyo", ".DS_Store", "node_modules", ".git", "Thumbs.db"],
+    ignoredPatterns: [
+      "__pycache__",
+      "*.pyc",
+      "*.pyo",
+      ".DS_Store",
+      "node_modules",
+      ".git",
+      "Thumbs.db",
+      "dashboard-server.mjs",
+      "story/assets/**",
+      "story/references/dashboard-and-update.md",
+    ],
     fileCount: Object.keys(sortedFiles).length,
     files: sortedFiles,
   }

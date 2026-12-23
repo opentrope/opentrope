@@ -1,8 +1,8 @@
 ---
 name: story-cover
 version: 1.0.0
-description: "小说封面生成与提示词设计。根据书名、作者名和题材构建封面提示词；用户只要提示词时不生图，要求封面图时调用 GPT-Image-2，Codex CLI 优先使用内置 ImageGen。触发方式：/story-cover、/封面、「帮我做个封面」「生成封面图」「封面提示词」「封面设计」。"
-metadata: {"openclaw":{"requires":{"env":["GPT_IMAGE_API_KEY"],"bins":["curl","jq","base64"]},"primaryEnv":"GPT_IMAGE_API_KEY","source":"https://github.com/zenstory-ai/oh-story-claudecode"}}
+description: "小说封面生成与提示词设计。根据书名、作者名和题材构建封面提示词；用户只要提示词时不生图，要求封面图时调用 GPT-Image-2.6，Codex CLI 优先使用内置 ImageGen。触发方式：/story-cover、/封面、「帮我做个封面」「生成封面图」「封面提示词」「封面设计」。"
+metadata: {"openclaw":{"requires":{"env":["GPT_IMAGE_API_KEY"],"bins":["curl","jq","base64"]},"primaryEnv":"GPT_IMAGE_API_KEY","source":"https://github.com/zenstory-ai/oh-story"}}
 ---
 # story-cover：小说封面生成
 
@@ -38,19 +38,15 @@ metadata: {"openclaw":{"requires":{"env":["GPT_IMAGE_API_KEY"],"bins":["curl","j
 
 ### Step 2：题材判定
 
-在 [references/cover-styles.md](references/cover-styles.md) 的「风格库」里选一个题材：
+优先沿用作者已确认的封面风格。未定时，主会话看核心梗、主角关系、时代和主冲突。材料不够就读大纲或正文，找到读者最该期待的场面或意象，再从 [references/cover-styles.md](references/cover-styles.md) 选合适的画法。书名、发布分类和频道只作背景信息。
 
-仅提示词模式没有题材依据时先问作者，不用下面第 2 条的「都市」兜底。
-
-1. 优先按显式信号（平台分类、男/女频频道、长篇「题材类型」或短篇梗概与套路、主角关系及时代背景）选风格库中最接近的一节。
-2. 仍对不上风格库任何一节（如无限流、电竞、群像）或缺少题材说明时，用书名（必要时简介）对照「题材推断规则」：单命中即用它；多命中按优先级（含男频/男主向语境优先规则）取一；均未命中先用「都市」。
-3. 第 2 条推断出的题材，在 Step 4 给作者看方案时一并说出来，作者可以改。
+跨类型作品围绕最能体现主冲突的画面选色彩、构图和字体，库中无合适画法可据原文自定。若仍缺故事或视觉依据，合并到本轮待确认项。交付提示词或 Step 4 方案时，用一句话说清选画面的故事依据。
 
 ### Step 3：构建提示词
 
 提示词 = **文字层** + **风格层** + **画面层**。设计指令用英文，书名和笔名保留作者提供的原文。所选题材的字体、标签、色彩、人物、背景、光效都在「风格库」同一节里查。
 
-**文字层**：GPT-Image-2 可直接渲染中文。书名上方居中，笔名下方居中；笔名用 `small`、`at bottom center`、底部留白，与书名呼应且不抢焦点，颜色与背景有对比，可加克制细线或微光（极简风可不加）。
+**文字层**：GPT-Image-2.6 可直接渲染中文。书名上方居中，笔名下方居中；笔名用 `small`、`at bottom center`、底部留白，与书名呼应且不抢焦点，颜色与背景有对比，可加克制细线或微光（极简风可不加）。
 
 **风格层**：目标平台在「平台风格」表里有对应时取其关键词串；无对应（如黑岩、点众）时省掉。
 

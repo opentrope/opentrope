@@ -60,13 +60,14 @@ THIRD-PARTY ATTRIBUTIONS & LICENSES
 
 --------------------------------------------------------------------------------
 
-2. oh-story-claudecode (https://github.com/zenstory-ai/oh-story-claudecode)
+2. oh-story (formerly oh-story-claudecode) (https://github.com/zenstory-ai/oh-story)
    License: MIT License
-   Copyright (c) zenstory-ai / oh-story-claudecode Contributors
+   Copyright (c) 2025-2026 zenstory-ai / oh-story (formerly oh-story-claudecode) Contributors
 
-   Writing engineering methodology, multi-skill workflows, genre templates, and
-   subagent role patterns adapted under packages/story-core/templates/oh-story/
-   are attributed under the MIT License.
+   Writing engineering methodology, multi-skill workflows, genre templates,
+   subagent role patterns, and ported prose quality / degeneration / outline
+   inspection rules adapted under packages/story-core/templates/oh-story/ and
+   packages/story-core/src/tools/ are attributed under the MIT License.
 
 --------------------------------------------------------------------------------
 

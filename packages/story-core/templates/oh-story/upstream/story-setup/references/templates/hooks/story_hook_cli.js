@@ -176,16 +176,19 @@ function checkVersionUpdate(root) {
   if (now - last < 86400) return ""
 
   latest = ""
+  let latestRepo = "zenstory-ai/oh-story"
   try {
     const res = spawnSync(
       "curl",
-      ["-fsS", "--max-time", "5", "https://api.github.com/repos/zenstory-ai/oh-story-claudecode/releases/latest"],
+      ["-fsSL", "--max-time", "5", "https://api.github.com/repos/zenstory-ai/oh-story/releases/latest"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
     )
     if (res.status === 0 && res.stdout) {
       const tagMatch = res.stdout.match(/"tag_name"\s*:\s*"([^"]+)"/)
       const verMatch = tagMatch && tagMatch[1].match(/[0-9][0-9.]*/)
       if (verMatch) latest = verMatch[0]
+      const urlMatch = res.stdout.match(/"html_url"\s*:\s*"https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\//)
+      if (urlMatch) latestRepo = urlMatch[1]
     }
   } catch {}
 
@@ -195,7 +198,7 @@ function checkVersionUpdate(root) {
   } catch {}
 
   if (latest && latest !== cur && compareSemver(latest, cur) > 0) {
-    return `[INFO] 网文工具箱有新版本 v${latest}（当前 v${cur}）。更新：npx skills add zenstory-ai/oh-story-claudecode -y -g 后重跑 /story-setup；或对 /story 说“检查更新”。关掉提醒：export STORY_NO_UPDATE_CHECK=1\n`
+    return `[INFO] 网文工具箱有新版本 v${latest}（当前 v${cur}）。更新：npx skills add ${latestRepo} -y -g 后重跑 /story-setup；或对 /story 说“检查更新”。关掉提醒：export STORY_NO_UPDATE_CHECK=1\n`
   }
   return ""
 }
@@ -266,7 +269,7 @@ function handleSessionStart(core) {
         if (!hasTopLevelMarkdown(resolved)) missingRefs.push(entry)
       }
       if (missingRefs.length) {
-        output += `[WARN] story-setup 参考资料包缺失或为空：${missingRefs.join(", ")}。重新运行 /story-setup；若重跑后仍报这条，是 skill 包本身没装全，按你的安装方式重装 oh-story-claudecode（npx skills add 或 marketplace 面板）再部署。\n\n`
+        output += `[WARN] story-setup 参考资料包缺失或为空：${missingRefs.join(", ")}。重新运行 /story-setup；若重跑后仍报这条，是 skill 包本身没装全，按你的安装方式重装 oh-story（npx skills add 或 marketplace 面板）再部署。\n\n`
       }
     }
   } else {
@@ -572,6 +575,7 @@ module.exports = {
   },
   REQUIRED_HOOK_FILES,
   projectRoot,
+  checkVersionUpdate,
   readSentinel(root) {
     const core = loadCoreOrNull()
     return core ? core.readSentinel(root) : null
