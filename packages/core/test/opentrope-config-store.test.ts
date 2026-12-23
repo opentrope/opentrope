@@ -224,6 +224,7 @@ describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe,
       build_preset: "light",
       locale: "zh",
       settlement: "inline-only",
+      desktop_html_sandbox: false,
       experimental: { subscription_logins: true },
     })
     expect((await getOpenTropeSettings({ dir: projectDir })).effective.build_preset).toBe("light")

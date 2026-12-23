@@ -1,9 +1,11 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import type { Document } from "@opencode/schema/config"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
+import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
@@ -29,6 +31,7 @@ export const CallbackBindRetryDelay = Context.Reference<number>("@opencode/OpenA
   defaultValue: () => callbackBindRetryDelay,
 })
 const pollingSafetyMargin = 3000
+const officialBaseOrigin = "https://api.openai.com"
 const codexBaseURL = "https://chatgpt.com/backend-api/codex"
 const browserMethodID = Integration.MethodID.make("chatgpt-browser")
 const headlessMethodID = Integration.MethodID.make("chatgpt-headless")
@@ -276,18 +279,51 @@ export const OpenAIPlugin = define({
     yield* load()
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
-    // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
-    const configured = yield* configuredSettings(Provider.ID.openai)
+    // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd or speak WebSockets.
+    const configService = Option.getOrUndefined(yield* Effect.serviceOption(Config.Service))
+    const readConfiguredEndpoint = Effect.fnUntraced(function* () {
+      const settings = yield* configuredSettings(Provider.ID.openai)
+      const entries = configService ? yield* configService.entries() : []
+      const topBaseURL = entries
+        .filter((entry): entry is Document => entry.type === "document")
+        .findLast((entry) => entry.info.providers?.[Provider.ID.openai]?.baseURL !== undefined)
+        ?.info.providers?.[Provider.ID.openai]?.baseURL
+      return {
+        baseURL: topBaseURL ?? (typeof settings?.baseURL === "string" ? settings.baseURL : undefined),
+        transport: settings?.transport,
+      }
+    })
+    const configuredState = { current: yield* readConfiguredEndpoint() }
+    yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          const next = yield* readConfiguredEndpoint()
+          if (
+            next.baseURL === configuredState.current.baseURL &&
+            next.transport === configuredState.current.transport
+          ) {
+            return
+          }
+          configuredState.current = next
+          yield* ctx.provider.reload()
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     yield* ctx.provider.transform((providers) => {
       const item = providers.get(Provider.ID.openai)
       if (!item) return
       const account = chatgpt?.metadata?.accountID
       providers.update(item.provider.id, (provider) => {
+        const activeBaseURL = configuredState.current.baseURL ?? provider.settings?.baseURL
+        const defaultTransport = isCustomOpenAIBaseURL(activeBaseURL) ? "http" : "websocket"
         provider.settings = Provider.mergeOverlay(provider.settings, {
-          transport: provider.settings?.transport ?? "websocket",
+          transport: configuredState.current.transport ?? provider.settings?.transport ?? defaultTransport,
           ...(chatgpt ? { baseURL: codexBaseURL } : {}),
           // The ChatGPT backend rejects uncompressed bodies over ~1 MiB and decodes zstd.
-          ...(chatgpt && configured?.baseURL === undefined ? { encoding: provider.settings?.encoding ?? "zstd" } : {}),
+          ...(chatgpt && configuredState.current.baseURL === undefined
+            ? { encoding: provider.settings?.encoding ?? "zstd" }
+            : {}),
         })
         if (!chatgpt) return
         provider.headers = Provider.mergeHeaders(provider.headers, {
@@ -358,6 +394,12 @@ export const OpenAIPlugin = define({
     )
   }),
 } satisfies PluginInternal.InternalPlugin)
+
+function isCustomOpenAIBaseURL(baseURL: unknown): boolean {
+  if (typeof baseURL !== "string" || baseURL.trim() === "") return false
+  const parsed = URL.parse(baseURL.trim())
+  return parsed !== null && parsed.origin.toLowerCase() !== officialBaseOrigin
+}
 
 function headers(contentType: string, app: App.Info) {
   return { "Content-Type": contentType, "User-Agent": App.useragent(app) }

@@ -1,6 +1,7 @@
 export * as OpenTropeRoutes from "./opentrope"
 
 import { Credential } from "@opencode/core/credential"
+import { createConfigStoreCredentialHooks } from "@opencode/core/opentrope/config-store"
 import {
   OPENTROPE_ENDPOINTS,
   openTropeEventHub,
@@ -392,6 +393,7 @@ export const layer = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const auth = yield* ServerAuth.Config
     const credentials = Option.getOrUndefined(yield* Effect.serviceOption(Credential.Service))
+    const credentialHooks = credentials ? createConfigStoreCredentialHooks(credentials) : undefined
 
     yield* router.add("POST", OPENTROPE_ENDPOINTS.init, jsonPostRoute<InitWorkspaceRequest, unknown>(auth, initStoryWorkspace))
     yield* router.add("POST", OPENTROPE_ENDPOINTS.importCard, jsonPostRoute<ImportCardRequest, unknown>(auth, importStoryCards))
@@ -458,28 +460,35 @@ export const layer = HttpRouter.use((router) =>
     yield* router.add(
       "GET",
       OPENTROPE_ENDPOINTS.configProviders,
-      jsonGetRoute(auth, (params) => listConfiguredProviders({ dir: queryDir(params) })),
+      jsonGetRoute(auth, (params) => listConfiguredProviders({ dir: queryDir(params), credentials: credentialHooks })),
     )
     yield* router.add(
       "PUT",
       OPENTROPE_ENDPOINTS.configProviders,
-      jsonPostRoute<UpsertConfigProviderRequest, unknown>(auth, upsertConfiguredProvider),
+      jsonPostRoute<UpsertConfigProviderRequest, unknown>(auth, (req) =>
+        upsertConfiguredProvider(req, { credentials: credentialHooks }),
+      ),
     )
     yield* router.add(
       "DELETE",
       OPENTROPE_ENDPOINTS.configProviders,
       jsonBodyRoute<Partial<DeleteConfigProviderRequest> & { readonly dir?: string }, unknown>(auth, (body, params) =>
-        deleteConfiguredProvider({
-          dir: body.dir ?? queryDir(params),
-          scope: body.scope ?? (params.get("scope") === "project" ? "project" : "global"),
-          id: body.id ?? params.get("id") ?? "",
-        }),
+        deleteConfiguredProvider(
+          {
+            dir: body.dir ?? queryDir(params),
+            scope: body.scope ?? (params.get("scope") === "project" ? "project" : "global"),
+            id: body.id ?? params.get("id") ?? "",
+          },
+          { credentials: credentialHooks },
+        ),
       ),
     )
     yield* router.add(
       "POST",
       OPENTROPE_ENDPOINTS.configProvidersProbe,
-      jsonPostRoute<ProbeProviderRequest, unknown>(auth, (req) => probeProviderEndpoint(req)),
+      jsonPostRoute<ProbeProviderRequest, unknown>(auth, (req) =>
+        probeProviderEndpoint(req, undefined, { credentials: credentialHooks }),
+      ),
     )
     yield* router.add(
       "POST",

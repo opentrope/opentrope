@@ -6,16 +6,23 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
-import { Effect, Stream } from "effect"
+import { Effect, Option, Stream } from "effect"
+import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
+import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
+import { decodeGatewaySecretHeaders } from "../../opentrope/config-store.js"
 import {
+  inferBuiltinProviderProtocol,
+  isGatewayHeadersIntegrationID,
   isVendorLockedEndpoint,
+  normalizeOfficialProviderBaseURL,
+  providerIdFromGatewayHeadersIntegrationID,
   resolveGatewayProvider,
   resolveMappedModelID,
   STRIPPED_VENDOR_PROVIDERS,
@@ -26,11 +33,33 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const flags = yield* Flag.Service
+    const credentials = Option.getOrUndefined(yield* Effect.serviceOption(Credential.Service))
+    const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
+    const secretHeadersByProvider = new Map<string, Record<string, string>>()
+    const loadSecretHeaders = Effect.fn("ConfigProviderPlugin.loadSecretHeaders")(function* () {
+      secretHeadersByProvider.clear()
+      if (!credentials) return
+      const all = yield* credentials.all().pipe(Effect.orElseSucceed(() => []))
+      for (const item of all) {
+        const providerID = providerIdFromGatewayHeadersIntegrationID(item.integrationID)
+        if (!providerID) continue
+        const decoded = decodeGatewaySecretHeaders(item.value)
+        if (decoded) secretHeadersByProvider.set(providerID, decoded)
+      }
+    })
+    yield* loadSecretHeaders()
     const loaded = yield* ConfigEntryObserver.observe(
       config,
       ctx.event,
       ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())),
     )
+    if (credentials && bus) {
+      yield* bus.subscribe([Credential.Event.Updated, Credential.Event.Switched]).pipe(
+        Stream.filter((event) => isGatewayHeadersIntegrationID(event.data.integrationID)),
+        Stream.runForEach(() => loadSecretHeaders().pipe(Effect.andThen(ctx.provider.reload()))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    }
     yield* flags.changes().pipe(
       Stream.filter((changed) => changed.has("identities")),
       Stream.runForEach(() => ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))),
@@ -124,6 +153,12 @@ export const Plugin = define({
             model.limit = { ...model.limit, ...config.limit }
           })
         }
+      }
+      for (const [providerID, secretHeaders] of secretHeadersByProvider) {
+        if (!providers.get(providerID)) continue
+        providers.update(providerID, (provider) => {
+          provider.headers = Provider.mergeHeaders(provider.headers, secretHeaders)
+        })
       }
       sources.defaultModel = Config.latest(loaded.entries, "model")
       sources.models = next
@@ -221,6 +256,38 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
   }
 }
 
+const OFFICIAL_WEBSOCKET_ORIGINS: Readonly<Record<string, string>> = {
+  openai: "https://api.openai.com",
+  xai: "https://api.x.ai",
+}
+
+function isCustomOriginForProvider(providerID: string, baseURL: unknown): boolean {
+  const officialOrigin = OFFICIAL_WEBSOCKET_ORIGINS[providerID.toLowerCase()]
+  if (!officialOrigin || typeof baseURL !== "string" || baseURL.trim() === "") return false
+  const parsed = URL.parse(baseURL.trim())
+  return parsed !== null && parsed.origin.toLowerCase() !== officialOrigin
+}
+
+function isEndpointOverlayOnly(
+  current: ReturnType<ProviderEditor["get"]>,
+  item: ConfigProvider.Info,
+  integrationID: ConfigIntegration.Document["integrationID"] | undefined,
+): boolean {
+  if (!current || integrationID !== undefined) return false
+  if (!current.provider.integrationID) return false
+  if (item.canonical !== undefined) return false
+  if (item.apiKey !== undefined || item.settings?.apiKey !== undefined) return false
+  if (item.models !== undefined && Object.keys(item.models).length > 0) return false
+  if (item.protocol !== undefined || item.package !== undefined || item.template !== undefined) return false
+  if (item.modelMap !== undefined && Object.keys(item.modelMap).length > 0) return false
+  if (item.identity !== undefined) return false
+  return (
+    item.baseURL !== undefined ||
+    item.settings?.baseURL !== undefined ||
+    (item.headers !== undefined && Object.keys(item.headers).length > 0)
+  )
+}
+
 /** Applies one configured provider, first copying its source when `canonical` points it at another provider. */
 function overlayProvider(
   providers: ProviderEditor,
@@ -231,6 +298,8 @@ function overlayProvider(
   const current = providers.get(providerID)
   const source = providers.get(item.canonical ?? current?.provider.canonical ?? providerID)
   const changed = item.canonical !== undefined && item.canonical !== current?.provider.canonical
+  const builtinProtocol = inferBuiltinProviderProtocol(providerID)
+  const applyImplicitTemplate = current === undefined || changed
   const usesGateway =
     item.template !== undefined ||
     item.protocol !== undefined ||
@@ -238,20 +307,34 @@ function overlayProvider(
     item.apiKey !== undefined ||
     item.modelMap !== undefined
   const gateway = usesGateway
-    ? resolveGatewayProvider(providerID, {
-        name: item.name,
-        template: item.template,
-        protocol: item.protocol,
-        package: item.package,
-        baseURL: item.baseURL,
-        apiKey: item.apiKey,
-        env: item.env,
-        headers: item.headers,
-        settings: item.settings,
-        body: item.body,
-        modelMap: item.modelMap,
-      })
+    ? resolveGatewayProvider(
+        providerID,
+        {
+          name: item.name,
+          template: item.template,
+          protocol: item.protocol,
+          package: item.package,
+          baseURL: item.baseURL,
+          apiKey: item.apiKey,
+          env: item.env,
+          headers: item.headers,
+          settings: item.settings,
+          body: item.body,
+          modelMap: item.modelMap,
+        },
+        { applyImplicitTemplate },
+      )
     : undefined
+  const endpointOverlayOnly = isEndpointOverlayOnly(current, item, integrationID)
+  const rawSettingsBaseURL = typeof item.settings?.baseURL === "string" ? item.settings.baseURL : undefined
+  const normalizedSettingsBaseURL =
+    rawSettingsBaseURL && (builtinProtocol !== undefined || item.protocol === "google" || item.protocol === "anthropic")
+      ? normalizeOfficialProviderBaseURL(providerID, rawSettingsBaseURL, item.protocol ?? builtinProtocol)
+      : rawSettingsBaseURL
+  const finalBaseURL = gateway?.baseURL ?? normalizedSettingsBaseURL
+  const forceHttpTransport =
+    item.settings?.transport === undefined && isCustomOriginForProvider(providerID, finalBaseURL)
+
   providers.update(providerID, (provider) => {
     if (changed && source && source.provider !== provider)
       Object.assign(provider, structuredClone(source.provider), {
@@ -259,7 +342,7 @@ function overlayProvider(
         integrationID: provider.integrationID,
       })
     if (integrationID) provider.integrationID = integrationID
-    provider.activation = "enabled"
+    if (!endpointOverlayOnly) provider.activation = "enabled"
     if (item.canonical !== undefined) provider.canonical = item.canonical
     if (item.name) provider.name = item.name
     else if (gateway?.name && provider.name === provider.id) provider.name = gateway.name
@@ -268,14 +351,19 @@ function overlayProvider(
       provider.package = gateway.package
     }
     if (item.compatibility !== undefined) provider.compatibility = { ...provider.compatibility, ...item.compatibility }
-    const mergedSettings =
+    const baseSettings =
       gateway !== undefined
         ? {
             ...(item.settings ?? {}),
             ...(gateway.baseURL !== undefined ? { baseURL: gateway.baseURL } : {}),
             ...(gateway.apiKey !== undefined ? { apiKey: gateway.apiKey } : {}),
           }
-        : item.settings
+        : normalizedSettingsBaseURL !== rawSettingsBaseURL && item.settings
+          ? { ...item.settings, baseURL: normalizedSettingsBaseURL }
+          : item.settings
+    const mergedSettings = forceHttpTransport
+      ? { ...(baseSettings ?? {}), transport: "http" as const }
+      : baseSettings
     if (mergedSettings !== undefined && Object.keys(mergedSettings).length > 0) {
       provider.settings = Provider.mergeOverlay(provider.settings, mergedSettings)
     }

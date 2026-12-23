@@ -27,7 +27,7 @@ import {
 } from "@opentrope/story-core"
 import * as fs from "node:fs"
 import {
-  normalizeBaseURL,
+  normalizeOfficialProviderBaseURL,
   resolveGatewayProvider,
   resolveMappedModelID,
   type GatewayProviderConfig,
@@ -108,31 +108,17 @@ export function normalizeSlotModelRef(
  * - `anthropic`: strips trailing `/messages`, ensures `/v1` on root origin
  */
 export function normalizeProtocolBaseURL(rawBaseURL: string, protocol: GatewayProtocol): string {
-  const normalized = normalizeBaseURL(rawBaseURL)
+  if (protocol === "google" || protocol === "anthropic") {
+    return normalizeOfficialProviderBaseURL("", rawBaseURL, protocol)
+  }
+
+  const normalized = normalizeOfficialProviderBaseURL("", rawBaseURL, protocol)
   const parsed = new URL(normalized)
   const pathname = parsed.pathname.replace(/\/+$/, "")
 
   if (protocol === "openai-responses") {
     if (pathname.endsWith("/responses")) {
       const stripped = pathname.slice(0, -"/responses".length) || "/v1"
-      return `${parsed.origin}${stripped}${parsed.search}`
-    }
-    if (!pathname) {
-      return `${parsed.origin}/v1${parsed.search}`
-    }
-    return normalized
-  }
-
-  if (protocol === "google") {
-    if (!pathname) {
-      return `${parsed.origin}/v1beta${parsed.search}`
-    }
-    return normalized
-  }
-
-  if (protocol === "anthropic") {
-    if (pathname.endsWith("/messages")) {
-      const stripped = pathname.slice(0, -"/messages".length) || "/v1"
       return `${parsed.origin}${stripped}${parsed.search}`
     }
     if (!pathname) {

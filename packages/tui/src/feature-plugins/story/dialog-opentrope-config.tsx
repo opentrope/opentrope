@@ -1,4 +1,6 @@
 /** @jsxImportSource @opentui/solid */
+import { TextareaRenderable } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import {
   createOpenTropeClient,
   type ConfigPresetBindingsResponse,
@@ -10,17 +12,22 @@ import {
   type GatewayProtocolDto,
   type OpenTropeClient,
 } from "@opencode/core/opentrope/contract"
+import {
+  inferBuiltinProviderProtocol,
+  normalizeOfficialProviderBaseURL,
+} from "@opencode/core/opentrope/gateway"
 import { matchPresetBinding, slotForAgent } from "@opencode/core/opentrope/slots"
 import { localizedProviderName, tr, type StoryLocale } from "@opentrope/tui-story"
 import { createEffect, createMemo, createSignal, onMount, Show, useContext } from "solid-js"
 import { DialogIntegration } from "../../component/dialog-integration"
-import { useLocale } from "../../config"
+import { useCursorStyle, useLocale } from "../../config"
 import { ClientContext } from "../../context/client"
 import { DataContext } from "../../context/data"
+import { Keymap } from "../../context/keymap"
 import { useOptionalLocal } from "../../context/local"
 import { LocationContext } from "../../context/location"
 import { useTheme } from "../../context/theme"
-import { DialogFooter, DialogHeader, useDialog } from "../../ui/dialog"
+import { DialogFooter, DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 import { DialogPrompt } from "../../ui/dialog-prompt"
 import { DialogSelect, type DialogSelectOption } from "../../ui/dialog-select"
 import { useToast } from "../../ui/toast"
@@ -34,8 +41,221 @@ const PROTOCOLS: readonly GatewayProtocolDto[] = [
   "google",
 ]
 
+const PRIMARY_OFFICIAL_PROVIDERS: ReadonlyArray<{ readonly id: string; readonly name: string }> = [
+  { id: "google", name: "Google" },
+  { id: "openai", name: "OpenAI" },
+  { id: "anthropic", name: "Anthropic" },
+  { id: "deepseek", name: "DeepSeek" },
+  { id: "xai", name: "xAI" },
+  { id: "openrouter", name: "OpenRouter" },
+]
+
+const OFFICIAL_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
+  google: "https://generativelanguage.googleapis.com/v1beta",
+  anthropic: "https://api.anthropic.com/v1",
+  openai: "https://api.openai.com/v1",
+  deepseek: "https://api.deepseek.com/v1",
+  xai: "https://api.x.ai/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+}
+
 const ENV_REF_RE = /^\{env:[A-Za-z0-9_]+\}$/
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+function protocolSuffixRuleHint(providerId: string, locale: StoryLocale): string {
+  const proto = inferBuiltinProviderProtocol(providerId)
+  if (proto === "google") {
+    return tr(
+      locale,
+      "Auto-appends /v1beta unless your URL already ends with /v1beta or /v1alpha.",
+      "将自动补齐 /v1beta 后缀（若已以 /v1beta 或 /v1alpha 结尾则保持不变）。",
+    )
+  }
+  if (proto === "anthropic") {
+    return tr(
+      locale,
+      "Auto-appends /v1 unless your URL already ends with /v1.",
+      "将自动补齐 /v1 后缀（若已以 /v1 结尾则保持不变）。",
+    )
+  }
+  return tr(
+    locale,
+    "Preserves your Base URL path cleanly (trims trailing slashes only).",
+    "按原样保留您填写的 Base URL 路径（仅去除末尾多余斜杠）。",
+  )
+}
+
+function previewNormalizedBaseURL(
+  providerId: string,
+  raw: string,
+): { readonly ok: true; readonly effective?: string } | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true }
+  try {
+    return { ok: true, effective: normalizeOfficialProviderBaseURL(providerId, trimmed) }
+  } catch (cause) {
+    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+  }
+}
+
+function BaseUrlOverridePrompt(props: {
+  readonly providerId: string
+  readonly displayName: string
+  readonly scope: ConfigWriteScope
+  readonly initialValue: string
+  readonly locale: StoryLocale
+  readonly onConfirm: (rawValue: string) => void
+  readonly onCancel: () => void
+}) {
+  const dialog = useDialog()
+  const renderer = useRenderer()
+  const theme = useTheme().surface("dialog")
+  const cursorStyle = useCursorStyle()
+  const [textareaTarget, setTextareaTarget] = createSignal<TextareaRenderable>()
+  const [text, setText] = createSignal(props.initialValue)
+  const [submitError, setSubmitError] = createSignal<string | null>(null)
+  let textarea: TextareaRenderable
+
+  const preview = createMemo(() => previewNormalizedBaseURL(props.providerId, text()))
+
+  const submit = () => {
+    const raw = textarea ? textarea.plainText : text()
+    const check = previewNormalizedBaseURL(props.providerId, raw)
+    if (!check.ok) {
+      setSubmitError(check.error)
+      return
+    }
+    setSubmitError(null)
+    props.onConfirm(raw.trim())
+  }
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    target: textareaTarget,
+    enabled: textareaTarget() !== undefined,
+    priority: 1,
+    commands: [
+      {
+        id: "dialog.prompt.submit",
+        title: tr(props.locale, "Save Base URL", "保存 Base URL"),
+        group: "Dialog",
+        run: submit,
+      },
+    ],
+  }))
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    enabled: true,
+    priority: 1,
+    commands: [
+      {
+        bind: "escape",
+        title: tr(props.locale, "Back", "返回"),
+        group: "Dialog",
+        run: () => {
+          if (renderer.getSelection()) {
+            renderer.clearSelection()
+            return
+          }
+          props.onCancel()
+        },
+      },
+    ],
+  }))
+
+  onMount(() => {
+    dialog.setSize("large")
+    setTimeout(() => {
+      if (!textarea || textarea.isDestroyed) return
+      textarea.focus()
+      textarea.gotoLineEnd()
+    }, 1)
+  })
+
+  return (
+    <DialogLayout
+      header={
+        <DialogHeader
+          title={tr(
+            props.locale,
+            `Custom Base URL · ${props.displayName} (${scopeLabel(props.scope, props.locale)})`,
+            `自定义 Base URL · ${props.displayName}（${scopeLabel(props.scope, props.locale)}）`,
+          )}
+          onClose={props.onCancel}
+        />
+      }
+      footer={{
+        actions: {
+          secondary: [
+            { title: tr(props.locale, "save", "保存"), command: "dialog.prompt.submit", onTrigger: submit },
+            { title: tr(props.locale, "back", "返回"), key: "esc", onTrigger: props.onCancel },
+          ],
+        },
+      }}
+    >
+      <box gap={1}>
+        <text fg={theme.text.muted}>{protocolSuffixRuleHint(props.providerId, props.locale)}</text>
+        <textarea
+          height={1}
+          wrapMode="none"
+          ref={(val: TextareaRenderable) => {
+            textarea = val
+            setTextareaTarget(val)
+          }}
+          initialValue={props.initialValue}
+          placeholder={
+            OFFICIAL_DEFAULT_BASE_URLS[props.providerId.toLowerCase()] ?? "https://proxy.example.com/v1"
+          }
+          placeholderColor={theme.text.muted}
+          textColor={theme.text.formfield.base}
+          focusedTextColor={theme.text.formfield.focused}
+          cursorColor={theme.text.base}
+          cursorStyle={cursorStyle()}
+          onContentChange={() => {
+            setText(textarea?.plainText ?? "")
+            setSubmitError(null)
+          }}
+        />
+        <Show
+          when={preview().ok}
+          fallback={
+            <text fg={theme.text.feedback.error.base}>
+              {(() => {
+                const res = preview()
+                return res.ok ? "" : res.error
+              })()}
+            </text>
+          }
+        >
+          {(() => {
+            const res = preview()
+            const effective = res.ok ? res.effective : undefined
+            if (!effective) {
+              return (
+                <text fg={theme.text.muted}>
+                  {tr(
+                    props.locale,
+                    "Leave empty and press Enter to clear the custom Base URL and restore the official default.",
+                    "留空并按回车将清除自定义 Base URL 并恢复官方默认地址。",
+                  )}
+                </text>
+              )
+            }
+            return (
+              <text fg={theme.text.feedback.success.base}>
+                {`${tr(props.locale, "Effective URL", "实际生效请求地址")}: -> ${effective}`}
+              </text>
+            )
+          })()}
+        </Show>
+        <Show when={submitError()}>
+          {(err) => <text fg={theme.text.feedback.error.base}>{err()}</text>}
+        </Show>
+      </box>
+    </DialogLayout>
+  )
+}
 
 function resolveDefaultDir(): string | undefined {
   const locationCtx = useContext(LocationContext)
@@ -599,6 +819,521 @@ export function DialogOpenTropeConfig(props: {
     ))
   }
 
+  const openOfficialOverrideMenu = (
+    providerId: string,
+    rawDisplayName: string,
+    overrideScope?: ConfigWriteScope,
+    snapshot?: ConfigProvidersResponse | null,
+  ) => {
+    if (!client) return
+    const loc = locale()
+    const displayName = localizedProviderName(providerId, rawDisplayName, loc)
+    const activeScope: ConfigWriteScope = overrideScope ?? providerScope()
+    const currentSnapshot = snapshot ?? providersState()
+    const scopedEntry = currentSnapshot?.providers.find((p) => p.id === providerId && p.scope === activeScope)
+    const effectiveEntry =
+      currentSnapshot?.providers.find((p) => p.id === providerId && p.scope === "project") ??
+      currentSnapshot?.providers.find((p) => p.id === providerId && p.scope === "global")
+    const protocol: GatewayProtocolDto =
+      scopedEntry?.protocol ??
+      effectiveEntry?.protocol ??
+      inferBuiltinProviderProtocol(providerId) ??
+      "openai-compatible"
+    const configHeaderNames = Object.keys(scopedEntry?.headers ?? {})
+    const secretHeaderNames = [...(scopedEntry?.secretHeaderNames ?? effectiveEntry?.secretHeaderNames ?? [])]
+    const allHeaderNames = Array.from(new Set([...configHeaderNames, ...secretHeaderNames])).sort()
+    const currentEffectiveURL = scopedEntry?.effectiveBaseURL ?? scopedEntry?.baseURL
+    const probeBaseURL =
+      currentEffectiveURL ??
+      effectiveEntry?.effectiveBaseURL ??
+      effectiveEntry?.baseURL ??
+      OFFICIAL_DEFAULT_BASE_URLS[providerId.toLowerCase()]
+
+    const applyUpdate = (
+      req: Parameters<OpenTropeClient["upsertConfigProvider"]>[0],
+      successMessage: string,
+      returnToHub = false,
+    ) => {
+      void client
+        .upsertConfigProvider(req)
+        .then((res) => {
+          setProvidersState(res)
+          syncHostConfig()
+          toast.show({ variant: "success", message: successMessage })
+          if (returnToHub) {
+            reopen("providers")
+            return
+          }
+          openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, res)
+        })
+        .catch((cause) => {
+          toast.show({ variant: "error", message: cause instanceof Error ? cause.message : String(cause) })
+          openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+        })
+    }
+
+    const askAddHeader = () => {
+      dialog.replace(() => (
+        <DialogPrompt
+          title={tr(
+            loc,
+            `Gateway Header Name for ${displayName}`,
+            `为 ${displayName} 添加网关请求头名称`,
+          )}
+          placeholder="e.g. cf-aig-authorization or x-gateway-token"
+          description={() => (
+            <text fg={theme.text.muted}>
+              {tr(
+                loc,
+                "Secret values are stored securely in the credential store or referenced via {env:VAR} (never written as plaintext to opentrope.json).",
+                "敏感鉴权值将存入安全凭证库或以 {env:VAR} 环境变量引用（绝不明文写入 opentrope.json）。",
+              )}
+            </text>
+          )}
+          onCancel={() => openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)}
+          onConfirm={(rawName) => {
+            const headerName = rawName.trim()
+            if (!headerName) {
+              openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+              return
+            }
+            dialog.replace(() => (
+              <DialogSelect
+                title={tr(
+                  loc,
+                  `Storage for Header "${headerName}"`,
+                  `选择请求头「${headerName}」的存储方式`,
+                )}
+                renderFilter={false}
+                options={[
+                  {
+                    value: "credential",
+                    title: tr(
+                      loc,
+                      "Store secret value in credential store (recommended)",
+                      "将密钥值存入安全凭证库（推荐）",
+                    ),
+                    description: tr(
+                      loc,
+                      "Never written to opentrope.json; injected automatically into runtime requests and connection probes",
+                      "不写入 opentrope.json，运行时请求与连通性探测均自动注入",
+                    ),
+                    onSelect: () => {
+                      dialog.replace(() => (
+                        <DialogPrompt
+                          title={tr(
+                            loc,
+                            `Secret Value for "${headerName}"`,
+                            `输入「${headerName}」的密钥值（存入凭证库）`,
+                          )}
+                          placeholder="e.g. Bearer your-gateway-token"
+                          onCancel={() =>
+                            openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+                          }
+                          onConfirm={(rawVal) => {
+                            const value = rawVal.trim()
+                            if (!value) {
+                              openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+                              return
+                            }
+                            applyUpdate(
+                              {
+                                dir: effectiveDir,
+                                scope: activeScope,
+                                id: providerId,
+                                builtinOverride: true,
+                                secretHeaders: { [headerName]: value },
+                              },
+                              tr(
+                                loc,
+                                `Saved secret header "${headerName}" for ${displayName} in credential store`,
+                                `已将 ${displayName} 的加密请求头「${headerName}」存入凭证库`,
+                              ),
+                            )
+                          }}
+                        />
+                      ))
+                    },
+                  },
+                  {
+                    value: "config",
+                    title: tr(
+                      loc,
+                      `Save {env:VAR} or non-secret header in ${scopeLabel(activeScope, loc)} opentrope.json`,
+                      `以 {env:VAR} 或非敏感请求头写入${scopeLabel(activeScope, loc)} opentrope.json`,
+                    ),
+                    description: tr(
+                      loc,
+                      'Supports embedded env templates such as "Bearer {env:GATEWAY_TOKEN}"',
+                      '支持内嵌环境变量模板，例如 "Bearer {env:GATEWAY_TOKEN}"',
+                    ),
+                    onSelect: () => {
+                      dialog.replace(() => (
+                        <DialogPrompt
+                          title={tr(
+                            loc,
+                            `Header Value for "${headerName}" ({env:VAR} or non-secret)`,
+                            `输入「${headerName}」的值（{env:VAR} 或非敏感值）`,
+                          )}
+                          placeholder="Bearer {env:GATEWAY_TOKEN}"
+                          onCancel={() =>
+                            openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+                          }
+                          onConfirm={(rawVal) => {
+                            const value = rawVal.trim()
+                            if (!value) {
+                              openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+                              return
+                            }
+                            applyUpdate(
+                              {
+                                dir: effectiveDir,
+                                scope: activeScope,
+                                id: providerId,
+                                builtinOverride: true,
+                                headers: { ...(scopedEntry?.headers ?? {}), [headerName]: value },
+                              },
+                              tr(
+                                loc,
+                                `Saved header "${headerName}" for ${displayName} (${scopeLabel(activeScope, loc)})`,
+                                `已保存 ${displayName} 的请求头「${headerName}」（${scopeLabel(activeScope, loc)}）`,
+                              ),
+                            )
+                          }}
+                        />
+                      ))
+                    },
+                  },
+                ]}
+                onCancel={() => openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)}
+              />
+            ))
+          }}
+        />
+      ))
+    }
+
+    const actions: DialogSelectOption<string>[] = [
+      {
+        value: "scope",
+        title: `${tr(loc, "Write Scope", "写入作用域")}: ${scopeLabel(activeScope, loc)}`,
+        description: tr(
+          loc,
+          "Toggle whether this override writes to global (~/.config/opentrope) or project opentrope.json",
+          "切换此代理覆盖写入全局配置或当前项目 opentrope.json",
+        ),
+        footer: tr(loc, "toggle", "切换"),
+        onSelect: () => {
+          const nextScope: ConfigWriteScope = activeScope === "global" ? "project" : "global"
+          setProviderScope(nextScope)
+          openOfficialOverrideMenu(providerId, rawDisplayName, nextScope, currentSnapshot)
+        },
+      },
+      {
+        value: "baseURL",
+        title: tr(loc, "Set Custom Base URL", "设置自定义 Base URL"),
+        description: currentEffectiveURL
+          ? tr(loc, `Current effective URL: ${currentEffectiveURL}`, `当前生效地址：${currentEffectiveURL}`)
+          : tr(
+              loc,
+              "Keep official adapter & full model catalog while routing requests through your transparent proxy/gateway",
+              "保留官方原生适配器与完整模型目录，将请求路由至透明代理/网关",
+            ),
+        footer: currentEffectiveURL ? tr(loc, "edit", "编辑") : tr(loc, "official", "官方默认"),
+        onSelect: () => {
+          dialog.replace(() => (
+            <BaseUrlOverridePrompt
+              providerId={providerId}
+              displayName={displayName}
+              scope={activeScope}
+              initialValue={scopedEntry?.baseURL ?? ""}
+              locale={loc}
+              onCancel={() => openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)}
+              onConfirm={(rawValue) => {
+                if (!rawValue) {
+                  applyUpdate(
+                    {
+                      dir: effectiveDir,
+                      scope: activeScope,
+                      id: providerId,
+                      builtinOverride: true,
+                      clearBaseURL: true,
+                    },
+                    tr(
+                      loc,
+                      `Cleared custom Base URL for ${displayName} (${scopeLabel(activeScope, loc)})`,
+                      `已清除 ${displayName} 的自定义 Base URL（${scopeLabel(activeScope, loc)}）`,
+                    ),
+                  )
+                  return
+                }
+                const normalized = normalizeOfficialProviderBaseURL(providerId, rawValue)
+                applyUpdate(
+                  {
+                    dir: effectiveDir,
+                    scope: activeScope,
+                    id: providerId,
+                    builtinOverride: true,
+                    baseURL: rawValue,
+                  },
+                  tr(
+                    loc,
+                    `Saved Base URL for ${displayName} -> ${normalized} (${scopeLabel(activeScope, loc)})`,
+                    `已保存 ${displayName} 的 Base URL → ${normalized}（${scopeLabel(activeScope, loc)}）`,
+                  ),
+                )
+              }}
+            />
+          ))
+        },
+      },
+      {
+        value: "header",
+        title: tr(loc, "Add / Update Gateway Auth Header", "添加 / 更新网关鉴权请求头"),
+        description:
+          allHeaderNames.length > 0
+            ? tr(
+                loc,
+                `Configured headers: ${allHeaderNames.join(", ")}`,
+                `已配置请求头：${allHeaderNames.join("、")}`,
+              )
+            : tr(
+                loc,
+                "Optional extra header (e.g. cf-aig-authorization, x-gateway-token) in credential store or {env:VAR}",
+                "可选附加网关请求头（如 cf-aig-authorization、x-gateway-token），支持凭证库或 {env:VAR}",
+              ),
+        footer: allHeaderNames.length > 0 ? tr(loc, `${allHeaderNames.length} set`, `${allHeaderNames.length} 项`) : undefined,
+        onSelect: askAddHeader,
+      },
+    ]
+
+    if (allHeaderNames.length > 0) {
+      actions.push({
+        value: "clear_headers",
+        title: tr(loc, "Clear Gateway Headers", "清除所有网关请求头"),
+        description: tr(
+          loc,
+          `Remove ${allHeaderNames.join(", ")} from ${scopeLabel(activeScope, loc)} config & credential store`,
+          `从${scopeLabel(activeScope, loc)}配置与凭证库中移除 ${allHeaderNames.join("、")}`,
+        ),
+        onSelect: () =>
+          applyUpdate(
+            {
+              dir: effectiveDir,
+              scope: activeScope,
+              id: providerId,
+              builtinOverride: true,
+              clearHeaders: true,
+              clearSecretHeaders: true,
+            },
+            tr(
+              loc,
+              `Cleared gateway headers for ${displayName}`,
+              `已清除 ${displayName} 的网关请求头`,
+            ),
+          ),
+      })
+    }
+
+    actions.push({
+      value: "test",
+      title: tr(loc, "Test Connection", "测试连通性"),
+      description: probeBaseURL
+        ? tr(
+            loc,
+            `Probe ${probeBaseURL} using native ${protocol} protocol & stored credentials/headers`,
+            `使用原生 ${protocol} 协议与已存凭据/请求头探测 ${probeBaseURL}`,
+          )
+        : tr(loc, "Set a custom Base URL first to test connectivity", "请先设置自定义 Base URL 后再测试连通性"),
+      onSelect: () => {
+        if (!probeBaseURL) {
+          toast.show({
+            variant: "warning",
+            message: tr(loc, "Configure a Base URL first.", "请先配置 Base URL。"),
+          })
+          openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+          return
+        }
+        toast.show({
+          variant: "info",
+          message: tr(loc, `Testing connection to ${displayName}…`, `正在测试 ${displayName} 连通性…`),
+          duration: 2000,
+        })
+        void client
+          .probeConfigProvider({
+            dir: effectiveDir,
+            providerId,
+            protocol,
+            baseURL: probeBaseURL,
+          })
+          .then((res) => {
+            if (!res.ok) {
+              toast.show({
+                variant: "error",
+                message: tr(
+                  loc,
+                  `Probe failed (${res.latencyMs}ms · ${res.endpointUrl}): ${res.error ?? "error"}`,
+                  `连通性探测失败（${res.latencyMs}ms · ${res.endpointUrl}）：${res.error ?? "未知错误"}`,
+                ),
+              })
+            } else {
+              toast.show({
+                variant: "success",
+                message: tr(
+                  loc,
+                  `Connected (${res.latencyMs}ms · ${res.endpointUrl}): ${res.models.length} model(s)`,
+                  `连通成功（${res.latencyMs}ms · ${res.endpointUrl}）：发现 ${res.models.length} 个模型`,
+                ),
+              })
+            }
+            openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+          })
+          .catch((cause) => {
+            toast.show({ variant: "error", message: cause instanceof Error ? cause.message : String(cause) })
+            openOfficialOverrideMenu(providerId, rawDisplayName, activeScope, currentSnapshot)
+          })
+      },
+    })
+
+    if (scopedEntry || secretHeaderNames.length > 0) {
+      actions.push({
+        value: "reset",
+        title: tr(loc, "Reset to Official Default", "恢复官方默认地址"),
+        description: tr(
+          loc,
+          `Clear custom Base URL, headers & secret headers for ${displayName} (${scopeLabel(activeScope, loc)})`,
+          `清除 ${displayName} 的自定义 Base URL、配置请求头及凭证库请求头（${scopeLabel(activeScope, loc)}）`,
+        ),
+        onSelect: () =>
+          applyUpdate(
+            {
+              dir: effectiveDir,
+              scope: activeScope,
+              id: providerId,
+              builtinOverride: true,
+              clearBaseURL: true,
+              clearHeaders: true,
+              clearSecretHeaders: true,
+            },
+            tr(
+              loc,
+              `Reset ${displayName} to official default endpoint`,
+              `已将 ${displayName} 恢复为官方默认直连地址`,
+            ),
+            true,
+          ),
+      })
+    }
+
+    actions.push({
+      value: "accounts",
+      title: tr(loc, "Manage API keys / accounts", "管理 API 密钥 / 登录账号"),
+      description: tr(
+        loc,
+        "Add, rename, switch, or remove credentials for this official provider",
+        "为此官方渠道添加、重命名、切换或删除 API 密钥/登录账号",
+      ),
+      onSelect: () => {
+        dialog.replace(() => (
+          <DialogIntegration
+            integrationID={providerId}
+            autoConnect
+            onConnected={() => {
+              syncHostConfig()
+              reopen("providers")
+            }}
+          />
+        ))
+      },
+    })
+
+    const headerSummary =
+      allHeaderNames.length > 0
+        ? `${allHeaderNames.length} ${tr(loc, "header(s)", "个请求头")} (${allHeaderNames.join(", ")})`
+        : tr(loc, "no extra headers", "无附加请求头")
+
+    dialog.replace(() => (
+      <DialogSelect
+        title={tr(
+          loc,
+          `Endpoint / Proxy Override · ${displayName}`,
+          `Endpoint / 代理地址覆盖 · ${displayName}`,
+        )}
+        description={`${protocol} · ${scopeLabel(activeScope, loc)} · ${currentEffectiveURL ?? tr(loc, "(official default)", "（官方默认）")} · ${headerSummary}`}
+        renderFilter={false}
+        options={actions}
+        onCancel={() => reopen("providers")}
+      />
+    ))
+  }
+
+  const openOfficialProviderOverridePicker = () => {
+    const loc = locale()
+    const ref = locationCtx?.ref ?? dataCtx?.location.default()
+    const integrations = (ref ? dataCtx?.location.integration.list(ref) : undefined) ?? []
+    const overrides = providersState()?.providers ?? []
+    const seen = new Set<string>()
+    const candidates: Array<{ readonly id: string; readonly name: string; readonly connected: boolean }> = []
+
+    for (const primary of PRIMARY_OFFICIAL_PROVIDERS) {
+      const match = integrations.find((item) => item.id === primary.id)
+      seen.add(primary.id)
+      candidates.push({
+        id: primary.id,
+        name: match?.name ?? primary.name,
+        connected: Boolean(match && match.connections.length > 0),
+      })
+    }
+
+    for (const item of integrations) {
+      if (item.metadata?.source === "mcp" || seen.has(item.id)) continue
+      if (inferBuiltinProviderProtocol(item.id) === undefined && item.connections.length === 0) continue
+      seen.add(item.id)
+      candidates.push({
+        id: item.id,
+        name: item.name,
+        connected: item.connections.length > 0,
+      })
+    }
+
+    dialog.replace(() => (
+      <DialogSelect
+        title={tr(loc, "Official Provider Proxy / Base URL Override", "官方渠道代理 / 自定义 Base URL 覆盖")}
+        description={tr(
+          loc,
+          "Keep native official adapters and model catalogs while routing requests through any transparent gateway or reverse proxy.",
+          "保留官方原生适配器与完整模型目录，将请求路由至任意透明网关或反向代理。",
+        )}
+        options={candidates.map((cand) => {
+          const override =
+            overrides.find((p) => p.id === cand.id && p.scope === "project") ??
+            overrides.find((p) => p.id === cand.id && p.scope === "global")
+          const urlLabel = override?.effectiveBaseURL ?? override?.baseURL
+          const secretCount = override?.secretHeaderNames?.length ?? 0
+          const cfgCount = Object.keys(override?.headers ?? {}).length
+          const totalHeaders = secretCount + cfgCount
+          return {
+            value: cand.id,
+            title: localizedProviderName(cand.id, cand.name, loc),
+            category: cand.connected
+              ? tr(loc, "Connected Official Providers", "已连接官方渠道")
+              : tr(loc, "Official Built-in Providers", "官方内置渠道"),
+            description: urlLabel
+              ? `${urlLabel}${totalHeaders > 0 ? ` · +${totalHeaders} ${tr(loc, "header(s)", "个请求头")}` : ""}`
+              : tr(loc, "Official default endpoint", "使用官方默认直连地址"),
+            footer: urlLabel
+              ? tr(loc, "override", "已覆盖")
+              : cand.connected
+                ? tr(loc, "connected", "已连接")
+                : undefined,
+            onSelect: () => openOfficialOverrideMenu(cand.id, cand.name),
+          }
+        })}
+        onCancel={() => reopen("providers")}
+      />
+    ))
+  }
+
   const openAddProviderChoice = () => {
     dialog.replace(() => (
       <DialogSelect
@@ -623,6 +1358,16 @@ export function DialogOpenTropeConfig(props: {
                 />
               ))
             },
+          },
+          {
+            value: "official_override",
+            title: tr(locale(), "Official Provider Proxy / Base URL Override", "官方渠道代理 / 自定义 Base URL 覆盖"),
+            description: tr(
+              locale(),
+              "Route Google, OpenAI, Anthropic, DeepSeek, xAI, OpenRouter through any transparent gateway without losing native capabilities",
+              "为 Google、OpenAI、Anthropic、DeepSeek、xAI、OpenRouter 配置透明网关或代理地址，同时完整保留原生协议与模型目录",
+            ),
+            onSelect: openOfficialProviderOverridePicker,
           },
           {
             value: "custom",
@@ -1043,10 +1788,22 @@ export function DialogOpenTropeConfig(props: {
         value: "__add_provider__",
         description: tr(
           loc,
-          "Official sign-in / API key (integrations) or custom Base URL gateway with /models probe",
-          "官方登录 / API 密钥（内置集成），或自定义 Base URL 网关并自动探测 /models",
+          "Official sign-in / API key (integrations), official proxy override, or custom Base URL gateway",
+          "官方登录 / API 密钥（内置集成）、官方渠道代理覆盖，或自定义 Base URL 网关",
         ),
         onSelect: openAddProviderChoice,
+      })
+
+      items.push({
+        title: tr(loc, "Official Provider Proxy / Base URL Override", "官方渠道代理 / 自定义 Base URL 覆盖"),
+        category: tr(loc, "Actions", "操作"),
+        value: "__official_override__",
+        description: tr(
+          loc,
+          "Configure custom Base URL & gateway headers for Google, OpenAI, Anthropic, DeepSeek, xAI, OpenRouter",
+          "为 Google、OpenAI、Anthropic、DeepSeek、xAI、OpenRouter 配置透明网关 Base URL 与鉴权请求头",
+        ),
+        onSelect: openOfficialProviderOverridePicker,
       })
 
       const integrations = (ref ? dataCtx?.location.integration.list(ref) : undefined) ?? []
@@ -1074,13 +1831,23 @@ export function DialogOpenTropeConfig(props: {
                 ? `$${firstConn.name}`
                 : ""
         const statusNeedsAuth = Boolean(firstConn?.status)
+        const activeOverride =
+          providersState()?.providers.find((p) => p.id === integration.id && p.scope === "project") ??
+          providersState()?.providers.find((p) => p.id === integration.id && p.scope === "global")
+        const overrideURL = activeOverride?.effectiveBaseURL ?? activeOverride?.baseURL
+        const overrideSuffix = overrideURL
+          ? ` · ${tr(loc, "proxy", "代理")}: ${overrideURL}`
+          : activeOverride?.secretHeaderNames?.length
+            ? ` · +${activeOverride.secretHeaderNames.length} ${tr(loc, "header(s)", "个请求头")}`
+            : ""
+        const baseDesc = statusNeedsAuth
+          ? tr(loc, `${connLabel} · sign in required`, `${connLabel} · 需要重新登录`)
+          : connLabel || tr(loc, "Connected via credential store", "已通过凭证库连接")
         items.push({
           title: localizedProviderName(integration.id, integration.name, loc),
           category: tr(loc, "Signed-in Integrations", "已登录集成渠道"),
           value: `integration:${integration.id}`,
-          description: statusNeedsAuth
-            ? tr(loc, `${connLabel} · sign in required`, `${connLabel} · 需要重新登录`)
-            : connLabel || tr(loc, "Connected via credential store", "已通过凭证库连接"),
+          description: `${baseDesc}${overrideSuffix}`,
           footer: tr(loc, `${modelCount} model(s)`, `${modelCount} 个模型`),
           footerColor: statusNeedsAuth ? theme.text.feedback.warning.base : undefined,
           gutter: () => (
@@ -1090,13 +1857,45 @@ export function DialogOpenTropeConfig(props: {
           ),
           onSelect: () => {
             dialog.replace(() => (
-              <DialogIntegration
-                integrationID={integration.id}
-                autoConnect
-                onConnected={() => {
-                  syncHostConfig()
-                  reopen("providers")
-                }}
+              <DialogSelect
+                title={localizedProviderName(integration.id, integration.name, loc)}
+                description={overrideURL ? `${tr(loc, "Proxy", "代理地址")}: ${overrideURL}` : baseDesc}
+                renderFilter={false}
+                options={[
+                  {
+                    value: "override",
+                    title: tr(loc, "Endpoint / Proxy Override", "Endpoint / 代理地址覆盖"),
+                    description: tr(
+                      loc,
+                      "Set custom Base URL, add gateway auth headers, test connection, or reset to official default",
+                      "配置自定义 Base URL、附加网关鉴权请求头、测试连通性或恢复官方默认地址",
+                    ),
+                    footer: overrideURL ? tr(loc, "active", "已启用") : undefined,
+                    onSelect: () => openOfficialOverrideMenu(integration.id, integration.name, activeOverride?.scope),
+                  },
+                  {
+                    value: "accounts",
+                    title: tr(loc, "Manage accounts / API keys", "管理账号 / API 密钥"),
+                    description: tr(
+                      loc,
+                      "Add, switch, rename, or disconnect credentials",
+                      "添加、切换、重命名或断开凭据连接",
+                    ),
+                    onSelect: () => {
+                      dialog.replace(() => (
+                        <DialogIntegration
+                          integrationID={integration.id}
+                          autoConnect
+                          onConnected={() => {
+                            syncHostConfig()
+                            reopen("providers")
+                          }}
+                        />
+                      ))
+                    },
+                  },
+                ]}
+                onCancel={() => reopen("providers")}
               />
             ))
           },
@@ -1104,6 +1903,25 @@ export function DialogOpenTropeConfig(props: {
       }
 
       for (const entry of providersState()?.providers ?? []) {
+        if (entry.isBuiltinOverride) {
+          const secretCount = entry.secretHeaderNames?.length ?? 0
+          const cfgHeaderCount = Object.keys(entry.headers ?? {}).length
+          const totalHeaders = secretCount + cfgHeaderCount
+          const urlDisplay = entry.effectiveBaseURL ?? entry.baseURL ?? tr(loc, "(official default)", "（官方默认）")
+          items.push({
+            title: localizedProviderName(entry.id, entry.name ?? entry.id, loc),
+            category: tr(
+              loc,
+              `Official Provider Overrides (${entry.scope})`,
+              `官方渠道代理覆盖（${scopeLabel(entry.scope, loc)}）`,
+            ),
+            value: `override:${entry.scope}:${entry.id}`,
+            description: `${entry.protocol} · ${urlDisplay}${totalHeaders > 0 ? ` · +${totalHeaders} ${tr(loc, "header(s)", "个请求头")}` : ""}`,
+            footer: tr(loc, "override", "代理覆盖"),
+            onSelect: () => openOfficialOverrideMenu(entry.id, entry.name ?? entry.id, entry.scope),
+          })
+          continue
+        }
         const keyStatus = entry.hasPlaintextKey
           ? tr(loc, "plaintext (migrate!)", "明文（请迁移！）")
           : entry.apiKeyHint
@@ -1119,7 +1937,7 @@ export function DialogOpenTropeConfig(props: {
             `自定义网关（${scopeLabel(entry.scope, loc)}）`,
           ),
           value: `provider:${entry.scope}:${entry.id}`,
-          description: `${entry.protocol} · ${entry.baseURL ?? tr(loc, "(default)", "（默认）")} · ${tr(loc, "key", "密钥")}: ${keyStatus}`,
+          description: `${entry.protocol} · ${entry.effectiveBaseURL ?? entry.baseURL ?? tr(loc, "(default)", "（默认）")} · ${tr(loc, "key", "密钥")}: ${keyStatus}`,
           footer: tr(loc, `${entry.models.length} model(s)`, `${entry.models.length} 个模型`),
           footerColor: entry.hasPlaintextKey ? theme.text.feedback.warning.base : undefined,
           onSelect: () => openProviderActions(entry),

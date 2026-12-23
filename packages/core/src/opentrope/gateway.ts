@@ -42,6 +42,73 @@ export const PROTOCOL_PACKAGES: Readonly<Record<GatewayProtocol, string>> = {
   google: "@opencode/ai/providers/google",
 }
 
+const BUILTIN_PROVIDER_PROTOCOLS: Readonly<Record<string, GatewayProtocol>> = {
+  google: "google",
+  anthropic: "anthropic",
+  openai: "openai-compatible",
+  deepseek: "openai-compatible",
+  xai: "openai-compatible",
+  openrouter: "openai-compatible",
+  groq: "openai-compatible",
+  mistral: "openai-compatible",
+  togetherai: "openai-compatible",
+  fireworks: "openai-compatible",
+  cerebras: "openai-compatible",
+  deepinfra: "openai-compatible",
+  cohere: "openai-compatible",
+  moonshot: "openai-compatible",
+  minimax: "openai-compatible",
+  alibaba: "openai-compatible",
+  volcengine: "openai-compatible",
+  zai: "openai-compatible",
+  "zai-coding-plan": "openai-compatible",
+  venice: "openai-compatible",
+  siliconflow: "openai-compatible",
+}
+
+const BUILTIN_PROVIDER_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
+  google: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  anthropic: ["ANTHROPIC_API_KEY"],
+  openai: ["OPENAI_API_KEY"],
+  deepseek: ["DEEPSEEK_API_KEY"],
+  xai: ["XAI_API_KEY"],
+  openrouter: ["OPENROUTER_API_KEY"],
+  groq: ["GROQ_API_KEY"],
+  mistral: ["MISTRAL_API_KEY"],
+  togetherai: ["TOGETHER_API_KEY"],
+  fireworks: ["FIREWORKS_API_KEY"],
+  cerebras: ["CEREBRAS_API_KEY"],
+  deepinfra: ["DEEPINFRA_API_KEY"],
+  cohere: ["COHERE_API_KEY"],
+  siliconflow: ["SILICONFLOW_API_KEY"],
+}
+
+export const GATEWAY_HEADERS_CREDENTIAL_PREFIX = "opentrope-gateway-headers:"
+
+export function gatewayHeadersIntegrationID(providerId: string): string {
+  return `${GATEWAY_HEADERS_CREDENTIAL_PREFIX}${providerId.trim()}`
+}
+
+export function isGatewayHeadersIntegrationID(integrationID: string): boolean {
+  return integrationID.startsWith(GATEWAY_HEADERS_CREDENTIAL_PREFIX)
+}
+
+export function providerIdFromGatewayHeadersIntegrationID(integrationID: string): string | undefined {
+  if (!integrationID.startsWith(GATEWAY_HEADERS_CREDENTIAL_PREFIX)) return undefined
+  const rest = integrationID.slice(GATEWAY_HEADERS_CREDENTIAL_PREFIX.length).trim()
+  return rest || undefined
+}
+
+export function inferBuiltinProviderProtocol(providerId: string | undefined): GatewayProtocol | undefined {
+  if (!providerId) return undefined
+  return BUILTIN_PROVIDER_PROTOCOLS[providerId.trim().toLowerCase()]
+}
+
+export function getBuiltinProviderEnvVars(providerId: string | undefined): readonly string[] {
+  if (!providerId) return []
+  return BUILTIN_PROVIDER_ENV_VARS[providerId.trim().toLowerCase()] ?? []
+}
+
 export interface GatewayTemplateModel {
   readonly id: string
   readonly name: string
@@ -197,6 +264,36 @@ export function normalizeBaseURL(raw: string): string {
   return `${parsed.origin}${normalizedPath}${parsed.search}`
 }
 
+/**
+ * Universal protocol-level Base URL normalization for official providers & transparent gateways:
+ * - `google`: appends `/v1beta` unless the pathname already ends with `/v1beta` or `/v1alpha`
+ * - `anthropic`: strips trailing `/messages` if present, then appends `/v1` unless pathname already ends with `/v1`
+ * - OpenAI-protocol providers (`openai`, `deepseek`, `xai`, `openrouter`, etc.): preserves user path cleanly (trims trailing slashes only)
+ */
+export function normalizeOfficialProviderBaseURL(
+  providerId: string,
+  rawBaseURL: string,
+  protocol?: GatewayProtocol,
+): string {
+  const normalized = normalizeBaseURL(rawBaseURL)
+  const parsed = new URL(normalized)
+  const pathname = parsed.pathname.replace(/\/+$/, "")
+  const effectiveProtocol = protocol ?? inferBuiltinProviderProtocol(providerId)
+
+  if (effectiveProtocol === "google") {
+    if (/\/v1(?:alpha|beta)$/i.test(pathname)) return normalized
+    return `${parsed.origin}${pathname}/v1beta${parsed.search}`
+  }
+
+  if (effectiveProtocol === "anthropic") {
+    const stripped = pathname.endsWith("/messages") ? pathname.slice(0, -"/messages".length) : pathname
+    if (/\/v1$/i.test(stripped)) return `${parsed.origin}${stripped}${parsed.search}`
+    return `${parsed.origin}${stripped}/v1${parsed.search}`
+  }
+
+  return normalized
+}
+
 export function resolveMappedModelID(
   localModelID: string,
   modelMap?: Readonly<Record<string, string>>,
@@ -252,16 +349,23 @@ export function inferProtocolFromPackage(pkg: string | undefined): GatewayProtoc
 export function resolveGatewayProvider(
   providerID: string,
   config: GatewayProviderConfig = {},
+  options?: { readonly applyImplicitTemplate?: boolean },
 ): ResolvedGatewayProvider {
   if (STRIPPED_VENDOR_PROVIDERS.has(providerID.toLowerCase())) {
     throw new VendorLockedEndpointError(`provider:${providerID}`)
   }
 
-  const template = getProviderTemplate(config.template ?? providerID)
+  const applyImplicitTemplate = options?.applyImplicitTemplate ?? true
+  const template = config.template
+    ? getProviderTemplate(config.template)
+    : applyImplicitTemplate
+      ? getProviderTemplate(providerID)
+      : undefined
   const protocol: GatewayProtocol =
     config.protocol ??
     inferProtocolFromPackage(config.package) ??
     template?.protocol ??
+    inferBuiltinProviderProtocol(providerID) ??
     "openai-compatible"
 
   const pkg = config.package ?? PROTOCOL_PACKAGES[protocol]
@@ -269,7 +373,7 @@ export function resolveGatewayProvider(
     config.baseURL ??
     (typeof config.settings?.baseURL === "string" ? config.settings.baseURL : undefined) ??
     template?.defaultBaseURL
-  const baseURL = rawBaseURL ? normalizeBaseURL(rawBaseURL) : undefined
+  const baseURL = rawBaseURL ? normalizeOfficialProviderBaseURL(providerID, rawBaseURL, protocol) : undefined
 
   const apiKey =
     config.apiKey ?? (typeof config.settings?.apiKey === "string" ? config.settings.apiKey : undefined)
@@ -316,7 +420,7 @@ export function buildGatewayRuntimeModel(input: {
   const baseModel = Model.Info.default(providerID, localID)
   const mergedSettings = mergeOverlay(gateway.settings, input.modelSettings) ?? {}
   if (typeof mergedSettings.baseURL === "string") {
-    mergedSettings.baseURL = normalizeBaseURL(mergedSettings.baseURL)
+    mergedSettings.baseURL = normalizeOfficialProviderBaseURL(gateway.id, mergedSettings.baseURL, gateway.protocol)
   }
   const mergedHeaders = mergeHeaders(gateway.headers, input.modelHeaders)
   return {

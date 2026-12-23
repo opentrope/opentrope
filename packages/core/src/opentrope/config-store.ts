@@ -3,8 +3,11 @@ export * as OpenTropeConfigStore from "./config-store.js"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { listSubagentDefinitions } from "@opentrope/story-core"
+import { Integration } from "@opencode/schema/integration"
 import { Global } from "@opencode/util/global"
+import { Effect, Option, Schema } from "effect"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
+import { Credential } from "../credential.js"
 import type {
   BuildPresetModeDto,
   ConfigPresetBindingsResponse,
@@ -38,11 +41,16 @@ import type {
   UpsertPresetBindingRequest,
 } from "./contract.js"
 import {
+  gatewayHeadersIntegrationID,
+  getBuiltinProviderEnvVars,
   getProviderTemplate,
+  inferBuiltinProviderProtocol,
   inferProtocolFromPackage,
   listProviderTemplates,
   normalizeBaseURL,
+  normalizeOfficialProviderBaseURL,
   PROTOCOL_PACKAGES,
+  providerIdFromGatewayHeadersIntegrationID,
 } from "./gateway.js"
 import { openTropeEventHub } from "./service.js"
 import { AGENT_SLOT_DEFAULTS, resolveSlotForAgent, slotForAgent, type ModelSelectionRef } from "./slots.js"
@@ -54,7 +62,107 @@ const JSONC_FORMAT = {
 } as const
 
 const ENV_SUBSTITUTION_RE = /^\{env:[A-Za-z0-9_]+\}$/
-const ENV_CAPTURE_RE = /^\{env:([A-Za-z0-9_]+)\}$/
+const EMBEDDED_ENV_RE = /\{env:([A-Za-z0-9_]+)\}/g
+const SAFE_HEADER_ENV_REMAINDER_RE = /^(?:bearer|basic|token|apikey|api-key)?[:\s-]*$/i
+const SECRET_HEADER_RE = /^(authorization|x-api-key|api-key|cf-aig-authorization|x-goog-api-key|x-gateway-token)$/i
+
+const decodeSecretHeadersJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+)
+
+export interface ConfigStoreSecretHeadersStore {
+  readonly list: () => Promise<Readonly<Record<string, Readonly<Record<string, string>>>>>
+  readonly get: (providerId: string) => Promise<Readonly<Record<string, string>> | undefined>
+  readonly set: (providerId: string, headers: Readonly<Record<string, string>>) => Promise<void>
+  readonly clear: (providerId: string) => Promise<void>
+}
+
+export interface ConfigStoreCredentialHooks {
+  readonly secretHeaders?: ConfigStoreSecretHeadersStore
+  readonly resolveApiKey?: (providerId: string) => Promise<string | undefined>
+}
+
+export function decodeGatewaySecretHeaders(value: Credential.Value): Record<string, string> | undefined {
+  if (value.type !== "key") return undefined
+  const parsed = Option.getOrUndefined(decodeSecretHeadersJson(value.key))
+  if (!parsed) return undefined
+  const cleaned = Object.fromEntries(
+    Object.entries(parsed)
+      .map(([k, v]) => [k.trim(), v.trim()] as const)
+      .filter(([k, v]) => k.length > 0 && v.length > 0),
+  )
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined
+}
+
+export function createConfigStoreCredentialHooks(
+  credentials: Credential.Interface,
+): ConfigStoreCredentialHooks {
+  return {
+    secretHeaders: {
+      list: async () => {
+        const all = await Effect.runPromise(credentials.all().pipe(Effect.orElseSucceed(() => [])))
+        const out: Record<string, Record<string, string>> = {}
+        for (const item of all) {
+          const providerId = providerIdFromGatewayHeadersIntegrationID(item.integrationID)
+          if (!providerId) continue
+          const decoded = decodeGatewaySecretHeaders(item.value)
+          if (decoded) out[providerId] = decoded
+        }
+        return out
+      },
+      get: async (providerId) => {
+        const rows = await Effect.runPromise(
+          credentials
+            .list(Integration.ID.make(gatewayHeadersIntegrationID(providerId)))
+            .pipe(Effect.orElseSucceed(() => [])),
+        )
+        const active = rows.at(-1)
+        return active ? decodeGatewaySecretHeaders(active.value) : undefined
+      },
+      set: async (providerId, headers) => {
+        const integrationID = Integration.ID.make(gatewayHeadersIntegrationID(providerId))
+        const existing = await Effect.runPromise(credentials.list(integrationID).pipe(Effect.orElseSucceed(() => [])))
+        for (const row of existing) {
+          await Effect.runPromise(credentials.remove(row.id))
+        }
+        const entries = Object.entries(headers)
+          .map(([k, v]) => [k.trim(), v.trim()] as const)
+          .filter(([k, v]) => k.length > 0 && v.length > 0)
+        if (entries.length === 0) return
+        const cleaned = Object.fromEntries(entries)
+        await Effect.runPromise(
+          credentials.create({
+            integrationID,
+            label: "gateway-headers",
+            value: Credential.Key.make({
+              type: "key",
+              key: JSON.stringify(cleaned),
+              metadata: { kind: "gateway-headers", headerNames: Object.keys(cleaned) },
+            }),
+            activate: true,
+          }),
+        )
+      },
+      clear: async (providerId) => {
+        const integrationID = Integration.ID.make(gatewayHeadersIntegrationID(providerId))
+        const existing = await Effect.runPromise(credentials.list(integrationID).pipe(Effect.orElseSucceed(() => [])))
+        for (const row of existing) {
+          await Effect.runPromise(credentials.remove(row.id))
+        }
+      },
+    },
+    resolveApiKey: async (providerId) => {
+      const rows = await Effect.runPromise(
+        credentials.list(Integration.ID.make(providerId)).pipe(Effect.orElseSucceed(() => [])),
+      )
+      const active = rows.at(-1)
+      if (!active) return undefined
+      if (active.value.type === "key") return active.value.key
+      if (active.value.type === "oauth") return active.value.access
+      return undefined
+    },
+  }
+}
 
 function resolveWorkspaceDir(dir?: string): string {
   return path.resolve(dir && dir.trim().length > 0 ? dir : process.cwd())
@@ -124,12 +232,19 @@ function resolveEnvValue(value: string | undefined): string | undefined {
   if (!value) return undefined
   const trimmed = value.trim()
   if (!trimmed) return undefined
-  const match = ENV_CAPTURE_RE.exec(trimmed)
-  if (match?.[1]) {
-    const resolved = process.env[match[1]]?.trim()
-    return resolved || undefined
-  }
-  return trimmed
+  EMBEDDED_ENV_RE.lastIndex = 0
+  if (!EMBEDDED_ENV_RE.test(trimmed)) return trimmed
+  EMBEDDED_ENV_RE.lastIndex = 0
+  let missing = false
+  const replaced = trimmed.replace(EMBEDDED_ENV_RE, (_, name: string) => {
+    const resolved = process.env[name]?.trim()
+    if (!resolved) {
+      missing = true
+      return ""
+    }
+    return resolved
+  })
+  return missing || !replaced.trim() ? undefined : replaced.trim()
 }
 
 function redactSecret(text: string, secrets: ReadonlyArray<string | undefined>): string {
@@ -141,28 +256,37 @@ function redactSecret(text: string, secrets: ReadonlyArray<string | undefined>):
   return out
 }
 
-function isPlaintextSecretValue(value: unknown): value is string {
+export function isEnvSubstitution(value: string, options?: { readonly allowEmbedded?: boolean }): boolean {
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  if (ENV_SUBSTITUTION_RE.test(trimmed)) return true
+  if (!options?.allowEmbedded) return false
+  EMBEDDED_ENV_RE.lastIndex = 0
+  const matches = trimmed.match(EMBEDDED_ENV_RE)
+  if (!matches || matches.length === 0) return false
+  const withoutEnv = trimmed.replace(EMBEDDED_ENV_RE, "").trim()
+  return withoutEnv === "" || SAFE_HEADER_ENV_REMAINDER_RE.test(withoutEnv)
+}
+
+function isPlaintextSecretValue(value: unknown, options?: { readonly allowEmbedded?: boolean }): value is string {
   if (typeof value !== "string") return false
   const trimmed = value.trim()
   if (!trimmed) return false
-  return !ENV_SUBSTITUTION_RE.test(trimmed)
+  return !isEnvSubstitution(trimmed, options)
 }
 
 function validateNoPlaintextSecrets(input: UpsertConfigProviderRequest): void {
-  const candidates: Array<{ readonly field: string; readonly value: unknown }> = [
-    { field: "apiKey", value: input.apiKey },
-  ]
-  if (input.headers) {
-    for (const [k, v] of Object.entries(input.headers)) {
-      if (/^(authorization|x-api-key|api-key)$/i.test(k.trim())) {
-        candidates.push({ field: `headers.${k}`, value: v })
-      }
-    }
+  if (isPlaintextSecretValue(input.apiKey)) {
+    throw new Error(
+      "Cannot write plaintext secret (apiKey) to opentrope.json; store API keys in the credential store or use {env:VAR_NAME}.",
+    )
   }
-  for (const item of candidates) {
-    if (isPlaintextSecretValue(item.value)) {
+  if (!input.headers) return
+  for (const [k, v] of Object.entries(input.headers)) {
+    if (!SECRET_HEADER_RE.test(k.trim())) continue
+    if (isPlaintextSecretValue(v, { allowEmbedded: true })) {
       throw new Error(
-        `Cannot write plaintext secret (${item.field}) to opentrope.json; store API keys in the credential store or use {env:VAR_NAME}.`,
+        `Cannot write plaintext secret (headers.${k}) to opentrope.json; store secret headers via secretHeaders (credential store) or use {env:VAR_NAME}.`,
       )
     }
   }
@@ -181,24 +305,57 @@ function normalizeProviderModels(rawModels: unknown): ConfiguredProviderModelDto
   })
 }
 
+function computeEffectiveBaseURL(
+  id: string,
+  baseURL: string | undefined,
+  protocol: GatewayProtocolDto,
+  isBuiltinOverride: boolean,
+): string | undefined {
+  if (!baseURL) return undefined
+  try {
+    if (isBuiltinOverride || protocol === "google" || protocol === "anthropic") {
+      return normalizeOfficialProviderBaseURL(id, baseURL, protocol)
+    }
+    return normalizeBaseURL(baseURL)
+  } catch {
+    return baseURL
+  }
+}
+
 function parseProviderEntry(
   id: string,
   raw: Record<string, unknown>,
   scope: ConfigWriteScope,
+  secretHeaderNames?: readonly string[],
 ): ConfiguredProviderEntryDto {
   const templateId = typeof raw.template === "string" && raw.template.trim() ? raw.template.trim() : undefined
-  const template = getProviderTemplate(templateId ?? id)
+  const builtinProtocol = inferBuiltinProviderProtocol(id)
+  const template = templateId
+    ? getProviderTemplate(templateId)
+    : builtinProtocol !== undefined
+      ? undefined
+      : getProviderTemplate(id)
   const settings = asRecord(raw.settings)
   const rawProtocol = typeof raw.protocol === "string" ? (raw.protocol as GatewayProtocolDto) : undefined
   const rawPkg = typeof raw.package === "string" ? raw.package : undefined
+  const isBuiltinOverride =
+    builtinProtocol !== undefined &&
+    rawProtocol === undefined &&
+    rawPkg === undefined &&
+    templateId === undefined
   const protocol: GatewayProtocolDto =
-    rawProtocol ?? inferProtocolFromPackage(rawPkg) ?? template?.protocol ?? "openai-compatible"
+    rawProtocol ??
+    inferProtocolFromPackage(rawPkg) ??
+    template?.protocol ??
+    builtinProtocol ??
+    "openai-compatible"
   const baseURL =
     typeof raw.baseURL === "string" && raw.baseURL.trim()
       ? raw.baseURL.trim()
       : typeof settings?.baseURL === "string" && settings.baseURL.trim()
         ? settings.baseURL.trim()
         : template?.defaultBaseURL
+  const effectiveBaseURL = computeEffectiveBaseURL(id, baseURL, protocol, isBuiltinOverride)
   const rawKey =
     typeof raw.apiKey === "string"
       ? raw.apiKey
@@ -225,12 +382,15 @@ function parseProviderEntry(
     ...(typeof raw.name === "string" && raw.name.trim() ? { name: raw.name.trim() } : {}),
     ...(templateId ? { template: templateId } : {}),
     protocol,
+    ...(isBuiltinOverride ? { isBuiltinOverride: true } : {}),
     ...(baseURL ? { baseURL } : {}),
+    ...(effectiveBaseURL ? { effectiveBaseURL } : {}),
     hasApiKey: Boolean(rawKey && rawKey.trim().length > 0),
     ...(isPlaintextSecretValue(rawKey) ? { hasPlaintextKey: true } : {}),
     ...(maskApiKey(rawKey) ? { apiKeyHint: maskApiKey(rawKey) } : {}),
     ...(env && env.length > 0 ? { env } : {}),
     ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+    ...(secretHeaderNames && secretHeaderNames.length > 0 ? { secretHeaderNames } : {}),
     ...(modelMap && Object.keys(modelMap).length > 0 ? { modelMap } : {}),
     models: normalizeProviderModels(raw.models),
   }
@@ -252,14 +412,19 @@ function listTemplatesDto(): GatewayTemplateSummaryDto[] {
   }))
 }
 
-export async function listConfiguredProviders(options?: { readonly dir?: string }): Promise<ConfigProvidersResponse> {
+export async function listConfiguredProviders(options?: {
+  readonly dir?: string
+  readonly credentials?: ConfigStoreCredentialHooks
+}): Promise<ConfigProvidersResponse> {
   const dir = resolveWorkspaceDir(options?.dir)
   const globalPath = resolveConfigFilePath("global", dir)
   const projectPath = resolveConfigFilePath("project", dir)
   const globalDoc = readJsoncDocument(globalPath).data
   const projectDoc = readJsoncDocument(projectPath).data
+  const secretHeadersMap = (await options?.credentials?.secretHeaders?.list()) ?? {}
 
   const providers: ConfiguredProviderEntryDto[] = []
+  const seenIds = new Set<string>()
   for (const [scope, doc] of [
     ["global", globalDoc],
     ["project", projectDoc],
@@ -269,8 +434,18 @@ export async function listConfiguredProviders(options?: { readonly dir?: string 
     for (const [id, rawVal] of Object.entries(section)) {
       const val = asRecord(rawVal)
       if (!val) continue
-      providers.push(parseProviderEntry(id, val, scope))
+      seenIds.add(id)
+      const secretNames = secretHeadersMap[id] ? Object.keys(secretHeadersMap[id]!).sort() : undefined
+      providers.push(parseProviderEntry(id, val, scope, secretNames))
     }
+  }
+
+  // Surface providers that only have secret gateway headers stored in the credential store
+  for (const [id, headerRec] of Object.entries(secretHeadersMap)) {
+    if (seenIds.has(id)) continue
+    const secretNames = Object.keys(headerRec).sort()
+    if (secretNames.length === 0) continue
+    providers.push(parseProviderEntry(id, {}, "global", secretNames))
   }
 
   const plaintextKeyProviders: PlaintextKeyProviderNoticeDto[] = providers
@@ -291,7 +466,18 @@ export async function listConfiguredProviders(options?: { readonly dir?: string 
   }
 }
 
-export async function upsertConfiguredProvider(request: UpsertConfigProviderRequest): Promise<ConfigProvidersResponse> {
+function cleanHeaderRecord(headers: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers)
+      .map(([k, v]) => [k.trim(), v.trim()] as const)
+      .filter(([k, v]) => k.length > 0 && v.length > 0),
+  )
+}
+
+export async function upsertConfiguredProvider(
+  request: UpsertConfigProviderRequest,
+  options?: { readonly credentials?: ConfigStoreCredentialHooks },
+): Promise<ConfigProvidersResponse> {
   const id = request.id.trim()
   if (!id) throw new Error("Invalid provider ID: must be a non-empty string")
   const dir = resolveWorkspaceDir(request.dir)
@@ -299,14 +485,110 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
   validateNoPlaintextSecrets(request)
 
   const filePath = resolveConfigFilePath(scope, dir)
-  const normalizedBase = request.baseURL !== undefined && request.baseURL.trim()
-    ? normalizeBaseURL(request.baseURL)
-    : undefined
-  const template = getProviderTemplate(request.template ?? id)
-  const protocol: GatewayProtocolDto = request.protocol ?? template?.protocol ?? "openai-compatible"
-
   const existingDoc = readJsoncDocument(filePath).data
   const existingProvider = asRecord(asRecord(existingDoc.providers)?.[id])
+  const builtinProtocol = inferBuiltinProviderProtocol(id)
+  const isBuiltinOverride =
+    request.builtinOverride === true ||
+    (builtinProtocol !== undefined &&
+      request.template === undefined &&
+      request.protocol === undefined &&
+      request.models === undefined &&
+      existingProvider?.protocol === undefined &&
+      existingProvider?.package === undefined &&
+      existingProvider?.template === undefined)
+
+  // Validate and persist secretHeaders in the credential store first (never written to opentrope.json)
+  if (request.secretHeaders !== undefined) {
+    const cleanedIncoming = cleanHeaderRecord(request.secretHeaders)
+    if (Object.keys(cleanedIncoming).length > 0) {
+      if (!options?.credentials?.secretHeaders) {
+        throw new Error(
+          "Credential store is unavailable; cannot save secretHeaders safely. Use {env:VAR_NAME} in headers instead.",
+        )
+      }
+      const prior = request.clearSecretHeaders ? undefined : await options.credentials.secretHeaders.get(id)
+      await options.credentials.secretHeaders.set(id, { ...(prior ?? {}), ...cleanedIncoming })
+    } else {
+      await options?.credentials?.secretHeaders?.clear(id)
+    }
+  } else if (request.clearSecretHeaders) {
+    await options?.credentials?.secretHeaders?.clear(id)
+  }
+
+  if (isBuiltinOverride) {
+    const nextProvider: Record<string, unknown> = { ...(existingProvider ?? {}) }
+    // Built-in overrides never clobber native adapter protocol, package, or catalog models
+    delete nextProvider.protocol
+    delete nextProvider.package
+    delete nextProvider.models
+
+    if (request.clearBaseURL) {
+      delete nextProvider.baseURL
+      const nextSettings = asRecord(nextProvider.settings)
+      if (nextSettings && "baseURL" in nextSettings) {
+        const cleaned = { ...nextSettings }
+        delete cleaned.baseURL
+        if (Object.keys(cleaned).length > 0) nextProvider.settings = cleaned
+        else delete nextProvider.settings
+      }
+    } else if (request.baseURL !== undefined) {
+      const trimmed = request.baseURL.trim()
+      if (trimmed) {
+        nextProvider.baseURL = normalizeOfficialProviderBaseURL(id, trimmed)
+      } else {
+        delete nextProvider.baseURL
+      }
+    }
+
+    if (request.clearHeaders) {
+      delete nextProvider.headers
+    } else if (request.headers !== undefined) {
+      const cleanedHeaders = cleanHeaderRecord(request.headers)
+      if (Object.keys(cleanedHeaders).length > 0) nextProvider.headers = cleanedHeaders
+      else delete nextProvider.headers
+    }
+
+    if (request.clearApiKey) {
+      delete nextProvider.apiKey
+      const nextSettings = asRecord(nextProvider.settings)
+      if (nextSettings && "apiKey" in nextSettings) {
+        const cleaned = { ...nextSettings }
+        delete cleaned.apiKey
+        if (Object.keys(cleaned).length > 0) nextProvider.settings = cleaned
+        else delete nextProvider.settings
+      }
+    } else if (request.apiKey !== undefined) {
+      const trimmed = request.apiKey.trim()
+      if (trimmed) nextProvider.apiKey = trimmed
+      else delete nextProvider.apiKey
+    }
+
+    if (Object.keys(nextProvider).length === 0) {
+      if (fs.existsSync(filePath)) {
+        writeJsoncPaths(filePath, [{ path: ["providers", id], value: undefined }])
+      }
+    } else {
+      writeJsoncPaths(filePath, [{ path: ["providers", id], value: nextProvider }])
+    }
+
+    openTropeEventHub.emit({
+      type: "opentrope.config.updated",
+      dir,
+      reason: "provider-upserted",
+      payload: { scope, providerId: id, builtinOverride: true },
+    })
+
+    return listConfiguredProviders({ dir, credentials: options?.credentials })
+  }
+
+  const template = getProviderTemplate(request.template ?? id)
+  const protocol: GatewayProtocolDto = request.protocol ?? template?.protocol ?? builtinProtocol ?? "openai-compatible"
+  const normalizedBase =
+    request.baseURL !== undefined && request.baseURL.trim()
+      ? normalizeOfficialProviderBaseURL(id, request.baseURL, protocol)
+      : undefined
+
   const existingModels = asRecord(existingProvider?.models)
   const modelsRecord: Record<string, unknown> = existingModels ? { ...existingModels } : {}
   if (request.models) {
@@ -320,16 +602,29 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
     }
   }
 
+  const cleanedHeaders = request.headers !== undefined ? cleanHeaderRecord(request.headers) : undefined
   const nextProvider: Record<string, unknown> = {
     ...(existingProvider ?? {}),
     ...(request.name !== undefined ? { name: request.name.trim() || id } : {}),
     ...(request.template !== undefined ? { template: request.template.trim() || undefined } : {}),
     protocol,
     package: PROTOCOL_PACKAGES[protocol],
-    ...(normalizedBase !== undefined ? { baseURL: normalizedBase } : {}),
-    ...(request.clearApiKey ? { apiKey: undefined } : request.apiKey !== undefined ? { apiKey: request.apiKey.trim() || undefined } : {}),
+    ...(request.clearBaseURL
+      ? { baseURL: undefined }
+      : normalizedBase !== undefined
+        ? { baseURL: normalizedBase }
+        : {}),
+    ...(request.clearApiKey
+      ? { apiKey: undefined }
+      : request.apiKey !== undefined
+        ? { apiKey: request.apiKey.trim() || undefined }
+        : {}),
     ...(request.env !== undefined ? { env: [...request.env] } : {}),
-    ...(request.headers !== undefined ? { headers: { ...request.headers } } : {}),
+    ...(request.clearHeaders
+      ? { headers: undefined }
+      : cleanedHeaders !== undefined
+        ? { headers: Object.keys(cleanedHeaders).length > 0 ? cleanedHeaders : undefined }
+        : {}),
     ...(request.modelMap !== undefined ? { modelMap: { ...request.modelMap } } : {}),
     ...(Object.keys(modelsRecord).length > 0 ? { models: modelsRecord } : {}),
   }
@@ -337,12 +632,22 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
   for (const [k, v] of Object.entries(nextProvider)) {
     if (v === undefined) delete nextProvider[k]
   }
+  if (request.clearBaseURL) {
+    const nextSettings = asRecord(nextProvider.settings)
+    if (nextSettings && "baseURL" in nextSettings) {
+      const cleaned = { ...nextSettings }
+      delete cleaned.baseURL
+      if (Object.keys(cleaned).length > 0) nextProvider.settings = cleaned
+      else delete nextProvider.settings
+    }
+  }
   if (request.clearApiKey) {
     const nextSettings = asRecord(nextProvider.settings)
     if (nextSettings && "apiKey" in nextSettings) {
       const cleaned = { ...nextSettings }
       delete cleaned.apiKey
-      nextProvider.settings = cleaned
+      if (Object.keys(cleaned).length > 0) nextProvider.settings = cleaned
+      else delete nextProvider.settings
     }
   }
 
@@ -355,7 +660,7 @@ export async function upsertConfiguredProvider(request: UpsertConfigProviderRequ
     payload: { scope, providerId: id },
   })
 
-  return listConfiguredProviders({ dir })
+  return listConfiguredProviders({ dir, credentials: options?.credentials })
 }
 
 export async function migratePlaintextProviderKeys(
@@ -439,13 +744,23 @@ export async function migratePlaintextProviderKeys(
   }
 }
 
-export async function deleteConfiguredProvider(request: DeleteConfigProviderRequest): Promise<ConfigProvidersResponse> {
+export async function deleteConfiguredProvider(
+  request: DeleteConfigProviderRequest,
+  options?: { readonly credentials?: ConfigStoreCredentialHooks },
+): Promise<ConfigProvidersResponse> {
   const id = request.id.trim()
   if (!id) throw new Error("Invalid provider ID: must be non-empty string")
   const dir = resolveWorkspaceDir(request.dir)
   const filePath = resolveConfigFilePath(request.scope, dir)
   if (fs.existsSync(filePath)) {
     writeJsoncPaths(filePath, [{ path: ["providers", id], value: undefined }])
+  }
+
+  // Clear secret headers only when no config file in the other scope still references this provider
+  const otherScope: ConfigWriteScope = request.scope === "global" ? "project" : "global"
+  const otherDoc = readJsoncDocument(resolveConfigFilePath(otherScope, dir)).data
+  if (!asRecord(asRecord(otherDoc.providers)?.[id])) {
+    await options?.credentials?.secretHeaders?.clear(id)
   }
 
   openTropeEventHub.emit({
@@ -455,19 +770,31 @@ export async function deleteConfiguredProvider(request: DeleteConfigProviderRequ
     payload: { scope: request.scope, providerId: id },
   })
 
-  return listConfiguredProviders({ dir })
+  return listConfiguredProviders({ dir, credentials: options?.credentials })
 }
 
-function buildProbeEndpoint(baseURL: string, protocol: GatewayProtocolDto): string {
-  const clean = normalizeBaseURL(baseURL)
-  if (protocol === "google") {
-    if (/\/v\d+(?:alpha|beta)?$/i.test(clean)) return `${clean}/models`
-    return `${clean}/v1beta/models`
+function appendPathSegment(baseURL: string, segment: string): string {
+  const parsed = new URL(baseURL)
+  const pathname = parsed.pathname.replace(/\/+$/, "")
+  return `${parsed.origin}${pathname}${segment}${parsed.search}`
+}
+
+export function buildProbeEndpoint(baseURL: string, protocol: GatewayProtocolDto, providerId?: string): string {
+  const normalized = normalizeOfficialProviderBaseURL(providerId ?? "", baseURL, protocol)
+  if (protocol === "google" || protocol === "anthropic") {
+    return appendPathSegment(normalized, "/models")
   }
-  if (/\/v\d+(?:alpha|beta)?$/i.test(clean) || /\/api\/paas\/v\d+$/i.test(clean) || /\/api\/coding\/paas\/v\d+$/i.test(clean)) {
-    return `${clean}/models`
+  const parsed = new URL(normalized)
+  const pathname = parsed.pathname.replace(/\/+$/, "")
+  const stripped =
+    protocol === "openai-responses" && pathname.endsWith("/responses")
+      ? pathname.slice(0, -"/responses".length)
+      : pathname
+  const isOfficialBuiltin = inferBuiltinProviderProtocol(providerId) !== undefined
+  if (!stripped && !isOfficialBuiltin) {
+    return `${parsed.origin}/v1/models${parsed.search}`
   }
-  return `${clean}/v1/models`
+  return `${parsed.origin}${stripped}/models${parsed.search}`
 }
 
 function parseProbedModels(body: unknown, protocol: GatewayProtocolDto): ConfiguredProviderModelDto[] {
@@ -498,20 +825,50 @@ function parseProbedModels(body: unknown, protocol: GatewayProtocolDto): Configu
 export async function probeProviderEndpoint(
   request: ProbeProviderRequest,
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
+  options?: { readonly credentials?: ConfigStoreCredentialHooks },
 ): Promise<ProbeProviderResponse> {
-  const protocol: GatewayProtocolDto = request.protocol ?? "openai-compatible"
+  const protocol: GatewayProtocolDto =
+    request.protocol ??
+    inferBuiltinProviderProtocol(request.providerId) ??
+    getProviderTemplate(request.providerId)?.protocol ??
+    "openai-compatible"
   const rawBase = request.baseURL.trim()
   if (!rawBase) throw new Error("Invalid baseURL: must not be empty")
-  const endpointUrl = buildProbeEndpoint(rawBase, protocol)
+  const endpointUrl = buildProbeEndpoint(rawBase, protocol, request.providerId)
   const dir = resolveWorkspaceDir(request.dir)
 
-  // Resolve fallback API key from existing configured provider if omitted in request
+  // Resolve fallback API key and headers from existing configured provider, credential store, and standard env vars
   let configuredKey: string | undefined
+  const configuredHeaders: Record<string, string> = {}
+  const redactedSecrets: Array<string | undefined> = []
+
   if (request.providerId) {
-    const current = await listConfiguredProviders({ dir })
-    const match =
-      current.providers.find((p) => p.id === request.providerId && p.scope === "project") ??
-      current.providers.find((p) => p.id === request.providerId && p.scope === "global")
+    const current = await listConfiguredProviders({ dir, credentials: options?.credentials })
+    const globalMatch = current.providers.find((p) => p.id === request.providerId && p.scope === "global")
+    const projectMatch = current.providers.find((p) => p.id === request.providerId && p.scope === "project")
+    for (const match of [globalMatch, projectMatch]) {
+      if (!match?.headers) continue
+      for (const [k, v] of Object.entries(match.headers)) {
+        const resolved = resolveEnvValue(v)
+        if (resolved !== undefined) {
+          configuredHeaders[k] = resolved
+          if (SECRET_HEADER_RE.test(k.trim())) redactedSecrets.push(resolved)
+        }
+      }
+    }
+
+    const storedSecretHeaders = await options?.credentials?.secretHeaders?.get(request.providerId)
+    if (storedSecretHeaders) {
+      for (const [k, v] of Object.entries(storedSecretHeaders)) {
+        const resolved = resolveEnvValue(v)
+        if (resolved !== undefined) {
+          configuredHeaders[k] = resolved
+          redactedSecrets.push(resolved)
+        }
+      }
+    }
+
+    const match = projectMatch ?? globalMatch
     if (match) {
       const fileDoc = readJsoncDocument(match.scope === "global" ? current.globalPath : current.projectPath).data
       const pObj = asRecord(asRecord(fileDoc.providers)?.[match.id])
@@ -526,25 +883,40 @@ export async function probeProviderEndpoint(
         }
       }
     }
+
+    if (!configuredKey && options?.credentials?.resolveApiKey) {
+      configuredKey = await options.credentials.resolveApiKey(request.providerId)
+    }
+    if (!configuredKey) {
+      for (const envName of getBuiltinProviderEnvVars(request.providerId)) {
+        if (process.env[envName]?.trim()) {
+          configuredKey = process.env[envName]
+          break
+        }
+      }
+    }
   }
 
   const secretKey = resolveEnvValue(request.apiKey) ?? resolveEnvValue(configuredKey)
-  const headers: Record<string, string> = { Accept: "application/json" }
+  redactedSecrets.push(secretKey)
+
+  const headers: Record<string, string> = { Accept: "application/json", ...configuredHeaders }
   if (request.headers) {
     for (const [k, v] of Object.entries(request.headers)) {
       const resolved = resolveEnvValue(v)
-      if (resolved !== undefined) headers[k] = resolved
+      if (resolved !== undefined) {
+        headers[k] = resolved
+        if (SECRET_HEADER_RE.test(k.trim())) redactedSecrets.push(resolved)
+      }
     }
   }
-  let targetUrl = endpointUrl
+
   if (secretKey) {
     if (protocol === "anthropic") {
       headers["x-api-key"] ??= secretKey
       headers["anthropic-version"] ??= "2023-06-01"
     } else if (protocol === "google") {
-      const parsedUrl = new URL(endpointUrl)
-      if (!parsedUrl.searchParams.has("key")) parsedUrl.searchParams.set("key", secretKey)
-      targetUrl = parsedUrl.toString()
+      headers["x-goog-api-key"] ??= secretKey
     } else {
       headers.Authorization ??= `Bearer ${secretKey}`
     }
@@ -554,7 +926,7 @@ export async function probeProviderEndpoint(
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), Math.max(500, request.timeoutMs ?? 8000))
   try {
-    const res = await fetchImpl(targetUrl, {
+    const res = await fetchImpl(endpointUrl, {
       method: "GET",
       headers,
       signal: controller.signal,
@@ -581,7 +953,7 @@ export async function probeProviderEndpoint(
         endpointUrl,
         latencyMs,
         models: [],
-        error: redactSecret(detail, [secretKey]),
+        error: redactSecret(detail, redactedSecrets),
       }
     }
     return {
@@ -599,7 +971,7 @@ export async function probeProviderEndpoint(
       endpointUrl,
       latencyMs: Date.now() - startedAt,
       models: [],
-      error: redactSecret(message, [secretKey]),
+      error: redactSecret(message, redactedSecrets),
     }
   } finally {
     clearTimeout(timeout)
@@ -874,11 +1246,14 @@ function readSettingsFromDoc(doc: Record<string, unknown>): Partial<OpenTropeSet
     ot.settlement === "auto" || ot.settlement === "inline-only" || ot.settlement === "off"
       ? (ot.settlement as SettlementModeDto)
       : undefined
+  const desktopHtmlSandbox =
+    typeof ot.desktop_html_sandbox === "boolean" ? ot.desktop_html_sandbox : undefined
   const subLogins = typeof exp?.subscription_logins === "boolean" ? exp.subscription_logins : undefined
   return {
     ...(buildPreset ? { build_preset: buildPreset } : {}),
     ...(locale ? { locale } : {}),
     ...(settlement ? { settlement } : {}),
+    ...(desktopHtmlSandbox !== undefined ? { desktop_html_sandbox: desktopHtmlSandbox } : {}),
     ...(subLogins !== undefined ? { experimental: { subscription_logins: subLogins } } : {}),
   }
 }
@@ -894,6 +1269,7 @@ export async function getOpenTropeSettings(options?: { readonly dir?: string }):
     build_preset: projectSettings.build_preset ?? globalSettings.build_preset ?? "off",
     locale: projectSettings.locale ?? globalSettings.locale ?? "en",
     settlement: projectSettings.settlement ?? globalSettings.settlement ?? "auto",
+    desktop_html_sandbox: projectSettings.desktop_html_sandbox ?? globalSettings.desktop_html_sandbox ?? false,
     experimental: {
       subscription_logins:
         projectSettings.experimental?.subscription_logins ?? globalSettings.experimental?.subscription_logins ?? false,
@@ -924,6 +1300,9 @@ export async function updateOpenTropeSettings(request: UpdateConfigSettingsReque
   }
   if (request.settlement !== undefined) {
     mutations.push({ path: ["opentrope", "settlement"], value: request.settlement })
+  }
+  if (request.desktop_html_sandbox !== undefined) {
+    mutations.push({ path: ["opentrope", "desktop_html_sandbox"], value: request.desktop_html_sandbox })
   }
   if (request.experimental?.subscription_logins !== undefined) {
     mutations.push({

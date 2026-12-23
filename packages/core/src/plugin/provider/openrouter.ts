@@ -1,14 +1,18 @@
 import { define } from "@opencode/plugin/effect/plugin"
+import type { Document } from "@opencode/schema/config"
 import { Effect, Option, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Config } from "../../config.js"
+import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
+import { decodeGatewaySecretHeaders } from "../../opentrope/config-store.js"
+import { gatewayHeadersIntegrationID } from "../../opentrope/gateway.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldSettings } from "./configured.js"
+import { configuredAPIKey, foldProvider, foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -25,12 +29,31 @@ export const OpenRouterPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const providers = yield* Provider.Service
     const config = yield* Effect.serviceOption(Config.Service)
+    const credentials = Option.getOrUndefined(yield* Effect.serviceOption(Credential.Service))
     const cache = yield* SharedCache.Service
     const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
     const readSettings = Effect.fnUntraced(function* () {
       const current = (yield* providers.get(Provider.ID.openrouter))?.settings
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
-      return foldSettings(entries, Provider.ID.openrouter, current)
+      const folded = foldSettings(entries, Provider.ID.openrouter, current)
+      const topBaseURL = entries
+        .filter((entry): entry is Document => entry.type === "document")
+        .findLast((entry) => entry.info.providers?.[Provider.ID.openrouter]?.baseURL !== undefined)
+        ?.info.providers?.[Provider.ID.openrouter]?.baseURL
+      return topBaseURL !== undefined ? Provider.mergeOverlay(folded, { baseURL: topBaseURL }) : folded
+    })
+    const readHeaders = Effect.fnUntraced(function* () {
+      const current = (yield* providers.get(Provider.ID.openrouter))?.headers
+      const entries = Option.isSome(config) ? yield* config.value.entries() : []
+      const configured = foldProvider(entries, Provider.ID.openrouter).headers
+      const secretRows = credentials
+        ? yield* credentials
+            .list(Integration.ID.make(gatewayHeadersIntegrationID(Provider.ID.openrouter)))
+            .pipe(Effect.orElseSucceed(() => []))
+        : []
+      const activeSecret = secretRows.at(-1)
+      const secretHeaders = activeSecret ? decodeGatewaySecretHeaders(activeSecret.value) : undefined
+      return Provider.mergeHeaders(Provider.mergeHeaders(current, configured), secretHeaders)
     })
     const discovered = yield* ProviderRefresh.start({
       integrationID,
@@ -40,26 +63,27 @@ export const OpenRouterPlugin = define({
       load: Effect.fn("OpenRouterPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
         const settings = yield* readSettings()
+        const providerHeaders = yield* readHeaders()
         const apiKey = credential?.type === "key" ? credential.key : configuredAPIKey(settings)
         if (!apiKey) return { connection, value: undefined, poll: false }
         const baseURL = resolveBaseURL(settings?.baseURL)
         if (!baseURL) return { connection, value: undefined, poll: false }
         const allowed = yield* cache
           .get({
-            key: modelsKey(connection, apiKey, baseURL),
+            key: modelsKey(connection, apiKey, baseURL, providerHeaders),
             ...options,
-            load: fetchUserModels(http, baseURL, apiKey, ctx.app),
+            load: fetchUserModels(http, baseURL, apiKey, ctx.app, providerHeaders),
           })
           .pipe(Effect.orElseSucceed(() => undefined))
         return { connection, value: allowed, poll: true }
       }),
     })
 
-    const configState = { key: configKey(yield* readSettings()) }
+    const configState = { key: configKey(yield* readSettings(), yield* readHeaders()) }
     yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          const next = configKey(yield* readSettings())
+          const next = configKey(yield* readSettings(), yield* readHeaders())
           if (next === configState.key) return
           configState.key = next
           yield* discovered.refresh
@@ -89,16 +113,23 @@ export const OpenRouterPlugin = define({
   }),
 } satisfies PluginInternal.InternalPlugin)
 
-function fetchUserModels(http: HttpClient.HttpClient, baseURL: string, apiKey: string, app: App.Info) {
+function fetchUserModels(
+  http: HttpClient.HttpClient,
+  baseURL: string,
+  apiKey: string,
+  app: App.Info,
+  providerHeaders?: Readonly<Record<string, string>>,
+) {
   return http
     .execute(
       HttpClientRequest.get(`${baseURL}/models/user?output_modalities=all`).pipe(
         HttpClientRequest.acceptJson,
-        HttpClientRequest.bearerToken(apiKey),
         HttpClientRequest.setHeaders({
+          ...(providerHeaders ?? {}),
           ...referer,
           "User-Agent": App.useragent(app),
         }),
+        HttpClientRequest.bearerToken(apiKey),
       ),
     )
     .pipe(
@@ -117,13 +148,22 @@ function fetchUserModels(http: HttpClient.HttpClient, baseURL: string, apiKey: s
     )
 }
 
+function headersFingerprint(headers: Readonly<Record<string, string>> | undefined): string {
+  if (!headers) return ""
+  const entries = Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))
+  if (entries.length === 0) return ""
+  return SharedCache.fingerprint(JSON.stringify(entries))
+}
+
 function modelsKey(
   connection: Parameters<typeof IntegrationConnection.key>[0],
   apiKey: string,
   baseURL: string,
+  headers?: Readonly<Record<string, string>>,
 ) {
   const access = IntegrationConnection.key(connection) ?? "settings"
-  return `openrouter:${access}:${SharedCache.fingerprint(apiKey)}:${baseURL}`
+  const hdr = headersFingerprint(headers)
+  return `openrouter:${access}:${SharedCache.fingerprint(apiKey)}:${baseURL}${hdr ? `:${hdr}` : ""}`
 }
 
 function resolveBaseURL(input: unknown) {
@@ -134,7 +174,7 @@ function resolveBaseURL(input: unknown) {
   return trimmed
 }
 
-function configKey(settings: Provider.Settings | undefined) {
+function configKey(settings: Provider.Settings | undefined, headers?: Readonly<Record<string, string>>) {
   const apiKey = configuredAPIKey(settings)
-  return `${resolveBaseURL(settings?.baseURL) ?? ""}:${apiKey ? SharedCache.fingerprint(apiKey) : ""}`
+  return `${resolveBaseURL(settings?.baseURL) ?? ""}:${apiKey ? SharedCache.fingerprint(apiKey) : ""}:${headersFingerprint(headers)}`
 }

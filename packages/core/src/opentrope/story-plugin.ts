@@ -863,6 +863,7 @@ export function registerOpenTropeSubagents(
 function buildLiveServiceLlmHooks(deps: {
   readonly getSlotInput: () => OpenTropeSlotConfigInput
   readonly generate?: Generate.Interface
+  readonly modelResolver?: ModelResolver.Interface
   readonly providers?: Provider.Interface
   readonly models?: Model.Interface
   readonly integrations?: Integration.Interface
@@ -878,33 +879,47 @@ function buildLiveServiceLlmHooks(deps: {
 
   const adapter = createOpenCodeLlmAdapter({
     resolveLanguageModel: async (providerID, modelID) => {
-      if (!deps.models) return undefined
       const pID = Provider.ID.make(providerID)
       const mID = Model.ID.make(modelID)
-      const catalogModel = await Effect.runPromise(deps.models.get(pID, mID).pipe(Effect.orElseSucceed(() => undefined)))
-      if (!catalogModel) return undefined
+      if (deps.modelResolver) {
+        const resolved = await Effect.runPromise(
+          deps.modelResolver.resolve({ providerID: pID, id: mID }).pipe(Effect.orElseSucceed(() => undefined)),
+        )
+        if (resolved) return resolved.model
+      }
+      const catalogModel = deps.models
+        ? await Effect.runPromise(deps.models.get(pID, mID).pipe(Effect.orElseSucceed(() => undefined)))
+        : undefined
       const provider = deps.providers
         ? await Effect.runPromise(deps.providers.get(pID).pipe(Effect.orElseSucceed(() => undefined)))
         : undefined
-      const connection =
-        deps.integrations && provider?.integrationID
-          ? await Effect.runPromise(
-              deps.integrations.connection
-                .active(provider.integrationID)
-                .pipe(Effect.orElseSucceed(() => undefined)),
-            )
+      const runtimeModel: Model.RuntimeInfo | undefined = catalogModel
+        ? catalogModel
+        : provider
+          ? {
+              ...Model.Info.default(pID, mID),
+              ...(provider.package !== undefined ? { package: provider.package } : {}),
+              ...(provider.settings !== undefined ? { settings: provider.settings } : {}),
+              ...(provider.headers !== undefined ? { headers: provider.headers } : {}),
+              ...(provider.body !== undefined ? { body: provider.body } : {}),
+            }
           : undefined
+      if (!runtimeModel) return undefined
+      const integrationID = provider?.integrationID ?? Integration.ID.make(providerID)
+      const connection = deps.integrations
+        ? await Effect.runPromise(
+            deps.integrations.connection.active(integrationID).pipe(Effect.orElseSucceed(() => undefined)),
+          )
+        : undefined
       const credential =
         deps.integrations && connection
           ? await Effect.runPromise(
               deps.integrations.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined)),
             )
           : undefined
-      const loadPackage = deps.npm
-        ? (specifier: string) => Provider.loadPackage(specifier, deps.npm!)
-        : undefined
+      const loadPackage = deps.npm ? (specifier: string) => Provider.loadPackage(specifier, deps.npm!) : undefined
       return Effect.runPromise(
-        ModelResolver.fromCatalogModel(catalogModel, credential, loadPackage ? { loadPackage } : undefined).pipe(
+        ModelResolver.fromCatalogModel(runtimeModel, credential, loadPackage ? { loadPackage } : undefined).pipe(
           Effect.orElseSucceed(() => undefined),
         ),
       )
@@ -988,6 +1003,7 @@ export const Plugin = define({
     const location = yield* Location.Service
     const skills = yield* Skill.Service
     const generate = Option.getOrUndefined(yield* Effect.serviceOption(Generate.Service))
+    const modelResolver = Option.getOrUndefined(yield* Effect.serviceOption(ModelResolver.Service))
     const providers = Option.getOrUndefined(yield* Effect.serviceOption(Provider.Service))
     const models = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
     const integrations = Option.getOrUndefined(yield* Effect.serviceOption(Integration.Service))
@@ -1019,13 +1035,14 @@ export const Plugin = define({
     yield* Effect.addFinalizer(() => Effect.sync(unregisterHooks))
 
     // 2. Wire live slot-backed LLM hooks for distill (planner), polish/recast (main), and Track B settlement (logistics)
-    if (generate || models || providers) {
+    if (generate || modelResolver || models || providers) {
       const liveHooks = buildLiveServiceLlmHooks({
         getSlotInput: () => ({
           ...(latestConfigState.defaultModel ? { model: latestConfigState.defaultModel } : {}),
           opentrope: { models: latestConfigState.otConfig.models },
         }),
         generate,
+        modelResolver,
         providers,
         models,
         integrations,

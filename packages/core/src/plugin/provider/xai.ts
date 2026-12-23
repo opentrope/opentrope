@@ -1,11 +1,14 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Clock, Effect, Option, Schema } from "effect"
+import type { Document } from "@opencode/schema/config"
+import { Clock, Effect, Option, Schema, Stream } from "effect"
 import { App } from "../../app.js"
+import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { subscriptionLoginsEnabled, watchSubscriptionLogins } from "../../opentrope/slots.js"
 import { Provider } from "../../provider.js"
+import { configuredSettings } from "./configured.js"
 
 const clientID = "b1a00492-073a-47ea-816f-4c329264a828"
 const issuer = "https://auth.x.ai/oauth2"
@@ -15,6 +18,7 @@ const pollingSafetyMargin = 3000
 const browserMethodID = Integration.MethodID.make("browser")
 const deviceMethodID = Integration.MethodID.make("device")
 const providerID = Provider.ID.make("xai")
+const officialBaseOrigin = "https://api.x.ai"
 
 const Token = Schema.Struct({
   access_token: Schema.String,
@@ -102,11 +106,44 @@ export const XAIPlugin = define({
       if (allowSubscriptionLogins) editor.method.update(device(ctx.app))
       editor.method.update({ integrationID: "xai", method: { type: "key", label: "Manually enter API Key" } })
     })
+    const configService = Option.getOrUndefined(yield* Effect.serviceOption(Config.Service))
+    const readConfiguredEndpoint = Effect.fnUntraced(function* () {
+      const settings = yield* configuredSettings(providerID)
+      const entries = configService ? yield* configService.entries() : []
+      const topBaseURL = entries
+        .filter((entry): entry is Document => entry.type === "document")
+        .findLast((entry) => entry.info.providers?.[providerID]?.baseURL !== undefined)
+        ?.info.providers?.[providerID]?.baseURL
+      return {
+        baseURL: topBaseURL ?? (typeof settings?.baseURL === "string" ? settings.baseURL : undefined),
+        transport: settings?.transport,
+      }
+    })
+    const configuredState = { current: yield* readConfiguredEndpoint() }
+    yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          const next = yield* readConfiguredEndpoint()
+          if (
+            next.baseURL === configuredState.current.baseURL &&
+            next.transport === configuredState.current.transport
+          ) {
+            return
+          }
+          configuredState.current = next
+          yield* ctx.provider.reload()
+        }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     yield* ctx.provider.transform((providers) => {
       if (!providers.get(providerID)) return
       providers.update(providerID, (provider) => {
+        const activeBaseURL = configuredState.current.baseURL ?? provider.settings?.baseURL
+        const defaultTransport = isCustomXAIBaseURL(activeBaseURL) ? "http" : "websocket"
         provider.settings = Provider.mergeOverlay(provider.settings, {
-          transport: provider.settings?.transport ?? "websocket",
+          transport: configuredState.current.transport ?? provider.settings?.transport ?? defaultTransport,
         })
       })
     })
@@ -253,6 +290,12 @@ function headers(app: App.Info) {
     Accept: "application/json",
     "User-Agent": App.useragent(app),
   }
+}
+
+function isCustomXAIBaseURL(baseURL: unknown): boolean {
+  if (typeof baseURL !== "string" || baseURL.trim() === "") return false
+  const parsed = URL.parse(baseURL.trim())
+  return parsed !== null && parsed.origin.toLowerCase() !== officialBaseOrigin
 }
 
 function positiveSeconds(value: unknown, fallback: number) {
