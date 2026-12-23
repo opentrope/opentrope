@@ -58,10 +58,6 @@ export const OFFICIAL_BUILTIN_PROVIDERS: readonly OfficialBuiltinProviderSpec[] 
   },
 ]
 
-const OFFICIAL_PROVIDER_INDEX = new Map<string, OfficialBuiltinProviderSpec>(
-  OFFICIAL_BUILTIN_PROVIDERS.map((entry) => [entry.id, entry]),
-)
-
 const VENDOR_LOCKED_HOST_PATTERNS: readonly RegExp[] = [
   /^https?:\/\/console\.opencode\.ai(?:\/|$)/i,
   /^https?:\/\/opencode\.ai\/(?:console|zen)(?:\/|$)/i,
@@ -101,7 +97,8 @@ export type NormalizedProviderUrlPreview =
     }
 
 export function getOfficialProviderSpec(providerId: string): OfficialBuiltinProviderSpec | undefined {
-  return OFFICIAL_PROVIDER_INDEX.get(providerId.trim().toLowerCase())
+  const normalizedId = providerId.trim().toLowerCase()
+  return OFFICIAL_BUILTIN_PROVIDERS.find((entry) => entry.id === normalizedId)
 }
 
 export function resolveProviderProtocol(providerId: string, explicit?: GatewayProtocolDto): GatewayProtocolDto {
