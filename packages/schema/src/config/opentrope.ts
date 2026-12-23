@@ -128,6 +128,10 @@ export class Info extends Schema.Class<Info>("Config.OpenTrope")({
   settlement: SettlementMode.pipe(optional).annotate({
     description: "Variable & summary settlement mode: auto (default), inline-only, or off",
   }),
+  desktop_html_sandbox: Schema.Boolean.pipe(optional).annotate({
+    description:
+      "Desktop only: enable strict offline CSP-sandboxed iframe rendering for SillyTavern HTML/status-bar blocks (defaults to false)",
+  }),
   experimental: ExperimentalSettings.pipe(optional).annotate({
     description: "Experimental OpenTrope settings such as opt-in subscription logins",
   }),
