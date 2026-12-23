@@ -1,9 +1,6 @@
-import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { chmod, copyFile, mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { Option, Schema } from "effect"
-
-const CLI_VERSION = "dev"
 
 const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.NonEmptyString }))
 
@@ -19,40 +16,46 @@ export function resolveChannel(): Channel {
   return "dev"
 }
 
-export const CLI_BINARIES: Array<{ target: string; package: string; os: string; cpu: string }> = [
+export const CLI_BINARIES: Array<{ target: string; package: string; distDir: string; os: string; cpu: string }> = [
   {
     target: "darwin-arm64",
-    package: "@opencode/cli-darwin-arm64",
+    package: "@opentrope/cli-darwin-arm64",
+    distDir: "cli-darwin-arm64",
     os: "darwin",
     cpu: "arm64",
   },
   {
     target: "darwin-x64",
-    package: "@opencode/cli-darwin-x64-baseline",
+    package: "@opentrope/cli-darwin-x64",
+    distDir: "cli-darwin-x64",
     os: "darwin",
     cpu: "x64",
   },
   {
     target: "windows-arm64",
-    package: "@opencode/cli-windows-arm64",
+    package: "@opentrope/cli-windows-arm64",
+    distDir: "cli-windows-arm64",
     os: "win32",
     cpu: "arm64",
   },
   {
     target: "windows-x64",
-    package: "@opencode/cli-windows-x64-baseline",
+    package: "@opentrope/cli-windows-x64",
+    distDir: "cli-windows-x64",
     os: "win32",
     cpu: "x64",
   },
   {
     target: "linux-x64",
-    package: "@opencode/cli-linux-x64-baseline",
+    package: "@opentrope/cli-linux-x64",
+    distDir: "cli-linux-x64",
     os: "linux",
     cpu: "x64",
   },
   {
     target: "linux-arm64",
-    package: "@opencode/cli-linux-arm64",
+    package: "@opentrope/cli-linux-arm64",
+    distDir: "cli-linux-arm64",
     os: "linux",
     cpu: "arm64",
   },
@@ -83,45 +86,58 @@ export function nodePtyPackage(target?: string) {
   return `@lydell/node-pty-${cli.os}-${cli.cpu}`
 }
 
-export async function downloadCliToResources(version = CLI_VERSION, dest = windowsify("resources/opencode-cli")) {
-  const { $ } = await import("bun")
-  const cli = getCurrentCli()
-  const directory = await mkdtemp(join(tmpdir(), "opencode-cli-"))
+export function cliResourceDest(base = "resources/opentrope-cli", target?: string) {
+  const cli = getCurrentCli(target)
 
-  try {
-    await $`bun install --no-save --cwd ${directory} ${`${cli.package}@${version}`} ${`--os=${cli.os}`} ${`--cpu=${cli.cpu}`}`
-    await copyCliToResources(join(directory, "node_modules", cli.package), dest)
-  } finally {
-    await rm(directory, { recursive: true, force: true })
+  if (base.endsWith(".exe")) return base
+
+  return cli.os === "win32" ? `${base}.exe` : base
+}
+
+export async function copyCliBinaryToResources(source: string, version: string, dest = cliResourceDest()) {
+  const cleanVersion = version.trim()
+
+  if (!cleanVersion) throw new Error(`Bundled CLI version must be non-empty for ${source}`)
+
+  if (!(await Bun.file(source).exists())) throw new Error(`CLI sidecar binary not found: ${source}`)
+
+  await mkdir(dirname(dest), { recursive: true })
+  await copyFile(source, dest)
+  await prepareCli(dest)
+  await Bun.write(versionFile(dest), cleanVersion)
+}
+
+export async function copyBuiltCliToResources(root: string, dest = cliResourceDest()) {
+  const cli = getCurrentCli()
+  const pkg = join(root, cli.distDir)
+  const exeNames = cli.os === "win32" ? ["opencode.exe", "opentrope.exe"] : ["opencode", "opentrope"]
+  let source: string | undefined
+
+  for (const name of exeNames) {
+    const candidate = join(pkg, "bin", name)
+
+    if (await Bun.file(candidate).exists()) {
+      source = candidate
+      break
+    }
   }
 
-  console.log(`Copied ${cli.package}@${version} to ${dest}`)
-}
+  if (!source) throw new Error(`Compiled CLI binary not found in ${join(pkg, "bin")} (expected ${exeNames.join(" or ")})`)
 
-export async function copyBuiltCliToResources(root: string, dest = windowsify("resources/opencode-cli")) {
-  const cli = getCurrentCli()
-  const directory = cli.package.replace("@opencode/", "")
-  await copyCliToResources(join(root, directory), dest)
-}
+  const manifestFile = Bun.file(join(pkg, "package.json"))
 
-// The package directory is an npm package: its package.json version is the string the executable
-// prints for --version. Writing it next to the executable spares the desktop a ~400 ms spawn of the
-// 200 MB binary on first launch.
-async function copyCliToResources(pkg: string, dest: string) {
-  const cli = getCurrentCli()
-  await copyFile(join(pkg, "bin", cli.os === "win32" ? "opencode.exe" : "opencode"), dest)
-  await prepareCli(dest)
+  const manifest = (await manifestFile.exists())
+    ? Option.getOrUndefined(Schema.decodeUnknownOption(Manifest)(await manifestFile.text()))
+    : undefined
 
-  const manifest = Option.getOrUndefined(
-    Schema.decodeUnknownOption(Manifest)(await Bun.file(join(pkg, "package.json")).text()),
-  )
+  const version = process.env.OPENTROPE_VERSION ?? process.env.OPENCODE_VERSION ?? manifest?.version
 
-  if (!manifest) throw new Error(`Bundled CLI package has no version: ${pkg}`)
-  await Bun.write(versionFile(dest), manifest.version)
+  if (!version) throw new Error(`Bundled CLI package has no version: ${pkg}`)
+  await copyCliBinaryToResources(source, version, dest)
 }
 
 export function versionFile(cli: string) {
-  return join(dirname(cli), "opencode-cli.version")
+  return join(dirname(cli), "opentrope-cli.version")
 }
 
 async function prepareCli(dest: string) {

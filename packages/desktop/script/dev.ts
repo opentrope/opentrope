@@ -17,23 +17,20 @@ import { constants, homedir, hostname, setPriority, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { prepareDevElectron } from "./dev-electron"
-import { downloadCliToResources, windowsify } from "./utils"
 
-type ServerSource = { type: "build" } | { type: "download"; version: string }
-
-type DevOptions = { server: ServerSource; electron: string[] }
+type DevOptions = { electron: string[] }
 
 async function main() {
   process.env.OPENCODE_CHANNEL = "local"
-  process.env.OPENCODE_VERSION ??= `2.0.0-local-${Date.now()}`
+  process.env.OPENCODE_VERSION ??= `0.1.0-local-${Date.now()}`
   process.env.OPENCODE_DISABLE_CHANNEL_DB = "0"
   const options = selectOptions()
 
-  if (options.server.type === "build") process.env.OPENCODE_DESKTOP_SERVER_CHANNEL = "local"
+  process.env.OPENCODE_DESKTOP_SERVER_CHANNEL = "local"
   process.env.OPENCODE_DESKTOP_ISOLATED_SERVER ??= "1"
   cloneLockedDevProfile()
   await prepareDesktop()
-  await prepareDevServer(options.server)
+  await prepareDevServer()
   await startDesktop(options.electron)
 }
 
@@ -48,41 +45,31 @@ async function prepareDesktop() {
 
 function selectOptions(): DevOptions {
   const args = process.argv.slice(2)
-  const build = args.indexOf("--build-server")
-  const download = args.indexOf("--download-server")
 
-  if (build >= 0 && download >= 0) {
-    throw new Error("--build-server and --download-server cannot be used together")
+  if (args.includes("--download-server")) {
+    throw new Error("--download-server is disabled in OpenTrope; use the local CLI from packages/cli instead")
   }
 
-  if (download >= 0 && !args[download + 1]) throw new Error("--download-server requires a version")
-  const consumed = new Set([build, download, download >= 0 ? download + 1 : -1])
+  const build = args.indexOf("--build-server")
 
   return {
-    server: download >= 0 ? { type: "download", version: args[download + 1] } : { type: "build" },
-    electron: args.filter((_, index) => !consumed.has(index)),
+    electron: args.filter((_, index) => index !== build),
   }
 }
 
-async function prepareDevServer(source: ServerSource) {
-  if (process.env.OPENCODE_DESKTOP_REUSE_SERVER !== "1") return prepareServer(source)
-
-  if (source.type === "download") {
-    return downloadCliToResources(source.version, windowsify("resources/opencode-cli-dev"))
-  }
+async function prepareDevServer() {
+  if (process.env.OPENCODE_DESKTOP_REUSE_SERVER !== "1") return prepareServer()
 
   process.env.OPENCODE_DESKTOP_CLI_DEV = join(import.meta.dirname, "../../cli")
 }
 
-async function prepareServer(source: ServerSource) {
-  if (source.type === "download")
-    return downloadCliToResources(source.version, windowsify("resources/opencode-cli-dev"))
+async function prepareServer() {
   buildWebUi()
   process.env.OPENCODE_DESKTOP_CLI_DEV = join(import.meta.dirname, "../../cli")
 
   if (process.platform !== "win32") return
   process.env.OPENCODE_DESKTOP_WSL_CLI_BUILD = join(import.meta.dirname, "../../cli/script/build.ts")
-  process.env.OPENCODE_DESKTOP_WSL_CLI_OUTPUT = join(import.meta.dirname, "../resources/opencode-cli-wsl")
+  process.env.OPENCODE_DESKTOP_WSL_CLI_OUTPUT = join(import.meta.dirname, "../resources/opentrope-cli-wsl")
 }
 
 // The source CLI serves packages/app/dist only to paired devices, and nothing on the way to the
@@ -110,14 +97,14 @@ function buildWebUi() {
 
 function defaultDevUserData() {
   if (process.platform === "win32") {
-    return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "ai.opencode.desktop.dev")
+    return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "com.opentrope.desktop.dev")
   }
 
   if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Application Support", "ai.opencode.desktop.dev")
+    return join(homedir(), "Library", "Application Support", "com.opentrope.desktop.dev")
   }
 
-  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "ai.opencode.desktop.dev")
+  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "com.opentrope.desktop.dev")
 }
 
 function isPidAlive(pid: number) {
@@ -183,15 +170,15 @@ function hasLiveRegisteredService(serviceFile: string) {
   }
 }
 
-// When OpenCode Dev is already running, snapshot only its small desktop profile (`drafts.sqlite` + window state)
-// into a per-worktree temp userData dir while sharing the main OpenCode database (`~/.local/share/opencode`) in place.
+// When OpenTrope Dev is already running, snapshot only its small desktop profile (`drafts.sqlite` + window state)
+// into a per-worktree temp userData dir while sharing the main OpenTrope database (`~/.local/share/opentrope`) in place.
 function cloneLockedDevProfile() {
   if (process.env.OPENCODE_DESKTOP_USER_DATA || process.env.OPENCODE_DESKTOP_TEST_ROOT) return
   const sourceDir = defaultDevUserData()
 
   if (!isProfileLocked(sourceDir)) return
   const slug = createHash("sha1").update(import.meta.dirname).digest("hex").slice(0, 8)
-  const cloneDir = join(tmpdir(), `opencode-desktop-dev-${slug}`)
+  const cloneDir = join(tmpdir(), `opentrope-desktop-dev-${slug}`)
   mkdirSync(cloneDir, { recursive: true })
 
   const sourceDb = join(sourceDir, "drafts.sqlite")
@@ -215,10 +202,11 @@ function cloneLockedDevProfile() {
     }
   }
 
-  const isolatedServiceFile = join(sourceDir, "opencode", "service-local.json")
+  const isolatedServiceFile = join(sourceDir, "opentrope", "service-local.json")
 
   if (hasLiveRegisteredService(isolatedServiceFile)) {
     process.env.XDG_STATE_HOME = sourceDir
+    delete process.env.OPENTROPE_STATE_DIR
     process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE = isolatedServiceFile
   }
 
@@ -226,7 +214,7 @@ function cloneLockedDevProfile() {
   process.env.OPENCODE_DESKTOP_REUSE_SERVER = "1"
   process.env.OPENCODE_DESKTOP_ISOLATED_SERVER = "0"
   process.env.OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT ??= "0"
-  console.log(`OpenCode Dev is already running; cloned UI state into ${cloneDir} and reusing live background server`)
+  console.log(`OpenTrope Dev is already running; cloned UI state into ${cloneDir} and reusing live background server`)
 }
 
 async function startDesktop(args: string[]) {

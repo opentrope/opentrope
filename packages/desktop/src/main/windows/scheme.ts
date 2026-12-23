@@ -1,5 +1,8 @@
-import electron, { type BrowserWindow } from "electron"
+import { createRequire } from "node:module"
+import type { BrowserWindow, Protocol } from "electron"
 import { schemes } from "@opencode/gui-plugins/schemes"
+
+const require = createRequire(import.meta.url)
 
 export const rendererProtocol = "oc"
 
@@ -34,6 +37,8 @@ export function isRendererUrl(value?: string, html = false) {
 // Scheme privileges can only be granted before the app is ready, so the entry module calls this
 // before it loads anything else.
 export function registerRendererScheme() {
+  // SAFETY: registerRendererScheme is only called in the Electron main process where `electron` exposes `protocol`.
+  const electron = require("electron") as { readonly protocol: Protocol }
   electron.protocol.registerSchemesAsPrivileged([
     ...schemes,
     {

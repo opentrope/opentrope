@@ -1,0 +1,341 @@
+name: release-desktop
+run-name: "release-desktop ${{ github.ref_name }}${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && ' (dry-run)' || '' }}"
+
+# OpenTrope Desktop unsigned release pipeline (macOS arm64/x64 + Windows x64).
+#
+# Runs in parallel with `.github/workflows/release.yml` (npm CLI release) on every `v*` tag push,
+# and supports manual dry-run builds via `workflow_dispatch`.
+#
+#   plan          -> verify semver version matches package.json & v<version> tag
+#   build-macos   -> matrix [arm64, x64] on macos-latest: compile CLI sidecar, build & package unsigned .dmg + .zip
+#   build-windows -> windows-latest (x64): compile CLI sidecar, build & package unsigned NSIS -setup.exe + .zip
+#   release       -> download all 6 installers, write SHA256SUMS.txt, publish GitHub Release on non-dry-run v* tags
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build and package all installers, but do not publish a GitHub Release"
+        required: false
+        type: boolean
+        default: true
+      version:
+        description: "Optional semver override for dry-run builds (defaults to root package.json version)"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BUN_VERSION: "1.4.4"
+
+jobs:
+  plan:
+    if: github.repository == 'opentrope/opentrope'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      git_tag: ${{ steps.plan.outputs.git_tag }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      cli_channel: ${{ steps.plan.outputs.cli_channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Resolve desktop release version and mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_version=$(node -p "require('./package.json').version")
+          cli_version=$(node -p "require('./packages/cli/package.json').version")
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+
+          dry_run=false
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$INPUT_DRY_RUN" != "false" ]]; then
+            dry_run=true
+          fi
+
+          override=$(printf '%s' "${INPUT_VERSION:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          version="$pkg_version"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$override" ]]; then
+            if [[ "$dry_run" != "true" && "$override" != "$pkg_version" ]]; then
+              echo "::error::Non-dry-run version override '$override' must match package.json version '$pkg_version'"
+              exit 1
+            fi
+            version="$override"
+          fi
+
+          [[ "$version" =~ $semver ]] || { echo "::error::Resolved version '$version' is not valid semver"; exit 1; }
+          if [[ "$dry_run" != "true" && "$cli_version" != "$pkg_version" ]]; then
+            echo "::error::packages/cli/package.json version '$cli_version' != root package.json version '$pkg_version'"
+            exit 1
+          fi
+
+          git_tag=""
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            git_tag="$REF_NAME"
+            [[ "$git_tag" == "v$pkg_version" ]] || {
+              echo "::error::Git tag '$git_tag' does not match package.json version 'v$pkg_version'"
+              exit 1
+            }
+          elif [[ "$dry_run" != "true" ]]; then
+            echo "::error::Real GitHub Releases must run from a v<version> tag (got $REF_TYPE '$REF_NAME'); use dry_run=true on branches"
+            exit 1
+          fi
+
+          prerelease=false
+          cli_channel="latest"
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+            pre="${version#*-}"; pre="${pre%%.*}"
+            if [[ "$pre" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+              cli_channel=$(printf '%s' "$pre" | tr '[:upper:]' '[:lower:]')
+            else
+              cli_channel="beta"
+            fi
+          fi
+
+          {
+            echo "version=$version"
+            echo "git_tag=$git_tag"
+            echo "dry_run=$dry_run"
+            echo "prerelease=$prerelease"
+            echo "cli_channel=$cli_channel"
+          } >> "$GITHUB_OUTPUT"
+          echo "### OpenTrope Desktop release plan: \`$version\` (dry_run=$dry_run, prerelease=$prerelease, tag='${git_tag}')" >> "$GITHUB_STEP_SUMMARY"
+
+  build-macos:
+    needs: plan
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies (macOS ${{ matrix.arch }})
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            # macos-latest is arm64; install x64 optional native bindings (@yuuang/ffi-rs-darwin-x64,
+            # @lydell/node-pty-darwin-x64) alongside host arm64 packages for electron-builder afterPack.
+            bun install --frozen-lockfile --cpu="*"
+          else
+            bun install --frozen-lockfile
+          fi
+      - name: Compile OpenTrope CLI sidecar (darwin-${{ matrix.arch }})
+        working-directory: packages/cli
+        run: bun run script/build.ts --skip-web-ui --outdir=dist
+        env:
+          OPENCODE_TARGET: darwin-${{ matrix.arch }}
+          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENTROPE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENCODE_CHANNEL: ${{ needs.plan.outputs.cli_channel }}
+          BUN_COMPILE_RELEASE: bun-v${{ env.BUN_VERSION }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Build and package OpenTrope Desktop (darwin-${{ matrix.arch }})
+        working-directory: packages/desktop
+        run: |
+          set -euo pipefail
+          bun run script/build.ts
+          bun run script/pack.ts
+        env:
+          OPENCODE_TARGET: darwin-${{ matrix.arch }}
+          OPENCODE_CHANNEL: prod
+          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENTROPE_VERSION: ${{ needs.plan.outputs.version }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Verify macOS installers and absence of app-update.yml
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test -s "dist/desktop/OpenTrope-${VERSION}-mac-${ARCH}.dmg"
+          test -s "dist/desktop/OpenTrope-${VERSION}-mac-${ARCH}.zip"
+          if find packages/desktop/dist -name "app-update.yml" | grep -q .; then
+            echo "::error::Unexpected app-update.yml found in macOS desktop package"
+            exit 1
+          fi
+          ls -lh dist/desktop/
+          shasum -a 256 dist/desktop/OpenTrope-${VERSION}-mac-${ARCH}.{dmg,zip}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mac-${{ matrix.arch }}
+          path: |
+            dist/desktop/OpenTrope-*-mac-${{ matrix.arch }}.dmg
+            dist/desktop/OpenTrope-*-mac-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies (Windows x64)
+        run: bun install --frozen-lockfile
+      - name: Compile OpenTrope CLI sidecar (windows-x64)
+        working-directory: packages/cli
+        run: bun run script/build.ts --skip-web-ui --outdir=dist
+        env:
+          OPENCODE_TARGET: windows-x64
+          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENTROPE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENCODE_CHANNEL: ${{ needs.plan.outputs.cli_channel }}
+          BUN_COMPILE_RELEASE: bun-v${{ env.BUN_VERSION }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Build and package OpenTrope Desktop (windows-x64)
+        working-directory: packages/desktop
+        run: |
+          set -euo pipefail
+          bun run script/build.ts
+          bun run script/pack.ts
+        env:
+          OPENCODE_TARGET: windows-x64
+          OPENCODE_CHANNEL: prod
+          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENTROPE_VERSION: ${{ needs.plan.outputs.version }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Verify Windows installers and absence of app-update.yml
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s "dist/desktop/OpenTrope-${VERSION}-win-x64-setup.exe"
+          test -s "dist/desktop/OpenTrope-${VERSION}-win-x64.zip"
+          if find packages/desktop/dist -name "app-update.yml" | grep -q .; then
+            echo "::error::Unexpected app-update.yml found in Windows desktop package"
+            exit 1
+          fi
+          ls -lh dist/desktop/
+          sha256sum "dist/desktop/OpenTrope-${VERSION}-win-x64-setup.exe" "dist/desktop/OpenTrope-${VERSION}-win-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-win-x64
+          path: |
+            dist/desktop/OpenTrope-*-win-x64-setup.exe
+            dist/desktop/OpenTrope-*-win-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [plan, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GIT_TAG: ${{ needs.plan.outputs.git_tag }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify all 6 installers and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          expected=(
+            "OpenTrope-${VERSION}-mac-arm64.dmg"
+            "OpenTrope-${VERSION}-mac-arm64.zip"
+            "OpenTrope-${VERSION}-mac-x64.dmg"
+            "OpenTrope-${VERSION}-mac-x64.zip"
+            "OpenTrope-${VERSION}-win-x64-setup.exe"
+            "OpenTrope-${VERSION}-win-x64.zip"
+          )
+          for file in "${expected[@]}"; do
+            test -s "$file" || { echo "::error::Missing or empty desktop release artifact: $file"; exit 1; }
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish GitHub Release assets
+        if: needs.plan.outputs.dry_run != 'true' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          files=(
+            "release-assets/OpenTrope-${VERSION}-mac-arm64.dmg"
+            "release-assets/OpenTrope-${VERSION}-mac-arm64.zip"
+            "release-assets/OpenTrope-${VERSION}-mac-x64.dmg"
+            "release-assets/OpenTrope-${VERSION}-mac-x64.zip"
+            "release-assets/OpenTrope-${VERSION}-win-x64-setup.exe"
+            "release-assets/OpenTrope-${VERSION}-win-x64.zip"
+            "release-assets/SHA256SUMS.txt"
+          )
+          if gh release view "$GIT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GIT_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            notes=$(printf '%s\n' \
+              "## OpenTrope Desktop ${VERSION}" \
+              "" \
+              "### Desktop Installers" \
+              "- **macOS (Apple Silicon / arm64)**: \`OpenTrope-${VERSION}-mac-arm64.dmg\` / \`OpenTrope-${VERSION}-mac-arm64.zip\`" \
+              "- **macOS (Intel / x64)**: \`OpenTrope-${VERSION}-mac-x64.dmg\` / \`OpenTrope-${VERSION}-mac-x64.zip\`" \
+              "- **Windows (x64)**: \`OpenTrope-${VERSION}-win-x64-setup.exe\` (NSIS installer) / \`OpenTrope-${VERSION}-win-x64.zip\` (portable)" \
+              "- **Checksums**: \`SHA256SUMS.txt\`" \
+              "" \
+              "### Unsigned Build Notice" \
+              "These open-source desktop builds are currently distributed unsigned (ad-hoc signed on macOS):" \
+              "- **macOS**: After dragging \`OpenTrope.app\` into \`/Applications\`, clear the download quarantine attribute before first launch:" \
+              '  ```bash' \
+              '  xattr -cr /Applications/OpenTrope.app' \
+              '  ```' \
+              "  Alternatively, open **System Settings -> Privacy & Security** and click **Open Anyway**." \
+              "- **Windows**: If SmartScreen prompts *\"Windows protected your PC\"*, click **More info -> Run anyway**.")
+            args=(--repo "$GITHUB_REPOSITORY" --title "OpenTrope ${GIT_TAG}" --notes "$notes")
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$GIT_TAG" "${files[@]}" "${args[@]}"
+          fi
+      - name: Summary
+        run: |
+          {
+            echo "### OpenTrope Desktop ${VERSION} (dry_run=${DRY_RUN})"
+            echo '```'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

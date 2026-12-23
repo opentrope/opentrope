@@ -14,9 +14,9 @@ import { verifyPreviewBinding } from "./script/preview-binding"
 const { FileMatcher } = createRequire(import.meta.resolve("electron-builder"))("app-builder-lib/out/fileMatcher")
 
 const channels = [
-  { channel: "dev", appId: "ai.opencode.desktop.dev", feed: "dev" },
-  { channel: "beta", appId: "ai.opencode.desktop.beta", feed: "beta" },
-  { channel: "prod", appId: "ai.opencode.desktop", feed: "latest" },
+  { channel: "dev", appId: "com.opentrope.desktop.dev", productName: "OpenTrope Dev" },
+  { channel: "beta", appId: "com.opentrope.desktop.beta", productName: "OpenTrope Beta" },
+  { channel: "prod", appId: "com.opentrope.desktop", productName: "OpenTrope" },
 ] as const
 
 function load(channel: string, target?: string): Configuration {
@@ -48,36 +48,23 @@ function trimFilter(dir: string, config: Configuration) {
   ]).createFilter()
 }
 
-test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) => {
+test.each(channels)("channel identity for $channel", ({ channel, appId, productName }) => {
   const config = load(channel)
   expect(config.appId).toBe(appId)
-  // Every published channel updates from its own feed on the update service, one byte range per request.
-  expect(config.publish).toEqual({
-    provider: "generic",
-    url: `https://opencode.ai/update/api/${feed}/desktop/opencode/`,
-    channel: "latest",
-    useMultipleRangeRequest: false,
-  })
+  expect(config.productName).toBe(productName)
+  // Upstream auto-update publishing is disabled so electron-builder never generates app-update.yml.
+  expect(config.publish).toBeNull()
+  expect(config.protocols).toEqual({ name: productName, schemes: ["opentrope"] })
   expect(config.extraMetadata?.desktopName).toBe(`${appId}.desktop`)
-  // The executable must never end in `.desktop`: libappimage resolves the
-  // AppImage's desktop entry by globbing `*.desktop`, and an ELF matching
-  // that glob breaks integration (anomalyco/opencode#51867).
   expect(config.linux?.executableName).toBe(appId.replace(/\.desktop$/, ""))
   expect(config.linux?.executableName).not.toMatch(/\.desktop$/)
-  // The installed `.desktop` filename still derives from `desktopName` so
-  // window association (StartupWMClass/desktop file basename) is unchanged.
   expect(config.linux?.syncDesktopName).toBe(true)
   expect(config.linux?.desktop?.entry?.StartupWMClass).toBe(appId)
 
   for (const fpm of [config.deb?.fpm, config.rpm?.fpm]) {
     expect(fpm).toContainEqual(expect.stringContaining(`/usr/share/metainfo/${appId}.metainfo.xml`))
-    expect(
-      fpm?.some((entry) => entry.endsWith("opencode-desktop.desktop=/usr/share/applications/opencode-desktop.desktop")),
-    ).toBe(channel === "prod")
   }
 
-  // Shared Electron binaries must not ship /usr/lib/.build-id links that collide with other Electron RPMs.
-  // fpm rejects flags after the first src=dest mapping, so the flag must come first.
   expect(config.rpm?.fpm?.[0]).toBe("--rpm-rpmbuild-define=_build_id_links none")
   expect(config.deb?.fpm).not.toContain("--rpm-rpmbuild-define=_build_id_links none")
 })
@@ -87,7 +74,6 @@ test.each([
   { channel: "beta", inspect: true },
   { channel: "prod", inspect: false },
 ])("Electron fuses for $channel", ({ channel, inspect }) => {
-  // Absent keys keep Electron's defaults: NODE_OPTIONS stays on, the asar and file: fuses stay as they are.
   expect(load(channel).electronFuses).toEqual({
     enableCookieEncryption: true,
     runAsNode: false,
@@ -96,20 +82,19 @@ test.each([
   })
 })
 
-test("legacy Linux launcher stays hidden", async () => {
-  const desktop = await Bun.file(path.join(import.meta.dirname, "resources/linux/opencode-desktop.desktop")).text()
-  expect(desktop).toContain("Exec=/opt/OpenCode/ai.opencode %U")
-  expect(desktop).toContain("Icon=ai.opencode")
-  expect(desktop).toContain("StartupWMClass=ai.opencode.desktop")
-  expect(desktop).toContain("NoDisplay=true")
-})
-
-test.each(channels)("macOS bundle for $channel", ({ channel }) => {
+test.each(channels)("macOS bundle and icons for $channel", async ({ channel }) => {
   const config = load(channel)
-  expect(config.mac?.icon).toBe(channel === "prod" ? "resources/icons/icon.icon" : "resources/icons/icon.icns")
-  expect(config.dmg?.icon).toBe(channel === "prod" ? "resources/icons/icon.icns" : undefined)
-  // The prod override must keep the rest of the shared macOS settings.
+  // Always use icon.icns across all channels (never .icon Composer format which requires Xcode 26 actool).
+  expect(config.mac?.icon).toBe("resources/icons/icon.icns")
+  expect(config.dmg?.icon).toBe("resources/icons/icon.icns")
+  expect(config.mac?.artifactName).toBe("OpenTrope-${version}-mac-${arch}.${ext}")
   expect(config.mac?.target).toEqual(["dmg", "zip"])
+
+  for (const iconFile of ["icon.icns", "icon.ico", "icon.png", "dock.png"]) {
+    const file = Bun.file(path.join(import.meta.dirname, "icons", channel, iconFile))
+    expect(await file.exists(), `${channel}/${iconFile}`).toBe(true)
+    expect(file.size, `${channel}/${iconFile}`).toBeGreaterThan(0)
+  }
 
   for (const key of [
     "NSMicrophoneUsageDescription",
@@ -123,27 +108,22 @@ test.each(channels)("macOS bundle for $channel", ({ channel }) => {
     expect(config.mac?.extendInfo?.[key], key).toMatch(/\S/)
 })
 
-test("the production Icon Composer package references its bundled artwork", async () => {
-  const icon = await Bun.file(path.join(import.meta.dirname, "icons/prod/icon.icon/icon.json")).json()
-  expect(icon["supported-platforms"]).toEqual({ squares: ["macOS"] })
-  const image = icon.groups[0].layers[0]["image-name"]
-  expect(await Bun.file(path.join(import.meta.dirname, "icons/prod/icon.icon/Assets", image)).exists()).toBe(true)
-})
-
 test("shared packaging defaults", async () => {
-  const config = load("dev")
-  // Packaging runs in secretless build jobs; the release workflow signs and notarizes afterwards.
+  const config = load("prod")
   expect(config.mac?.sign).toBeUndefined()
   expect(config.mac?.notarize).toBeUndefined()
   expect(config.win?.signtoolOptions).toBeUndefined()
   expect(config.dmg?.sign).not.toBe(true)
+  expect(config.win?.target).toEqual(["nsis", "zip"])
+  expect(config.win?.artifactName).toBe("OpenTrope-${version}-win-${arch}.${ext}")
+  expect(config.nsis?.artifactName).toBe("OpenTrope-${version}-win-${arch}-setup.${ext}")
   expect(config.mac?.extendInfo?.NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac).toBe(true)
   const include = path.join(import.meta.dirname, "resources/windows/installer.nsh")
   expect(config.nsis?.include).toBe(include)
   expect(await Bun.file(include).exists()).toBe(true)
-  expect(config.files).toContain("!resources/opencode-cli*")
+  expect(config.files).toContain("!resources/opentrope-cli*")
   expect(config.extraResources).toEqual([
-    { from: "resources/", to: "", filter: ["opencode-cli", "opencode-cli.exe", "opencode-cli.version"] },
+    { from: "resources/", to: "", filter: ["opentrope-cli", "opentrope-cli.exe", "opentrope-cli.version"] },
   ])
 })
 
@@ -155,8 +135,8 @@ test("trims external dependencies without excluding runtime files", () => {
   for (const prefix of ["node_modules/", "node_modules/parent/node_modules/"]) {
     const included = (file: string, stats = fileStats) => filter(path.join(import.meta.dirname, prefix, file), stats)
 
-    // One file for each excluded pattern, including each brace alternative.
     for (const file of [
+      "electron-updater/out/main.js",
       "@zip.js/zip.js/dist/zip.js",
       ...["index.cjs", "index.min.js", "index-fflate.js", "deno.json", "eslint.config.mjs"].map(
         (name) => `@zip.js/zip.js/${name}`,
@@ -177,11 +157,6 @@ test("trims external dependencies without excluding runtime files", () => {
     for (const file of [
       "@zip.js/zip.js/index.js",
       "@zip.js/zip.js/lib/z-worker-inline.js",
-      "electron-updater/out/main.js",
-      "electron-updater/out/MacUpdater.js",
-      "electron-updater/out/NsisUpdater.js",
-      "electron-updater/out/providers/GitHubProvider.js",
-      "builder-util-runtime/out/httpExecutor.js",
       "ajv/dist/ajv.js",
       "ajv/dist/refs/json-schema-draft-07.json",
       "ajv-formats/dist/formats.js",
@@ -191,9 +166,7 @@ test("trims external dependencies without excluding runtime files", () => {
       "unrelated/dist/index.cjs",
       "unrelated/dist/data.json",
       "unrelated/src/index.ts",
-      ...["@zip.js/zip.js", "electron-updater", "builder-util-runtime", "ajv", "ajv-formats", "js-yaml"].flatMap(
-        (name) => [`${name}/package.json`, `${name}/LICENSE`],
-      ),
+      ...["@zip.js/zip.js", "ajv", "ajv-formats", "js-yaml"].flatMap((name) => [`${name}/package.json`, `${name}/LICENSE`]),
     ]) {
       expect(included(file)).toBe(true)
     }

@@ -93,6 +93,10 @@ function createTestRoot() {
 
   if (testOnboarding) process.env.OPENCODE_DB = ":memory:"
 
+  delete process.env.OPENTROPE_DATA_DIR
+  delete process.env.OPENTROPE_CONFIG_DIR
+  delete process.env.OPENTROPE_CACHE_DIR
+  delete process.env.OPENTROPE_STATE_DIR
   process.env.XDG_DATA_HOME = path.join(root, "data")
   process.env.XDG_CONFIG_HOME = path.join(root, "config")
   process.env.XDG_CACHE_HOME = path.join(root, "cache")

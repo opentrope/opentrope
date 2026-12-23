@@ -49,6 +49,8 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
   const shellEnv = shell ? yield* loadShellEnv(shell) : null
   yield* Effect.sync(() => {
     if (!shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
+
+    if (!shellEnv?.OPENTROPE_STATE_DIR) delete process.env.OPENTROPE_STATE_DIR
     Object.assign(process.env, {
       ...shellEnv,
       OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: "true",
@@ -63,7 +65,7 @@ export const prepareDesktop = Effect.gen(function* () {
   const paths = yield* DesktopPaths.resolve
 
   if (app.isPackaged || process.env.OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION !== "1")
-    app.setAsDefaultProtocolClient("opencode")
+    app.setAsDefaultProtocolClient("opentrope")
   const runFork = Effect.runForkWith(yield* Effect.context())
   setProtocolReporter((level, message, data) =>
     runFork(scoped("protocol", level === "error" ? Effect.logError(message, data) : Effect.logWarning(message, data))),
@@ -74,8 +76,8 @@ export const prepareDesktop = Effect.gen(function* () {
   yield* removeCollidingDevShortcut
 })
 
-// Earlier unpackaged dev runs shared `ai.opencode.desktop.dev`, so Electron's Windows toast
-// activator wrote a Start Menu `Electron.lnk` that shadows the installed OpenCode Dev shortcut and
+// Earlier unpackaged dev runs shared `com.opentrope.desktop.dev`, so Electron's Windows toast
+// activator wrote a Start Menu `Electron.lnk` that shadows the installed OpenTrope Dev shortcut and
 // routes notification clicks to bare `electron.exe`. Remove it if it still claims this channel's AUMID.
 const removeCollidingDevShortcut = Effect.gen(function* () {
   if (process.platform !== "win32" || !app.isPackaged) return

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import { writeClipboard } from "@opencode/session-ui/copy"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Tooltip } from "@opencode/ui/tooltip"
@@ -6,10 +6,6 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { showToast } from "@/shell/notifications/toast"
-import legal from "./legal.svg"
-import anomalyBrush from "./anomaly-brush.svg"
-import { AnimatedWordmark } from "./animated-wordmark"
-import { FALLBACK_OTHER_CONTRIBUTORS, loadOtherContributorCount } from "./contributors"
 import {
   INITIAL_ABOUT_COPY_STATE,
   selectAboutCopyView,
@@ -17,27 +13,6 @@ import {
   type AboutCopyEffect,
   type AboutCopyEvent,
 } from "./machine"
-
-const writers = [
-  "thdxr",
-  "adamdotdev",
-  "rekram1-node",
-  "kitlangton",
-  "iamdavidhill",
-  "jayair",
-  "fwang",
-  "brendonovich",
-  "nexxeln",
-  "hona",
-  "kommander",
-  "jlongster",
-  "vimtor",
-  "r44vcorp",
-  "simonklee",
-  "arvsrn",
-] as const
-
-const illustrators = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"] as const
 
 export function SettingsAbout(props: { active: boolean }) {
   const language = useLanguage()
@@ -48,12 +23,6 @@ export function SettingsAbout(props: { active: boolean }) {
   const version = () => platform.version ?? language.t("settings.about.devVersion")
   const versionLabel = () => language.t("settings.about.version", { version: version() })
   let copyTimer: ReturnType<typeof setTimeout> | undefined
-
-  const [otherContributors] = createResource(
-    () => props.active || undefined,
-    () => loadOtherContributorCount(platform.fetch ?? fetch),
-    { initialValue: FALLBACK_OTHER_CONTRIBUTORS },
-  )
 
   const dispatchCopy = (event: AboutCopyEvent) =>
     untrack(() => {
@@ -91,21 +60,6 @@ export function SettingsAbout(props: { active: boolean }) {
     if (!props.active) dispatchCopy({ type: "hidden" })
   })
   onCleanup(() => dispatchCopy({ type: "disposed" }))
-
-  const credit = (name: string) => (
-    <bdi dir="ltr">
-      <ExternalLink href={profile(name)}>{name}</ExternalLink>
-    </bdi>
-  )
-
-  const writerCredits = () => [
-    ...writers.map(credit),
-    <ExternalLink href="https://github.com/anomalyco/opencode/graphs/contributors">
-      {language.plural("settings.about.otherContributor", otherContributors.latest, {
-        count: otherContributors.latest,
-      })}
-    </ExternalLink>,
-  ]
 
   const showNotices = async () => {
     // The license texts load only when someone reads them.
@@ -147,25 +101,31 @@ export function SettingsAbout(props: { active: boolean }) {
         <p>{language.t("settings.about.license")}</p>
       </div>
 
-      <AnimatedWordmark active={props.active} />
-
-      <div class="settings-about-credits">
-        <p>{language.rich("settings.about.writtenByNames", { names: language.list(writerCredits()) })}</p>
-        <p>
-          {language.rich("settings.about.illustratedByNames", {
-            names: language.list(illustrators.map(credit)),
-          })}
-        </p>
+      <div class="flex items-center gap-3 py-2" aria-label="OpenTrope">
+        <svg width="36" height="36" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+          <path d="M16 40C33 40 50 47 61 59V106C50 96 33 90 16 90V40Z" fill="#818CF8" />
+          <path d="M112 40C95 40 78 47 67 59V106C78 96 95 90 112 90V40Z" fill="#6366F1" />
+          <path
+            d="M22 96C38 96 52 101 64 111C76 101 90 96 106 96"
+            stroke="currentColor"
+            stroke-width="6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <path d="M64 14L74 33L93 42L74 51L64 70L54 51L35 42L54 33L64 14Z" fill="#F59E0B" />
+        </svg>
+        <span class="text-20-semibold tracking-tight text-text-strong">OpenTrope</span>
       </div>
 
-      <div class="settings-about-publication">
-        <p>{language.t("settings.about.firstPublished")}</p>
-        <p>{language.t("settings.about.firstIllustrated")}</p>
-      </div>
-
-      <p class="settings-about-faint">
-        <ExternalLink href="https://opencode.ai">
+      <p class="settings-about-faint flex items-center gap-4">
+        <ExternalLink href="https://opentrope.com">
           <bdi dir="ltr">{language.t("settings.about.website")}</bdi>
+        </ExternalLink>
+        <ExternalLink href="https://github.com/opentrope/opentrope">
+          <bdi dir="ltr">GitHub</bdi>
+        </ExternalLink>
+        <ExternalLink href="https://github.com/opentrope/opentrope/issues">
+          <bdi dir="ltr">{language.t("desktop.menu.reportBug")}</bdi>
         </ExternalLink>
       </p>
 
@@ -181,19 +141,9 @@ export function SettingsAbout(props: { active: boolean }) {
       </div>
 
       <p>{language.t("settings.about.tagline")}</p>
-      <img class="settings-about-legal" src={legal} alt="" />
       <div class="settings-about-copyright">
         <p>{language.t("settings.about.copyright")}</p>
-        <img class="settings-about-anomaly-brush" src={anomalyBrush} alt="" />
       </div>
     </div>
   )
-}
-
-function profile(name: string) {
-  if (name === "r44vcorp") return "https://github.com/R44VC0RP"
-
-  if (name === "ludvigrask_") return "https://x.com/ludvigrask_"
-
-  return `https://github.com/${name}`
 }

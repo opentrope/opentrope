@@ -4,9 +4,9 @@ import { createDeepLinks } from "./deep-links"
 describe("deep links", () => {
   test("takes the waiting links when it starts listening and again each time main says more came", async () => {
     const waiting = [
-      ["opencode://open-project?directory=/a"],
+      ["opentrope://open-project?directory=/a"],
       [],
-      ["opencode://session/ses_b", "opencode://session/ses_c"],
+      ["opentrope://session/ses_b", "opentrope://session/ses_c"],
     ]
 
     const notify: Array<() => void> = []
@@ -28,8 +28,8 @@ describe("deep links", () => {
     await Bun.sleep(0)
 
     expect(received).toEqual([
-      ["opencode://open-project?directory=/a"],
-      ["opencode://session/ses_b", "opencode://session/ses_c"],
+      ["opentrope://open-project?directory=/a"],
+      ["opentrope://session/ses_b", "opentrope://session/ses_c"],
     ])
     stop()
     expect(notify).toEqual([])

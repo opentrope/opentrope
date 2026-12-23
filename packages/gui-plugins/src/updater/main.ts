@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs"
-import { join } from "node:path"
 import { dialog } from "electron"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
@@ -13,15 +11,13 @@ const setup: Plugin.MainSetup = async (ctx) => {
   const builtin = builtinMainContext(ctx)
   const build = ctx.app
   const lifecycle = builtin.lifecycle
-  // electron-updater reads its feed from app-update.yml. Distro packages that update the app themselves (such as the
-  // AUR's opencode-desktop-bin) delete it, and every check would then fail.
-  const enabled = build.packaged && existsSync(join(process.resourcesPath, "app-update.yml"))
+  // OpenTrope Desktop performs lightweight, read-only GitHub Releases version checks in packaged builds
+  // and never runs silent electron-updater downloads.
+  const enabled = build.packaged
   // Holds no resources, so it needs no cleanup.
   const context = logContext(ctx.log.write)
   const runPromise = Effect.runPromiseWith(context)
   const runFork = Effect.runForkWith(context)
-
-  if (build.packaged && !enabled) runFork(Effect.logInfo("auto updater disabled, app-update.yml is missing"))
 
   // The update main staged for the next start; stored before in the updater's settings file.
   const ready = builtin.storage.store("ready", {
@@ -132,6 +128,26 @@ const setup: Plugin.MainSetup = async (ctx) => {
           title: ctx.t("dialog.upToDate.title"),
         }),
       )
+
+      return
+    }
+
+    if (state.status === "download-required") {
+      const response = yield* promise(() =>
+        dialog.showMessageBox({
+          type: "info",
+          message: ctx.t("migration.description", { version: state.version }),
+          title: ctx.t("migration.title"),
+          buttons: [ctx.t("action.download"), ctx.t("dialog.later")],
+          defaultId: 0,
+          cancelId: 1,
+        }),
+      )
+
+      if (response.response === 0)
+        yield* updater.install.pipe(
+          Effect.catch((error) => Effect.logWarning("failed to open GitHub Releases", { message: error.message })),
+        )
 
       return
     }

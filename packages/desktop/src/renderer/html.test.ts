@@ -17,8 +17,8 @@ test("index.html references local resources by relative path and has no web mani
   expect(content).not.toContain('rel="manifest"')
 })
 
-// Telemetry must not delay first paint: nothing awaits before render, and the Sentry SDK loads lazily.
-test("the renderer entry renders while optional telemetry is still loading", async () => {
+// OpenTrope Desktop ships without Sentry or remote telemetry and never awaits before first paint.
+test("the renderer entry renders immediately and ships no Sentry telemetry", async () => {
   const entry = await Bun.file(join(import.meta.dirname, "index.tsx")).text()
   const render = entry.indexOf("render(")
   expect(render).toBeGreaterThan(-1)
@@ -26,6 +26,6 @@ test("the renderer entry renders while optional telemetry is still loading", asy
 
   for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan({ cwd: import.meta.dirname })) {
     if (file.includes(".test.")) continue
-    expect(await Bun.file(join(import.meta.dirname, file)).text()).not.toMatch(/\bfrom\s+["']@sentry\//)
+    expect(await Bun.file(join(import.meta.dirname, file)).text()).not.toMatch(/@sentry\//)
   }
 })

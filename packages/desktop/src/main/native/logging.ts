@@ -258,6 +258,7 @@ function initCrashReporter(fs: FileSystem.FileSystem, path: Path.Path) {
     yield* fs.makeDirectory(dir, { recursive: true })
     yield* Effect.sync(() => {
       app.setPath("crashDumps", dir)
+      // Strictly local-only crash dumps; OpenTrope never uploads crash reports or telemetry remotely.
       crashReporter.start({ uploadToServer: false, compress: true })
     })
     yield* scoped("crash", Effect.logInfo("crash reporter started", { path: dir }))
@@ -266,7 +267,7 @@ function initCrashReporter(fs: FileSystem.FileSystem, path: Path.Path) {
 
 function writeDebugArchive(fs: FileSystem.FileSystem, path: Path.Path, netLogPath: string | undefined) {
   return Effect.gen(function* () {
-    const output = path.join(app.getPath("downloads"), `opencode-debug-${stamp()}.zip`)
+    const output = path.join(app.getPath("downloads"), `opentrope-debug-${stamp()}.zip`)
     yield* Effect.logInfo("exporting debug logs", { output })
 
     const files = [
@@ -348,9 +349,16 @@ function manifest(path: Path.Path, netLogPath: string | undefined) {
 }
 
 function serverLogRoots(path: Path.Path) {
+  const dataDir = process.env.OPENTROPE_DATA_DIR?.trim()
   const xdgData = process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share")
 
-  return [...new Set([path.join(xdgData, "opencode", "log"), path.join(app.getPath("userData"), "opencode", "log")])]
+  return [
+    ...new Set([
+      ...(dataDir ? [path.join(dataDir, "log")] : []),
+      path.join(xdgData, "opentrope", "log"),
+      path.join(app.getPath("userData"), "opentrope", "log"),
+    ]),
+  ]
 }
 
 type Entry = { name: string; path: string; offset: number } | { name: string; data: Uint8Array }

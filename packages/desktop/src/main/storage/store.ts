@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
+import type { App } from "electron"
 import { Option, Schema } from "effect"
-import electron from "electron"
 
 import { SETTINGS_STORE } from "./keys"
+
+const require = createRequire(import.meta.url)
 
 /** The file: one JSON object, each key a setting whose reader decodes its value. */
 const SettingsFile = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json))
@@ -22,11 +25,13 @@ export type SettingsStore = ReturnType<typeof createSettingsStore>
 // We cannot instantiate the store at module load time because module import hoisting causes this
 // to run before app.setPath("userData", ...) has executed, which would result in files being
 // written to the default directory (e.g. bad: %APPDATA%\@opencode\desktop\opencode.settings vs
-// good: %APPDATA%\ai.opencode.desktop.dev\opencode.settings).
+// good: %APPDATA%\com.opentrope.desktop.dev\opencode.settings).
 export function getStore(name = SETTINGS_STORE) {
   const cached = cache.get(name)
 
   if (cached) return cached
+  // SAFETY: getStore is only called inside the Electron main process where the built-in `electron` module exposes `app`.
+  const electron = require("electron") as { readonly app: App }
   const next = createSettingsStore(path.join(electron.app.getPath("userData"), name))
   cache.set(name, next)
 

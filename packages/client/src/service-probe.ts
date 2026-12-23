@@ -36,12 +36,14 @@ function fail(message: string) {
 }
 
 /**
- * The default registration file. An empty `XDG_STATE_HOME` means unset, matching the XDG
- * specification and `roots()` in `packages/util/src/global-roots.ts`, so the client and server
- * always resolve the same registration path.
+ * The default registration file. Respects `OPENTROPE_STATE_DIR` first, then `XDG_STATE_HOME`
+ * (treating empty as unset), matching `packages/util/src/global.ts` (`APP_NAME = "opentrope"`)
+ * so the client and server always resolve the same registration path.
  */
 export function fallback() {
-  return join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opencode", "service.json")
+  const stateDir = process.env["OPENTROPE_STATE_DIR"]?.trim()
+  if (stateDir) return join(stateDir, "service.json")
+  return join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opentrope", "service.json")
 }
 
 /** Whether two registrations describe the same service instance. */

@@ -138,7 +138,11 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   const cli = yield* desktopCli.resolve
   const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })
 
-  if (isolated) process.env.XDG_STATE_HOME = app.getPath("userData")
+  if (isolated) {
+    process.env.XDG_STATE_HOME = app.getPath("userData")
+    delete process.env.OPENTROPE_STATE_DIR
+  }
+
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
 
   const file = serviceFile(path, reuse)
@@ -149,13 +153,16 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
 function serviceFile(path: Path.Path, reuse: boolean) {
   if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined
 
-  return process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local"
-    ? path.join(
-        process.env.XDG_STATE_HOME ?? path.join(app.getPath("home"), ".local", "state"),
-        "opencode",
-        "service-local.json",
-      )
-    : undefined
+  if (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL !== "local") return undefined
+  const stateDir = process.env.OPENTROPE_STATE_DIR?.trim()
+
+  if (stateDir) return path.join(stateDir, "service-local.json")
+
+  return path.join(
+    process.env.XDG_STATE_HOME || path.join(app.getPath("home"), ".local", "state"),
+    "opentrope",
+    "service-local.json",
+  )
 }
 
 const adopt = Effect.fn("BackgroundService.adopt")(function* (

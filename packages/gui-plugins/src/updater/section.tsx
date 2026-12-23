@@ -55,40 +55,19 @@ export default function UpdatesSection(props: {
 
       <Show when={preferences}>
         {(client) => (
-          <>
-            <ui.SettingsRow
-              id="settings-auto-check"
-              title={ctx.t("autoCheck.title")}
-              description={ctx.t("autoCheck.description")}
-            >
-              <ui.Switch
-                label={ctx.t("autoCheck.title")}
-                hideLabel
-                disabled={client().state() === undefined || Boolean(props.updaterDisabled?.())}
-                checked={props.updaterDisabled?.() ? false : (client().state()?.autoCheck ?? true)}
-                onChange={(checked) => void client().setAutoCheck(checked).catch(requestFailed)}
-              />
-            </ui.SettingsRow>
-            <ui.SettingsRow
-              id="settings-install-on-quit"
-              title={ctx.t("installOnQuit.title")}
-              description={ctx.t(
-                !props.updaterDisabled?.() &&
-                  !client().state()?.installOnQuit &&
-                  client().state()?.pendingQuitInstall
-                  ? "installOnQuit.pendingMac"
-                  : "installOnQuit.description",
-              )}
-            >
-              <ui.Switch
-                label={ctx.t("installOnQuit.title")}
-                hideLabel
-                disabled={client().state() === undefined || Boolean(props.updaterDisabled?.())}
-                checked={props.updaterDisabled?.() ? false : (client().state()?.installOnQuit ?? false)}
-                onChange={(checked) => void client().setInstallOnQuit(checked).catch(requestFailed)}
-              />
-            </ui.SettingsRow>
-          </>
+          <ui.SettingsRow
+            id="settings-auto-check"
+            title={ctx.t("autoCheck.title")}
+            description={ctx.t("autoCheck.description")}
+          >
+            <ui.Switch
+              label={ctx.t("autoCheck.title")}
+              hideLabel
+              disabled={client().state() === undefined || Boolean(props.updaterDisabled?.())}
+              checked={props.updaterDisabled?.() ? false : (client().state()?.autoCheck ?? true)}
+              onChange={(checked) => void client().setAutoCheck(checked).catch(requestFailed)}
+            />
+          </ui.SettingsRow>
         )}
       </Show>
 

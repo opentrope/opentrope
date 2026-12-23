@@ -1,11 +1,10 @@
 export * as DesktopCli from "./desktop-cli"
 
-import { execFile, spawn } from "node:child_process"
+import { execFile } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { promisify } from "node:util"
 import { app } from "electron"
 import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
-import installer from "../../../../../install?raw"
 import { DesktopPaths } from "../paths"
 import { BUNDLED_CLI_VERSION_KEY } from "../storage/keys"
 import { getStore } from "../storage/store"
@@ -33,12 +32,10 @@ export class Service extends Context.Service<Service, Interface>()("opencode/des
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const path = yield* Path.Path
+    const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
 
     // A failed lookup (for example a stage copy that antivirus held open) runs again on the next use.
-    const resolve = yield* DesktopCliState.make(
-      make().pipe(Effect.provide(yield* Effect.context<FileSystem.FileSystem | Path.Path>()), Effect.orDie),
-    )
+    const resolve = yield* DesktopCliState.make(make().pipe(Effect.provide(context), Effect.orDie))
 
     const install = Effect.gen(function* () {
       if (process.platform !== "darwin") return yield* Effect.fail(new Error("CLI installation requires macOS"))
@@ -46,9 +43,8 @@ export const layer = Layer.effect(
 
       if (!cli.binary) return yield* Effect.fail(new Error("Bundled CLI executable is unavailable"))
       const home = app.getPath("home")
-      yield* runInstaller(cli.binary, home)
 
-      return path.join(home, ".opencode", "bin", "opencode")
+      return yield* installForUser(cli.binary, home).pipe(Effect.provide(context))
     })
 
     return Service.of({ resolve, install })
@@ -57,7 +53,7 @@ export const layer = Layer.effect(
 
 const make = Effect.fn("DesktopCli.resolve")(function* () {
   const development = !app.isPackaged && process.env.OPENCODE_DESKTOP_CLI_DEV
-  const version = process.env.OPENCODE_VERSION ?? "local"
+  const version = process.env.OPENTROPE_VERSION ?? process.env.OPENCODE_VERSION ?? "local"
 
   const cli = development
     ? {
@@ -87,7 +83,7 @@ const resolveBundledCli = Effect.fn("DesktopCli.resolveBundled")(function* (isol
     ? path.join(process.resourcesPath, executableName())
     : path.join(paths.developmentResourcesRoot, isolated ? developmentExecutableName() : executableName())
 
-  yield* Effect.logInfo("v2 CLI executable resolved", { bundled, packaged: app.isPackaged })
+  yield* Effect.logInfo("OpenTrope CLI executable resolved", { bundled, packaged: app.isPackaged })
   const version = yield* bundledVersion(bundled)
   const binary = app.isPackaged || isolated ? yield* installCli(bundled, version) : bundled
 
@@ -106,14 +102,14 @@ const bundledVersion = Effect.fn("DesktopCli.bundledVersion")(function* (bundled
   // async read waits behind everything else the main thread is doing at that moment.
   const shipped = yield* Effect.sync(() => {
     try {
-      return readFileSync(path.join(path.dirname(bundled), "opencode-cli.version"), "utf8").trim()
+      return readFileSync(path.join(path.dirname(bundled), "opentrope-cli.version"), "utf8").trim()
     } catch {
       return ""
     }
   })
 
   if (shipped) {
-    yield* Effect.logInfo("v2 CLI version bundled", { version: shipped })
+    yield* Effect.logInfo("OpenTrope CLI version bundled", { version: shipped })
 
     return shipped
   }
@@ -124,7 +120,7 @@ const bundledVersion = Effect.fn("DesktopCli.bundledVersion")(function* (bundled
   const cached = Option.getOrUndefined(Schema.decodeUnknownOption(VersionCache)(store.get(BUNDLED_CLI_VERSION_KEY)))
 
   if (identity && cached?.path === bundled && cached.identity === identity) {
-    yield* Effect.logInfo("v2 CLI version reused", { version: cached.version })
+    yield* Effect.logInfo("OpenTrope CLI version reused", { version: cached.version })
 
     return cached.version
   }
@@ -150,7 +146,7 @@ const installCli = Effect.fn("DesktopCli.install")(function* (source: string, ve
   const destination = path.join(directory, executableName())
 
   if (existsSync(destination)) {
-    yield* Effect.logInfo("v2 CLI staged executable reused", { path: destination, version })
+    yield* Effect.logInfo("OpenTrope CLI staged executable reused", { path: destination, version })
 
     return destination
   }
@@ -163,13 +159,13 @@ const installCli = Effect.fn("DesktopCli.install")(function* (source: string, ve
   yield* fs
     .rename(temp, destination)
     .pipe(Effect.catch((error) => fs.remove(temp, { force: true }).pipe(Effect.andThen(Effect.fail(error)))))
-  yield* Effect.logInfo("v2 CLI executable staged", { source, path: destination, version })
+  yield* Effect.logInfo("OpenTrope CLI executable staged", { source, path: destination, version })
 
   return destination
 })
 
 const run = Effect.fn("DesktopCli.run")(function* (binary: string, args: string[]) {
-  yield* Effect.logInfo("v2 CLI command started", { binary, args })
+  yield* Effect.logInfo("OpenTrope CLI command started", { binary, args })
 
   const result = yield* Effect.tryPromise(() =>
     execFileAsync(binary, args, { windowsHide: true, timeout: RUN_TIMEOUT_MS }),
@@ -177,7 +173,7 @@ const run = Effect.fn("DesktopCli.run")(function* (binary: string, args: string[
     Effect.tapError((error) => {
       const output = Option.getOrUndefined(Schema.decodeUnknownOption(ExecFailure)(error.cause))
 
-      return Effect.logError("v2 CLI command failed", {
+      return Effect.logError("OpenTrope CLI command failed", {
         args,
         error: error.cause instanceof Error ? error.cause.message : String(error.cause),
         stdout: output?.stdout?.trim() ?? "",
@@ -188,48 +184,78 @@ const run = Effect.fn("DesktopCli.run")(function* (binary: string, args: string[
 
   const stdout = result.stdout.trim()
   const stderr = result.stderr.trim()
-  yield* Effect.logInfo("v2 CLI command completed", { args, stdout, stderr })
+  yield* Effect.logInfo("OpenTrope CLI command completed", { args, stdout, stderr })
 
   return stdout
 })
 
-// The installer runs `opencode --version`, which can take several seconds on first run while Gatekeeper scans it.
-const INSTALL_TIMEOUT_MS = 60_000
+const installForUser = Effect.fn("DesktopCli.installForUser")(function* (binary: string, home: string) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const binDir = path.join(home, ".opentrope", "bin")
+  const target = path.join(binDir, "opentrope")
+  const alias = path.join(binDir, "otr")
+  const temp = `${target}.${process.pid}.tmp`
 
-const runInstaller = Effect.fn("DesktopCli.installForUser")(function* (binary: string, home: string) {
-  yield* Effect.callback<void, Error>((resume) => {
-    const child = spawn("/bin/bash", ["-s", "--", "--binary", binary], {
-      env: { ...process.env, HOME: home },
-      stdio: ["pipe", "ignore", "pipe"],
-    })
+  const toError = (error: { readonly message: string }) =>
+    error instanceof Error ? error : new Error(error.message)
 
-    let stderr = ""
-    child.stderr.on("data", (chunk) => (stderr += chunk))
-    child.on("error", (error) => resume(Effect.fail(error)))
-    child.on("close", (code) => {
-      if (code === 0) return resume(Effect.void)
-      resume(Effect.fail(new Error(stderr.trim() || `CLI installer exited with code ${code}`)))
-    })
-    // bash can exit before it read the whole script; its `close` reports the failure.
-    child.stdin.on("error", () => {})
-    child.stdin.end(installer)
+  yield* fs.makeDirectory(binDir, { recursive: true }).pipe(Effect.mapError(toError))
+  yield* fs.copyFile(binary, temp).pipe(Effect.mapError(toError))
+  yield* fs.chmod(temp, 0o755).pipe(Effect.mapError(toError))
+  yield* fs
+    .rename(temp, target)
+    .pipe(
+      Effect.catch((error) => fs.remove(temp, { force: true }).pipe(Effect.andThen(Effect.fail(error)))),
+      Effect.mapError(toError),
+    )
 
-    // A timeout or the app quitting leaves no installer writing into ~/.opencode behind.
-    return Effect.sync(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
-    })
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: INSTALL_TIMEOUT_MS,
-      orElse: () => Effect.fail(new Error("CLI installation timed out")),
-    }),
+  yield* fs.remove(alias, { force: true }).pipe(Effect.catch(() => Effect.void))
+  yield* fs.symlink("opentrope", alias).pipe(Effect.catch(() => Effect.void))
+
+  yield* ensureShellPath(fs, path, home, binDir).pipe(
+    Effect.catch((error) => Effect.logWarning("failed to update shell PATH for OpenTrope CLI", { error })),
   )
+
+  return target
 })
 
+function ensureShellPath(fs: FileSystem.FileSystem, path: Path.Path, home: string, binDir: string) {
+  return Effect.gen(function* () {
+    const shellName = path.basename(process.env.SHELL ?? "")
+
+    if (shellName === "fish") {
+      const configDir = path.join(home, ".config", "fish")
+      const config = path.join(configDir, "config.fish")
+      const existing = yield* fs.readFileString(config).pipe(Effect.orElseSucceed(() => ""))
+
+      if (existing.includes(".opentrope/bin")) return
+      yield* fs.makeDirectory(configDir, { recursive: true })
+      const line = `\n# OpenTrope\nfish_add_path "${binDir}"\n`
+      yield* fs.writeFileString(config, existing + line)
+
+      return
+    }
+
+    const profile =
+      shellName === "bash"
+        ? existsSync(path.join(home, ".bash_profile"))
+          ? path.join(home, ".bash_profile")
+          : path.join(home, ".bashrc")
+        : path.join(home, ".zshrc")
+
+    const existing = yield* fs.readFileString(profile).pipe(Effect.orElseSucceed(() => ""))
+
+    if (existing.includes(".opentrope/bin")) return
+    const line = `\n# OpenTrope\nexport PATH="$HOME/.opentrope/bin:$PATH"\n`
+    yield* fs.writeFileString(profile, existing + line)
+  })
+}
+
 function executableName() {
-  return process.platform === "win32" ? "opencode-cli.exe" : "opencode-cli"
+  return process.platform === "win32" ? "opentrope-cli.exe" : "opentrope-cli"
 }
 
 function developmentExecutableName() {
-  return process.platform === "win32" ? "opencode-cli-dev.exe" : "opencode-cli-dev"
+  return process.platform === "win32" ? "opentrope-cli-dev.exe" : "opentrope-cli-dev"
 }
