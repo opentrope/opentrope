@@ -19,6 +19,10 @@ import { Effect, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import {
+  buildImportManuscriptRequest,
+  formatImportManuscriptOutput,
+} from "../src/commands/handlers/opentrope/import-manuscript"
 import { buildPackRequest } from "../src/commands/handlers/opentrope/pack"
 import { executeUnpack, type UnpackConflictAction } from "../src/commands/handlers/opentrope/unpack"
 import { isolatedEnv } from "./fixture/environment"
@@ -98,9 +102,81 @@ describe("OpenTrope CLI help & validation for pack, unpack, import-manuscript", 
     expect(msHelp.stdout).toContain("--dir")
     expect(msHelp.stdout).toContain("--title")
     expect(msHelp.stdout).toContain("--split-regex")
+    expect(msHelp.stdout).toContain("--encoding")
+    expect(msHelp.stdout).toContain("--append")
+    expect(msHelp.stdout).toContain("--from-chapter")
     expect(msHelp.stdout).toContain("--deterministic")
     expect(msHelp.stdout).toContain("--protagonist")
     expect(msHelp.stdout).toContain("--json")
+  })
+
+  test("buildImportManuscriptRequest forwards new flags, encodes remote files as base64, and formatImportManuscriptOutput shows format/encoding/skipped", async () => {
+    const tmp = await makeTempDir("cli-ms-req-")
+    const epubFile = path.join(tmp, "novel.epub")
+    await fs.writeFile(epubFile, new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x01, 0x02]))
+
+    const req = buildImportManuscriptRequest(
+      {
+        source: epubFile,
+        dir: Option.some(tmp),
+        title: Option.none(),
+        splitRegex: Option.none(),
+        encoding: "gb18030",
+        append: true,
+        fromChapter: Option.some(2),
+        deterministic: true,
+        protagonist: Option.none(),
+        json: false,
+      },
+      { cwd: tmp, inlineRemoteFiles: true },
+    )
+
+    expect(req.encoding).toBe("gb18030")
+    expect(req.append).toBe(true)
+    expect(req.fromChapter).toBe(2)
+    expect(req.manuscriptFilename).toBe("novel.epub")
+    expect(req.manuscriptBase64).toBe(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x01, 0x02]).toString("base64"))
+
+    const lines = formatImportManuscriptOutput({
+      ok: true,
+      dir: tmp,
+      title: "霜雪录",
+      initializedWorkspace: false,
+      sourceKind: "file",
+      sourceFiles: [epubFile],
+      chapters: [
+        {
+          chapterNumber: 3,
+          chapterTitle: "水门暗渡",
+          filePath: path.join(tmp, "正文", "第003章_水门暗渡.md"),
+          relativePath: "正文/第003章_水门暗渡.md",
+          snapshotId: "snap_003",
+          charCount: 120,
+        },
+      ],
+      skippedChapters: [
+        {
+          chapterNumber: 1,
+          chapterTitle: "初雪",
+          relativePath: "正文/第001章_初雪.md",
+          reason: "already_imported_identical",
+        },
+      ],
+      detectedFormat: "epub",
+      detectedEncoding: "utf-8",
+      incremental: true,
+      usedLlm: false,
+      reverseEngineered: false,
+      writtenCardFiles: [],
+      writtenLorebookFiles: [],
+      writtenOutlineFiles: [],
+      warnings: [],
+    }).join("\n")
+
+    expect(lines).toContain("format=epub, encoding=utf-8")
+    expect(lines).toContain("existing (incremental)")
+    expect(lines).toContain("Skipped:       1 chapter(s)")
+    expect(lines).toContain("already_imported_identical")
   })
 
   test("rejects combining --include-manuscript and --full in pack", async () => {
@@ -189,8 +265,48 @@ describe("OpenTrope CLI standalone & HTTP subprocess tests", () => {
     const msJson = JSON.parse(msRes.stdout)
     expect(msJson.ok).toBe(true)
     expect(msJson.usedLlm).toBe(false)
+    expect(msJson.detectedFormat).toBe("txt")
+    expect(msJson.detectedEncoding).toBe("utf-8")
+    expect(msJson.incremental).toBe(false)
     expect(msJson.chapters).toHaveLength(2)
     expect(await Bun.file(path.join(bookDir, "正文", "第001章_风起.md")).exists()).toBe(true)
+
+    // 1b. Incremental GBK import with --append & --encoding auto
+    const gbkFile = path.join(tmp, "extra-gbk.txt")
+    await fs.writeFile(
+      gbkFile,
+      new Uint8Array([
+        0xb5, 0xda, 0xd2, 0xbb, 0xd5, 0xc2, 0x20, 0xcc, 0xa4, 0xd1, 0xa9, 0xd1, 0xb0, 0xc3, 0xb7, 0x0d, 0x0a,
+        0xba, 0xae, 0xb7, 0xe7, 0xc1, 0xdd, 0xd9, 0xfd, 0xa1, 0xa3, 0x0d, 0x0a,
+      ]),
+    )
+    const incAppendRes = await runCli(
+      ["import-manuscript", gbkFile, "--dir", bookDir, "--append", "--encoding", "auto", "--deterministic", "--standalone", "--json"],
+      { cwd: tmp, env },
+    )
+    expect({ exitCode: incAppendRes.exitCode, stderr: incAppendRes.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    const incAppendJson = JSON.parse(incAppendRes.stdout)
+    expect(incAppendJson.ok).toBe(true)
+    expect(incAppendJson.detectedEncoding).toBe("gb18030")
+    expect(incAppendJson.incremental).toBe(true)
+    expect(incAppendJson.chapters).toHaveLength(1)
+    expect(incAppendJson.chapters[0].chapterNumber).toBe(3)
+    expect(await Bun.file(path.join(bookDir, "正文", "第003章_踏雪寻梅.md")).exists()).toBe(true)
+
+    // 1c. Re-running with --from-chapter 2 skips chapter 1 (before_from_chapter) & chapter 2 (already_imported_identical)
+    const skipRes = await runCli(
+      ["import-manuscript", msFile, "--dir", bookDir, "--from-chapter", "2", "--deterministic", "--standalone", "--json"],
+      { cwd: tmp, env },
+    )
+    expect({ exitCode: skipRes.exitCode, stderr: skipRes.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    const skipJson = JSON.parse(skipRes.stdout)
+    expect(skipJson.ok).toBe(true)
+    expect(skipJson.chapters).toEqual([])
+    expect(skipJson.skippedChapters).toHaveLength(2)
+    expect(skipJson.skippedChapters.map((s: { reason: string }) => s.reason)).toEqual([
+      "before_from_chapter",
+      "already_imported_identical",
+    ])
 
     // 2. pack --full --out <file> --json
     const packRes = await runCli(

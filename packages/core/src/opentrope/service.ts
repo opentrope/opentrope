@@ -2192,10 +2192,15 @@ export async function importStoryManuscript(
     const result = await importManuscript({
       sourcePath: request.source,
       manuscriptContent: request.manuscriptContent,
+      manuscriptBase64: request.manuscriptBase64,
+      manuscriptFilename: request.manuscriptFilename,
       manuscriptFiles: request.manuscriptFiles,
       targetDir: dir,
       title: request.title,
       splitRegex: request.splitRegex,
+      encoding: request.encoding,
+      append: request.append,
+      fromChapter: request.fromChapter,
       protagonistName: request.protagonistName,
       deterministic: request.deterministic,
       ...(extractorHandle

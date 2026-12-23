@@ -11,6 +11,7 @@
  * per-chapter outlines, and an initial variable tree.
  */
 
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import {
@@ -24,6 +25,7 @@ import {
   type VariableTree,
 } from "@opentrope/story-state"
 import {
+  computeEntryFingerprint,
   projectCardToWorkspace,
   writeProjectedWorkspace,
   type CharacterBook,
@@ -40,6 +42,17 @@ import {
   sanitizeFileSegment,
 } from "../pipeline/stream-to-disk.ts"
 import { TemplateLoader } from "../registry/template-loader.ts"
+import {
+  MANUSCRIPT_SUPPORTED_EXT_RE,
+  decodeManuscriptBytes,
+  detectManuscriptFormat,
+  parseDocxManuscript,
+  parseEpubManuscript,
+  type ManuscriptDetectedEncoding,
+  type ManuscriptDetectedFormat,
+  type ManuscriptEncodingOption,
+  type ParsedDocumentSection,
+} from "./manuscript-formats.ts"
 
 const MANUSCRIPT_CHAPTER_HEADING_RE =
   /^(#{1,3}\s*)?第\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*章(?:(?:\s*[:：\-—·_|、]+\s*|\s+|(?=[《]))(.*))?$/
@@ -47,9 +60,12 @@ const MANUSCRIPT_CHAPTER_HEADING_RE =
 const FILENAME_CHAPTER_RE =
   /^第\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*章(?:[\s_.\-—·:：、]+(.*))?$/
 
+const EXISTING_CHAPTER_FILE_RE =
+  /^第\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*章(?:[\s_.\-—·:：、]+(.*))?\.md$/i
+
 const MARKDOWN_HEADING_RE = /^(#{1,2})\s+(.+?)\s*#*$/
 const FENCE_LINE_RE = /^\s*(?:```|~~~)/
-const SUPPORTED_EXT_RE = /\.(?:txt|md)$/i
+const SUPPORTED_EXT_RE = MANUSCRIPT_SUPPORTED_EXT_RE
 
 const BATCH_MAX_CHAPTERS = 3
 const BATCH_MAX_CHARS = 16_000
@@ -146,16 +162,45 @@ export interface ManuscriptExtractionPayload {
 
 export type ManuscriptLlmExtractor = (prompt: string, systemPrompt: string) => Promise<string>
 
+export type SkippedChapterReason =
+  | "before_from_chapter"
+  | "already_imported_identical"
+  | "existing_chapter_preserved"
+
+export interface SkippedManuscriptChapter {
+  readonly chapterNumber: number
+  readonly chapterTitle: string
+  readonly relativePath: string
+  readonly reason: SkippedChapterReason
+}
+
+export interface ExistingWorkspaceChapter {
+  readonly chapterNumber: number
+  readonly chapterTitle: string
+  readonly filePath: string
+  readonly relativePath: string
+  readonly contentHash: string
+}
+
 export interface ManuscriptImportOptions {
-  /** Local `.txt`/`.md` file path OR directory path containing `.txt`/`.md` files. */
+  /** Local `.txt`/`.md`/`.epub`/`.docx` file path OR directory path containing manuscript files. */
   readonly sourcePath?: string
   /** Optional inline manuscript text (used for remote/in-memory invocations). */
   readonly manuscriptContent?: string
+  /** Optional base64-encoded binary manuscript file (`.epub`, `.docx`, or raw `.txt`/`.md` bytes). */
+  readonly manuscriptBase64?: string
+  /** Original filename hint for `manuscriptBase64` (used to detect format and default title). */
+  readonly manuscriptFilename?: string
   /** Optional inline file list (used when forwarding directory input over HTTP). */
   readonly manuscriptFiles?: readonly InlineManuscriptFileInput[]
   readonly targetDir: string
   readonly title?: string
   readonly splitRegex?: string
+  readonly encoding?: ManuscriptEncodingOption
+  /** Renumber incoming chapters sequentially starting at `maxExistingChapterNumber + 1`. */
+  readonly append?: boolean
+  /** Start importing from chapter number N onward (1-based). */
+  readonly fromChapter?: number
   readonly protagonistName?: string
   readonly deterministic?: boolean
   /** Optional LLM completion callback routed to the `logistics` slot for `chapter-extractor`. */
@@ -184,6 +229,10 @@ export interface ManuscriptImportResult {
   readonly sourceKind: "file" | "directory" | "inline"
   readonly sourceFiles: readonly string[]
   readonly chapters: readonly ImportedManuscriptChapter[]
+  readonly skippedChapters: readonly SkippedManuscriptChapter[]
+  readonly detectedEncoding: ManuscriptDetectedEncoding
+  readonly detectedFormat: ManuscriptDetectedFormat
+  readonly incremental: boolean
   readonly usedLlm: boolean
   readonly resolvedModel?: string
   readonly reverseEngineered: boolean
@@ -594,19 +643,159 @@ function splitFileCollection(
   return { chapters: combined, ...(inferredTitle ? { inferredTitle } : {}) }
 }
 
+function splitOrderedSections(
+  sections: readonly ParsedDocumentSection[],
+  splitRegex: string | undefined,
+  sourceLabel: string,
+): { readonly chapters: SplitChapter[]; readonly inferredTitle?: string } {
+  const combined: SplitChapter[] = []
+  const usedNumbers = new Set<number>()
+  let nextSeq = 1
+  let inferredTitle: string | undefined
+
+  const allocateNumber = (preferred: number | null): number => {
+    if (preferred !== null && preferred > 0 && !usedNumbers.has(preferred)) {
+      usedNumbers.add(preferred)
+      nextSeq = Math.max(nextSeq, preferred + 1)
+      return preferred
+    }
+    while (usedNumbers.has(nextSeq)) nextSeq += 1
+    const assigned = nextSeq
+    usedNumbers.add(assigned)
+    nextSeq += 1
+    return assigned
+  }
+
+  for (const section of sections) {
+    const split = splitManuscriptText(section.markdown, {
+      splitRegex,
+      fallbackTitle: section.title,
+      sourceFile: sourceLabel,
+    })
+    if (!inferredTitle && split.inferredTitle) {
+      inferredTitle = split.inferredTitle
+    }
+
+    if (split.matchedRule === "single_fallback") {
+      const single = split.chapters[0]
+      if (!single) continue
+      const parsedTitleLine = parseChineseChapterLine(section.title)
+      combined.push({
+        chapterNumber: allocateNumber(parsedTitleLine?.chapterNumber ?? null),
+        chapterTitle: parsedTitleLine?.chapterTitle || section.title || single.chapterTitle,
+        body: single.body,
+        sourceFile: sourceLabel,
+      })
+      continue
+    }
+
+    for (const ch of split.chapters) {
+      const preferredNum = split.matchedRule === "markdown_heading" ? null : ch.chapterNumber
+      combined.push({
+        chapterNumber: allocateNumber(preferredNum),
+        chapterTitle: ch.chapterTitle || section.title,
+        body: ch.body,
+        sourceFile: sourceLabel,
+      })
+    }
+  }
+
+  return { chapters: combined, ...(inferredTitle ? { inferredTitle } : {}) }
+}
+
+function loadBinaryOrTextManuscriptBytes(options: {
+  readonly bytes: Uint8Array
+  readonly filename: string
+  readonly sourceLabel: string
+  readonly splitRegex?: string
+  readonly encoding?: ManuscriptEncodingOption
+}): {
+  readonly chapters: readonly SplitChapter[]
+  readonly defaultTitle: string
+  readonly detectedEncoding: ManuscriptDetectedEncoding
+  readonly detectedFormat: ManuscriptDetectedFormat
+} {
+  const stem = options.filename.replace(SUPPORTED_EXT_RE, "").trim()
+  const format = detectManuscriptFormat(options.filename, options.bytes)
+
+  if (format === "epub") {
+    const parsed = parseEpubManuscript(options.bytes, { encoding: options.encoding })
+    const split = splitOrderedSections(parsed.sections, options.splitRegex, options.sourceLabel)
+    return {
+      chapters: split.chapters,
+      defaultTitle: parsed.title || split.inferredTitle || stem || "导入手稿",
+      detectedEncoding: parsed.encoding,
+      detectedFormat: "epub",
+    }
+  }
+
+  if (format === "docx") {
+    const parsed = parseDocxManuscript(options.bytes)
+    const split = splitManuscriptText(parsed.markdown, {
+      splitRegex: options.splitRegex,
+      fallbackTitle: stem || "第1章",
+      sourceFile: options.sourceLabel,
+    })
+    return {
+      chapters: split.chapters,
+      defaultTitle: parsed.title || split.inferredTitle || stem || "导入手稿",
+      detectedEncoding: parsed.encoding,
+      detectedFormat: "docx",
+    }
+  }
+
+  const decoded = decodeManuscriptBytes(options.bytes, options.encoding ?? "auto")
+  const split = splitManuscriptText(decoded.text, {
+    splitRegex: options.splitRegex,
+    fallbackTitle: stem || "第1章",
+    sourceFile: options.sourceLabel,
+  })
+  return {
+    chapters: split.chapters,
+    defaultTitle: split.inferredTitle || stem || "导入手稿",
+    detectedEncoding: decoded.encoding,
+    detectedFormat: format,
+  }
+}
+
 export function loadAndSplitManuscriptSource(options: {
   readonly sourcePath?: string
   readonly manuscriptContent?: string
+  readonly manuscriptBase64?: string
+  readonly manuscriptFilename?: string
   readonly manuscriptFiles?: readonly InlineManuscriptFileInput[]
   readonly splitRegex?: string
+  readonly encoding?: ManuscriptEncodingOption
 }): {
   readonly sourceKind: "file" | "directory" | "inline"
   readonly sourceFiles: readonly string[]
   readonly defaultTitle: string
   readonly chapters: readonly SplitChapter[]
+  readonly detectedEncoding: ManuscriptDetectedEncoding
+  readonly detectedFormat: ManuscriptDetectedFormat
 } {
   if (options.splitRegex !== undefined) {
     compileSplitRegex(options.splitRegex)
+  }
+
+  if (options.manuscriptBase64 !== undefined) {
+    const filename = options.manuscriptFilename?.trim() || "upload.txt"
+    const bytes = new Uint8Array(Buffer.from(options.manuscriptBase64, "base64"))
+    const loaded = loadBinaryOrTextManuscriptBytes({
+      bytes,
+      filename,
+      sourceLabel: filename,
+      splitRegex: options.splitRegex,
+      encoding: options.encoding,
+    })
+    return {
+      sourceKind: "inline",
+      sourceFiles: [filename],
+      defaultTitle: loaded.defaultTitle,
+      chapters: loaded.chapters,
+      detectedEncoding: loaded.detectedEncoding,
+      detectedFormat: loaded.detectedFormat,
+    }
   }
 
   if (options.manuscriptFiles && options.manuscriptFiles.length > 0) {
@@ -617,6 +806,8 @@ export function loadAndSplitManuscriptSource(options: {
       sourceFiles: sorted.map((f) => f.name),
       defaultTitle: res.inferredTitle || "导入手稿",
       chapters: res.chapters,
+      detectedEncoding: "utf-8",
+      detectedFormat: "inline",
     }
   }
 
@@ -627,11 +818,15 @@ export function loadAndSplitManuscriptSource(options: {
       sourceFiles: ["inline.md"],
       defaultTitle: res.inferredTitle || "导入手稿",
       chapters: res.chapters,
+      detectedEncoding: "utf-8",
+      detectedFormat: "inline",
     }
   }
 
   if (!options.sourcePath) {
-    throw new Error("importManuscript requires `sourcePath`, `manuscriptContent`, or `manuscriptFiles`")
+    throw new Error(
+      "importManuscript requires `sourcePath`, `manuscriptContent`, `manuscriptBase64`, or `manuscriptFiles`",
+    )
   }
 
   const absSource = path.resolve(options.sourcePath)
@@ -641,18 +836,21 @@ export function loadAndSplitManuscriptSource(options: {
 
   const stat = fs.statSync(absSource)
   if (stat.isFile()) {
-    const stem = path.basename(absSource).replace(SUPPORTED_EXT_RE, "").trim()
-    const raw = fs.readFileSync(absSource, "utf-8")
-    const split = splitManuscriptText(raw, {
+    const bytes = new Uint8Array(fs.readFileSync(absSource))
+    const loaded = loadBinaryOrTextManuscriptBytes({
+      bytes,
+      filename: path.basename(absSource),
+      sourceLabel: absSource,
       splitRegex: options.splitRegex,
-      fallbackTitle: stem || "第1章",
-      sourceFile: absSource,
+      encoding: options.encoding,
     })
     return {
       sourceKind: "file",
       sourceFiles: [absSource],
-      defaultTitle: split.inferredTitle || stem || "导入手稿",
-      chapters: split.chapters,
+      defaultTitle: loaded.defaultTitle,
+      chapters: loaded.chapters,
+      detectedEncoding: loaded.detectedEncoding,
+      detectedFormat: loaded.detectedFormat,
     }
   }
 
@@ -664,23 +862,158 @@ export function loadAndSplitManuscriptSource(options: {
       .sort(compareNaturalFilenames)
 
     if (entries.length === 0) {
-      throw new Error(`No .txt or .md manuscript files found in directory: ${absSource}`)
+      throw new Error(`No supported manuscript files (.txt, .md, .epub, .docx) found in directory: ${absSource}`)
     }
 
-    const loadedFiles: InlineManuscriptFileInput[] = entries.map((name) => ({
-      name,
-      content: fs.readFileSync(path.join(absSource, name), "utf-8"),
-    }))
-    const res = splitFileCollection(loadedFiles, options.splitRegex)
+    const combined: SplitChapter[] = []
+    const usedNumbers = new Set<number>()
+    let nextSeq = 1
+    let inferredTitle: string | undefined
+    let detectedEncoding: ManuscriptDetectedEncoding = "utf-8"
+
+    const allocateNumber = (preferred: number | null): number => {
+      if (preferred !== null && preferred > 0 && !usedNumbers.has(preferred)) {
+        usedNumbers.add(preferred)
+        nextSeq = Math.max(nextSeq, preferred + 1)
+        return preferred
+      }
+      while (usedNumbers.has(nextSeq)) nextSeq += 1
+      const assigned = nextSeq
+      usedNumbers.add(assigned)
+      nextSeq += 1
+      return assigned
+    }
+
+    for (const name of entries) {
+      const absFile = path.join(absSource, name)
+      const bytes = new Uint8Array(fs.readFileSync(absFile))
+      const format = detectManuscriptFormat(name, bytes)
+      const fromName = deriveChapterFromFilename(name)
+
+      if (format === "epub" || format === "docx") {
+        const loaded = loadBinaryOrTextManuscriptBytes({
+          bytes,
+          filename: name,
+          sourceLabel: name,
+          splitRegex: options.splitRegex,
+          encoding: options.encoding,
+        })
+        if (loaded.detectedEncoding !== "utf-8" && detectedEncoding === "utf-8") {
+          detectedEncoding = loaded.detectedEncoding
+        }
+        if (!inferredTitle && loaded.defaultTitle) {
+          inferredTitle = loaded.defaultTitle
+        }
+        for (const ch of loaded.chapters) {
+          combined.push({
+            chapterNumber: allocateNumber(ch.chapterNumber),
+            chapterTitle: ch.chapterTitle || fromName.title,
+            body: ch.body,
+            sourceFile: name,
+          })
+        }
+        continue
+      }
+
+      const decoded = decodeManuscriptBytes(bytes, options.encoding ?? "auto")
+      if (decoded.encoding !== "utf-8" && detectedEncoding === "utf-8") {
+        detectedEncoding = decoded.encoding
+      }
+      const split = splitManuscriptText(decoded.text, {
+        splitRegex: options.splitRegex,
+        fallbackTitle: fromName.title,
+        sourceFile: name,
+      })
+      if (!inferredTitle && split.inferredTitle) {
+        inferredTitle = split.inferredTitle
+      }
+
+      if (split.matchedRule === "single_fallback") {
+        const single = split.chapters[0]
+        if (!single) continue
+        combined.push({
+          chapterNumber: allocateNumber(fromName.chapterNumber),
+          chapterTitle: fromName.title || single.chapterTitle,
+          body: single.body,
+          sourceFile: name,
+        })
+        continue
+      }
+
+      for (const ch of split.chapters) {
+        combined.push({
+          chapterNumber: allocateNumber(ch.chapterNumber),
+          chapterTitle: ch.chapterTitle || fromName.title,
+          body: ch.body,
+          sourceFile: name,
+        })
+      }
+    }
+
     return {
       sourceKind: "directory",
       sourceFiles: entries.map((name) => path.join(absSource, name)),
-      defaultTitle: path.basename(absSource) || res.inferredTitle || "导入手稿",
-      chapters: res.chapters,
+      defaultTitle: path.basename(absSource) || inferredTitle || "导入手稿",
+      chapters: combined,
+      detectedEncoding,
+      detectedFormat: "directory",
     }
   }
 
   throw new Error(`Manuscript source must be a file or directory: ${absSource}`)
+}
+
+export function hashChapterProseBody(raw: string): string {
+  const normalized = normalizeTextInput(raw).trim()
+  const withoutHeading = normalized
+    .replace(/^#{1,3}\s*第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*章[^\n]*(?:\n+|$)/, "")
+    .trim()
+  return createHash("sha256").update(withoutHeading).digest("hex")
+}
+
+export function scanExistingWorkspaceChapters(targetDir: string): {
+  readonly chapters: readonly ExistingWorkspaceChapter[]
+  readonly byNumber: ReadonlyMap<number, ExistingWorkspaceChapter>
+  readonly maxChapterNumber: number
+} {
+  const bodyDir = path.join(targetDir, "正文")
+  const byNumber = new Map<number, ExistingWorkspaceChapter>()
+  const chapters: ExistingWorkspaceChapter[] = []
+  let maxChapterNumber = 0
+
+  if (!fs.existsSync(bodyDir)) {
+    return { chapters, byNumber, maxChapterNumber }
+  }
+
+  const entries = fs
+    .readdirSync(bodyDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && !entry.name.startsWith(".") && entry.name.toLowerCase().endsWith(".md"))
+    .map((entry) => entry.name)
+    .sort(compareNaturalFilenames)
+
+  for (const name of entries) {
+    const match = EXISTING_CHAPTER_FILE_RE.exec(name)
+    if (!match?.[1]) continue
+    const chapterNumber = parseChineseOrArabicNumber(match[1])
+    if (chapterNumber === null || byNumber.has(chapterNumber)) continue
+
+    const filePath = path.join(bodyDir, name)
+    const content = fs.readFileSync(filePath, "utf-8")
+    const entry: ExistingWorkspaceChapter = {
+      chapterNumber,
+      chapterTitle: cleanHeadingTitle(match[2]),
+      filePath,
+      relativePath: path.relative(targetDir, filePath).split(path.sep).join("/"),
+      contentHash: hashChapterProseBody(content),
+    }
+    byNumber.set(chapterNumber, entry)
+    chapters.push(entry)
+    if (chapterNumber > maxChapterNumber) {
+      maxChapterNumber = chapterNumber
+    }
+  }
+
+  return { chapters, byNumber, maxChapterNumber }
 }
 
 function truncateChapterForPrompt(body: string): string {
@@ -736,6 +1069,8 @@ export function buildChapterExtractorPrompt(input: {
   readonly batchIndex: number
   readonly totalBatches: number
   readonly chapters: readonly SplitChapter[]
+  readonly existingCharacterNames?: readonly string[]
+  readonly existingLorebookKeys?: readonly string[]
 }): string {
   const chapterSections = input.chapters
     .map((ch) => {
@@ -744,9 +1079,21 @@ export function buildChapterExtractorPrompt(input: {
     })
     .join("\n\n")
 
+  const existingCharactersHint =
+    input.existingCharacterNames && input.existingCharacterNames.length > 0
+      ? `【增量导入提示 — 工作区已有角色（请勿重复输出已有角色，仅补充新登场角色）】：${input.existingCharacterNames.slice(0, 40).join("、")}`
+      : ""
+
+  const existingLoreHint =
+    input.existingLorebookKeys && input.existingLorebookKeys.length > 0
+      ? `【增量导入提示 — 工作区已有世界书词条/关键词（请勿重复已有设定，仅补充新增设定）】：${input.existingLorebookKeys.slice(0, 50).join("、")}`
+      : ""
+
   return [
     `请作为 chapter-extractor 逆向解析小说《${input.bookTitle}》的第 ${input.batchIndex + 1}/${input.totalBatches} 批次章节。`,
     input.protagonistName ? `指定主角姓名：${input.protagonistName}（请在角色卡与初始变量中明确标记为主角）。` : "",
+    existingCharactersHint,
+    existingLoreHint,
     "严格基于原文提取以下结构化 JSON（不要捏造原文未出现的剧情）：",
     "```json",
     "{",
@@ -1095,9 +1442,105 @@ function buildCharacterCardV3(
   }
 }
 
+interface ExistingWorkspaceAssets {
+  readonly characterNames: readonly string[]
+  readonly characterNamesLower: ReadonlySet<string>
+  readonly lorebookKeys: readonly string[]
+  readonly lorebookFingerprints: ReadonlySet<string>
+  readonly primaryLorebookPath?: string
+}
+
+function collectExistingWorkspaceAssets(targetDir: string): ExistingWorkspaceAssets {
+  const characterNames: string[] = []
+  const characterNamesLower = new Set<string>()
+  const lorebookKeysSet = new Set<string>()
+  const lorebookFingerprints = new Set<string>()
+  let primaryLorebookPath: string | undefined
+
+  const charDir = path.join(targetDir, "设定", "角色")
+  if (fs.existsSync(charDir)) {
+    const entries = fs
+      .readdirSync(charDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".card.json"))
+      .map((entry) => entry.name)
+      .sort()
+
+    for (const fileName of entries) {
+      const stem = fileName.replace(/\.card\.json$/i, "").trim()
+      if (stem) characterNamesLower.add(stem.toLowerCase())
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(charDir, fileName), "utf-8")) as {
+          data?: { name?: unknown }
+        }
+        const cardName = typeof parsed?.data?.name === "string" ? parsed.data.name.trim() : stem
+        if (cardName) {
+          characterNames.push(cardName)
+          characterNamesLower.add(cardName.toLowerCase())
+        }
+      } catch {
+        if (stem) characterNames.push(stem)
+      }
+    }
+  }
+
+  const worldDir = path.join(targetDir, "设定", "世界观")
+  if (fs.existsSync(worldDir)) {
+    const entries = fs
+      .readdirSync(worldDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".lorebook.json"))
+      .map((entry) => entry.name)
+      .sort()
+
+    for (const fileName of entries) {
+      const absPath = path.join(worldDir, fileName)
+      if (!primaryLorebookPath) primaryLorebookPath = absPath
+      try {
+        const book = JSON.parse(fs.readFileSync(absPath, "utf-8")) as CharacterBook
+        for (const item of book.entries ?? []) {
+          lorebookFingerprints.add(computeEntryFingerprint(item))
+          const label = item.name?.trim() || item.comment?.trim()
+          if (label) lorebookKeysSet.add(label)
+          for (const key of item.keys ?? []) {
+            if (key.trim()) lorebookKeysSet.add(key.trim())
+          }
+        }
+      } catch {
+        // Ignore malformed existing lorebook JSON
+      }
+    }
+  }
+
+  return {
+    characterNames,
+    characterNamesLower,
+    lorebookKeys: [...lorebookKeysSet],
+    lorebookFingerprints,
+    ...(primaryLorebookPath ? { primaryLorebookPath } : {}),
+  }
+}
+
+function writeProjectedPlanSkipExisting(targetDir: string, plan: ProjectedWorkspacePlan): string[] {
+  const entries = [
+    plan.cardFile,
+    ...(plan.lorebookFile ? [plan.lorebookFile] : []),
+    plan.personaCardFile,
+    ...plan.markdownViews,
+  ]
+  const written: string[] = []
+  for (const file of entries) {
+    const absPath = path.join(targetDir, file.relativePath)
+    if (fs.existsSync(absPath)) continue
+    fs.mkdirSync(path.dirname(absPath), { recursive: true })
+    fs.writeFileSync(absPath, file.content, "utf-8")
+    written.push(absPath)
+  }
+  return written
+}
+
 function buildLorebookFromExtraction(
   extraction: ManuscriptExtractionPayload,
   bookTitle: string,
+  skipCharacterNamesLower?: ReadonlySet<string>,
 ): CharacterBook {
   const entries: CharacterBookEntry[] = []
   let nextId = 1
@@ -1136,6 +1579,7 @@ function buildLorebookFromExtraction(
 
   for (let i = 0; i < extraction.characters.length; i += 1) {
     const ch = extraction.characters[i]
+    if (skipCharacterNamesLower?.has(ch.name.trim().toLowerCase())) continue
     const keys = [ch.name, ...(ch.aliases ?? [])].filter(Boolean)
     entries.push({
       id: nextId,
@@ -1179,9 +1623,11 @@ async function projectExtractedAssetsToWorkspace(
   bookTitle: string,
   extraction: ManuscriptExtractionPayload,
   protagonistOverride?: string,
+  incrementalAssets?: ExistingWorkspaceAssets,
 ): Promise<{ readonly cardFiles: string[]; readonly lorebookFiles: string[] }> {
   const genre = extraction.genre ?? "通用"
   const premise = extraction.premise ?? ""
+  const isIncremental = incrementalAssets !== undefined
 
   const protagonistEntry = protagonistOverride
     ? extraction.characters.find((c) => c.name === protagonistOverride)
@@ -1194,8 +1640,12 @@ async function projectExtractedAssetsToWorkspace(
   const cardFiles: string[] = []
   const lorebookFiles: string[] = []
 
-  // 1. Project every extracted character card via existing `projectCardToWorkspace` + `writeProjectedWorkspace`
+  // 1. Project every extracted character card (in incremental mode, NEVER overwrite existing cards!)
   for (const profile of extraction.characters) {
+    if (isIncremental && incrementalAssets.characterNamesLower.has(profile.name.trim().toLowerCase())) {
+      continue
+    }
+
     const isProt = profile.name === protagonistName || profile.isProtagonist === true
     const card = buildCharacterCardV3(
       { ...profile, isProtagonist: isProt },
@@ -1207,7 +1657,15 @@ async function projectExtractedAssetsToWorkspace(
       protagonistName,
       protagonistDescription,
     })
-    const written = await writeProjectedWorkspace(targetDir, plan)
+
+    if (isIncremental && fs.existsSync(path.join(targetDir, plan.cardFile.relativePath))) {
+      continue
+    }
+
+    const written = isIncremental
+      ? writeProjectedPlanSkipExisting(targetDir, plan)
+      : await writeProjectedWorkspace(targetDir, plan)
+
     for (const filePath of written) {
       if (writtenSet.has(filePath)) continue
       writtenSet.add(filePath)
@@ -1216,60 +1674,110 @@ async function projectExtractedAssetsToWorkspace(
     }
   }
 
-  // 2. Project the book Lorebook through `projectCardToWorkspace` + `writeProjectedWorkspace`
-  const lorebook = buildLorebookFromExtraction(extraction, bookTitle)
-  if (lorebook.entries.length > 0) {
-    const hostCard: CharacterCardV3 = {
-      spec: "chara_card_v3",
-      spec_version: "3.0",
-      data: {
-        name: `${bookTitle}（世界总控）`,
-        description: extraction.worldOverview ?? premise ?? `《${bookTitle}》世界观总览`,
-        personality: `题材基调：${genre}`,
-        scenario: premise || `《${bookTitle}》手稿逆向导入世界观`,
-        first_mes: "",
-        mes_example: "",
-        creator_notes: `由 OpenTrope import-manuscript (chapter-extractor) 从《${bookTitle}》自动构建`,
-        system_prompt: "",
-        post_history_instructions: "",
-        alternate_greetings: [],
-        tags: [genre, "world-ensemble-host", "manuscript-import"],
-        creator: "OpenTrope Manuscript Importer",
-        character_version: "1.0",
-        character_book: lorebook,
-        extensions: {
-          opentrope: {
-            sourceCardKind: "world_ensemble_host",
-            sourceBook: bookTitle,
+  // 2. Project or fingerprint-deduplicate & merge Lorebook entries
+  const rawLorebook = buildLorebookFromExtraction(
+    extraction,
+    bookTitle,
+    incrementalAssets?.characterNamesLower,
+  )
+
+  const seenFingerprints = new Set<string>(incrementalAssets?.lorebookFingerprints ?? [])
+  const dedupedEntries: CharacterBookEntry[] = []
+  for (const entry of rawLorebook.entries) {
+    const fp = computeEntryFingerprint(entry)
+    if (seenFingerprints.has(fp)) continue
+    seenFingerprints.add(fp)
+    dedupedEntries.push(entry)
+  }
+
+  if (dedupedEntries.length > 0) {
+    if (isIncremental && incrementalAssets.primaryLorebookPath && fs.existsSync(incrementalAssets.primaryLorebookPath)) {
+      const existingBook = JSON.parse(
+        fs.readFileSync(incrementalAssets.primaryLorebookPath, "utf-8"),
+      ) as CharacterBook
+      const existingEntries = Array.isArray(existingBook.entries) ? existingBook.entries : []
+      let maxId = existingEntries.reduce((acc, item) => (typeof item.id === "number" && item.id > acc ? item.id : acc), 0)
+      let maxOrder = existingEntries.reduce(
+        (acc, item) => (typeof item.insertion_order === "number" && item.insertion_order > acc ? item.insertion_order : acc),
+        100,
+      )
+      const appended = dedupedEntries.map((entry) => {
+        maxId += 1
+        maxOrder += 10
+        return {
+          ...entry,
+          id: maxId,
+          insertion_order: maxOrder,
+        }
+      })
+      const mergedBook: CharacterBook = {
+        ...existingBook,
+        entries: [...existingEntries, ...appended],
+      }
+      fs.writeFileSync(incrementalAssets.primaryLorebookPath, `${JSON.stringify(mergedBook, null, 2)}\n`, "utf-8")
+      if (!writtenSet.has(incrementalAssets.primaryLorebookPath)) {
+        writtenSet.add(incrementalAssets.primaryLorebookPath)
+        lorebookFiles.push(incrementalAssets.primaryLorebookPath)
+      }
+    } else {
+      const lorebook: CharacterBook = {
+        ...rawLorebook,
+        entries: dedupedEntries,
+      }
+      const hostCard: CharacterCardV3 = {
+        spec: "chara_card_v3",
+        spec_version: "3.0",
+        data: {
+          name: `${bookTitle}（世界总控）`,
+          description: extraction.worldOverview ?? premise ?? `《${bookTitle}》世界观总览`,
+          personality: `题材基调：${genre}`,
+          scenario: premise || `《${bookTitle}》手稿逆向导入世界观`,
+          first_mes: "",
+          mes_example: "",
+          creator_notes: `由 OpenTrope import-manuscript (chapter-extractor) 从《${bookTitle}》自动构建`,
+          system_prompt: "",
+          post_history_instructions: "",
+          alternate_greetings: [],
+          tags: [genre, "world-ensemble-host", "manuscript-import"],
+          creator: "OpenTrope Manuscript Importer",
+          character_version: "1.0",
+          character_book: lorebook,
+          extensions: {
+            opentrope: {
+              sourceCardKind: "world_ensemble_host",
+              sourceBook: bookTitle,
+            },
           },
         },
-      },
-    }
+      }
 
-    const bookStem = sanitizeFileSegment(bookTitle) || "manuscript"
-    const rawHostPlan = projectCardToWorkspace(hostCard, {
-      bookStem,
-      protagonistName,
-      protagonistDescription,
-    })
-    // Always keep the book world-host card inside `设定/世界观/` so `设定/角色/` stays strictly character cards
-    const hostPlan: ProjectedWorkspacePlan =
-      rawHostPlan.classification.kind === "world_ensemble_host"
-        ? rawHostPlan
-        : {
-            ...rawHostPlan,
-            cardFile: {
-              ...rawHostPlan.cardFile,
-              relativePath: `设定/世界观/${bookStem}_世界总控.card.json`,
-            },
-          }
+      const bookStem = sanitizeFileSegment(bookTitle) || "manuscript"
+      const rawHostPlan = projectCardToWorkspace(hostCard, {
+        bookStem,
+        protagonistName,
+        protagonistDescription,
+      })
+      // Always keep the book world-host card inside `设定/世界观/` so `设定/角色/` stays strictly character cards
+      const hostPlan: ProjectedWorkspacePlan =
+        rawHostPlan.classification.kind === "world_ensemble_host"
+          ? rawHostPlan
+          : {
+              ...rawHostPlan,
+              cardFile: {
+                ...rawHostPlan.cardFile,
+                relativePath: `设定/世界观/${bookStem}_世界总控.card.json`,
+              },
+            }
 
-    const written = await writeProjectedWorkspace(targetDir, hostPlan)
-    for (const filePath of written) {
-      if (writtenSet.has(filePath)) continue
-      writtenSet.add(filePath)
-      if (filePath.endsWith(".card.json")) cardFiles.push(filePath)
-      if (filePath.endsWith(".lorebook.json")) lorebookFiles.push(filePath)
+      const written = isIncremental
+        ? writeProjectedPlanSkipExisting(targetDir, hostPlan)
+        : await writeProjectedWorkspace(targetDir, hostPlan)
+      for (const filePath of written) {
+        if (writtenSet.has(filePath)) continue
+        writtenSet.add(filePath)
+        if (filePath.endsWith(".card.json")) cardFiles.push(filePath)
+        if (filePath.endsWith(".lorebook.json")) lorebookFiles.push(filePath)
+      }
     }
   }
 
@@ -1363,11 +1871,109 @@ function buildInitialVariableTree(
   return tree
 }
 
+/**
+ * Merges newly extracted variables additively into an existing variable tree without
+ * overwriting existing user-edited characters, custom keys, or existing foreshadowing.
+ */
+function mergeIncrementalVariables(existingVars: VariableTree, incomingVars: VariableTree): VariableTree {
+  const merged = structuredClone(existingVars)
+
+  // Position: advance chapter watermark only if incoming chapter is higher; fill empty fields only
+  if (isPlainRecord(incomingVars.position)) {
+    if (!isPlainRecord(merged.position)) {
+      merged.position = structuredClone(incomingVars.position) as JsonObject
+    } else {
+      const curPos = merged.position
+      const incPos = incomingVars.position
+      if (
+        typeof incPos.chapter === "number" &&
+        (typeof curPos.chapter !== "number" || incPos.chapter > curPos.chapter)
+      ) {
+        curPos.chapter = incPos.chapter
+      }
+      if (!asString(curPos.story_time) && asString(incPos.story_time)) {
+        curPos.story_time = incPos.story_time
+      }
+      if (!asString(curPos.scene) && asString(incPos.scene)) {
+        curPos.scene = incPos.scene
+      }
+    }
+  }
+
+  // Characters: add brand-new character entries only; NEVER overwrite existing character state
+  if (isPlainRecord(incomingVars.characters)) {
+    if (!isPlainRecord(merged.characters)) {
+      merged.characters = structuredClone(incomingVars.characters) as JsonObject
+    } else {
+      for (const [charName, charRecord] of Object.entries(incomingVars.characters)) {
+        if (!(charName in merged.characters)) {
+          merged.characters[charName] = structuredClone(charRecord)
+        }
+      }
+    }
+  }
+
+  // Foreshadowing: append only unseen items (by id or summary)
+  if (Array.isArray(incomingVars.foreshadowing)) {
+    const existingList = Array.isArray(merged.foreshadowing) ? merged.foreshadowing : []
+    const seenIds = new Set<string>()
+    const seenSummaries = new Set<string>()
+    for (const item of existingList) {
+      if (!isPlainRecord(item)) continue
+      const id = asString(item.id)
+      const summary = asString(item.summary)
+      if (id) seenIds.add(id)
+      if (summary) seenSummaries.add(summary)
+    }
+    const appended = [...existingList]
+    for (const item of incomingVars.foreshadowing) {
+      if (!isPlainRecord(item)) continue
+      const id = asString(item.id)
+      const summary = asString(item.summary)
+      if ((id && seenIds.has(id)) || (summary && seenSummaries.has(summary))) continue
+      if (id) seenIds.add(id)
+      if (summary) seenSummaries.add(summary)
+      appended.push(structuredClone(item))
+    }
+    merged.foreshadowing = appended
+  }
+
+  // Additive string-list fields
+  for (const listKey of ["long_term_constraints", "next_chapter_commitments"] as const) {
+    const incomingList = incomingVars[listKey]
+    if (!Array.isArray(incomingList)) continue
+    const existingList = Array.isArray(merged[listKey]) ? merged[listKey] : []
+    const seen = new Set(existingList.filter((item): item is string => typeof item === "string"))
+    const nextList = [...existingList]
+    for (const item of incomingList) {
+      if (typeof item === "string" && !seen.has(item)) {
+        seen.add(item)
+        nextList.push(item)
+      }
+    }
+    merged[listKey] = nextList
+  }
+
+  if (!asString(merged.writing_style) && asString(incomingVars.writing_style)) {
+    merged.writing_style = incomingVars.writing_style
+  }
+
+  // Top-level additive keys (never clobber existing keys)
+  for (const [key, value] of Object.entries(incomingVars)) {
+    if (!(key in merged)) {
+      merged[key] = structuredClone(value)
+    }
+  }
+
+  return merged
+}
+
 function writeOutlinesFromExtraction(
   targetDir: string,
   bookTitle: string,
   chapters: readonly SplitChapter[],
   extraction: ManuscriptExtractionPayload,
+  incremental = false,
 ): { readonly outlinePath: string; readonly writtenOutlineFiles: string[]; readonly outlineMap: Map<number, ExtractedChapterOutline> } {
   const outlineDir = path.join(targetDir, "大纲")
   fs.mkdirSync(outlineDir, { recursive: true })
@@ -1377,14 +1983,7 @@ function writeOutlinesFromExtraction(
     outlineMap.set(item.chapterNumber, item)
   }
 
-  const masterLines: string[] = [`# 全书大纲：《${bookTitle}》`, ""]
-  if (extraction.genre) masterLines.push(`- **题材**：${extraction.genre}`)
-  if (extraction.premise) masterLines.push(`- **核心故事核**：${extraction.premise}`)
-  if (extraction.worldOverview) masterLines.push(`- **世界观概览**：${extraction.worldOverview}`)
-  if (extraction.genre || extraction.premise || extraction.worldOverview) masterLines.push("")
-
-  masterLines.push("## 第1卷 分章大纲", "")
-
+  const chapterOutlineSections: string[] = []
   const writtenOutlineFiles: string[] = []
 
   for (const ch of chapters) {
@@ -1396,19 +1995,19 @@ function writeOutlinesFromExtraction(
     const keyEvents = extracted?.keyEvents ?? []
     const involvedChars = extracted?.characters ?? []
 
-    masterLines.push(`### 第${ch.chapterNumber}章 ${displayTitle}`)
-    masterLines.push("")
-    masterLines.push(summary)
+    chapterOutlineSections.push(`### 第${ch.chapterNumber}章 ${displayTitle}`)
+    chapterOutlineSections.push("")
+    chapterOutlineSections.push(summary)
     if (keyEvents.length > 0) {
-      masterLines.push("")
+      chapterOutlineSections.push("")
       for (const ev of keyEvents) {
-        masterLines.push(`- ${ev}`)
+        chapterOutlineSections.push(`- ${ev}`)
       }
     }
     if (involvedChars.length > 0) {
-      masterLines.push(`- 出场人物：${involvedChars.join("、")}`)
+      chapterOutlineSections.push(`- 出场人物：${involvedChars.join("、")}`)
     }
-    masterLines.push("")
+    chapterOutlineSections.push("")
 
     const chapterOutlinePath = path.join(outlineDir, `细纲_第${padChapterNumber(ch.chapterNumber)}章.md`)
     const chapterOutlineMd = [
@@ -1424,7 +2023,20 @@ function writeOutlinesFromExtraction(
   }
 
   const outlinePath = path.join(outlineDir, "大纲.md")
-  fs.writeFileSync(outlinePath, `${masterLines.join("\n").trimEnd()}\n`, "utf-8")
+  if (incremental && fs.existsSync(outlinePath)) {
+    const existingMaster = fs.readFileSync(outlinePath, "utf-8").trimEnd()
+    const appendedBlock = chapterOutlineSections.join("\n").trimEnd()
+    const combined = appendedBlock ? `${existingMaster}\n\n${appendedBlock}\n` : `${existingMaster}\n`
+    fs.writeFileSync(outlinePath, combined, "utf-8")
+  } else {
+    const masterLines: string[] = [`# 全书大纲：《${bookTitle}》`, ""]
+    if (extraction.genre) masterLines.push(`- **题材**：${extraction.genre}`)
+    if (extraction.premise) masterLines.push(`- **核心故事核**：${extraction.premise}`)
+    if (extraction.worldOverview) masterLines.push(`- **世界观概览**：${extraction.worldOverview}`)
+    if (extraction.genre || extraction.premise || extraction.worldOverview) masterLines.push("")
+    masterLines.push("## 第1卷 分章大纲", "", ...chapterOutlineSections)
+    fs.writeFileSync(outlinePath, `${masterLines.join("\n").trimEnd()}\n`, "utf-8")
+  }
   writtenOutlineFiles.unshift(outlinePath)
 
   return { outlinePath, writtenOutlineFiles, outlineMap }
@@ -1512,27 +2124,106 @@ function ensureLongWorkspaceScaffold(targetDir: string, title: string, protagoni
 }
 
 /**
- * Imports a plain-text or Markdown novel manuscript (single file or directory)
- * into an OpenTrope long-mode workspace, committing chapter snapshots and
- * optionally reverse-engineering settings, outlines, and initial variables via
- * `chapter-extractor` on the `logistics` slot.
+ * Imports a novel manuscript (`.txt`, `.md`, `.epub`, `.docx`, or directory of
+ * manuscript files) with encoding auto-detection (`UTF-8` / `UTF-16` / `GB18030`),
+ * smart idempotent incremental chapter updates, per-chapter SQLite snapshots, and
+ * optional non-destructive `chapter-extractor` reverse-engineering on the
+ * `logistics` slot.
  */
 export async function importManuscript(options: ManuscriptImportOptions): Promise<ManuscriptImportResult> {
+  if (options.fromChapter !== undefined && (!Number.isInteger(options.fromChapter) || options.fromChapter < 1)) {
+    throw new Error("Invalid --from-chapter value: expected a positive integer >= 1")
+  }
+
   const targetDir = path.resolve(options.targetDir)
   const loaded = loadAndSplitManuscriptSource({
     sourcePath: options.sourcePath,
     manuscriptContent: options.manuscriptContent,
+    manuscriptBase64: options.manuscriptBase64,
+    manuscriptFilename: options.manuscriptFilename,
     manuscriptFiles: options.manuscriptFiles,
     splitRegex: options.splitRegex,
+    encoding: options.encoding,
   })
 
   if (loaded.chapters.length === 0) {
     throw new Error("No non-empty manuscript content found to import")
   }
 
+  const existing = scanExistingWorkspaceChapters(targetDir)
+  const incremental = existing.chapters.length > 0
+
+  const skippedChapters: SkippedManuscriptChapter[] = []
+  const filteredByStart: SplitChapter[] = []
+
+  for (const ch of loaded.chapters) {
+    if (options.fromChapter !== undefined && ch.chapterNumber < options.fromChapter) {
+      const targetPath = buildChapterFilePath(targetDir, ch.chapterNumber, ch.chapterTitle)
+      skippedChapters.push({
+        chapterNumber: ch.chapterNumber,
+        chapterTitle: ch.chapterTitle,
+        relativePath: path.relative(targetDir, targetPath).split(path.sep).join("/"),
+        reason: "before_from_chapter",
+      })
+      continue
+    }
+    filteredByStart.push(ch)
+  }
+
+  const chaptersToWrite: SplitChapter[] = []
+  if (options.append === true) {
+    let nextNumber = existing.maxChapterNumber + 1
+    for (const ch of filteredByStart) {
+      chaptersToWrite.push({
+        ...ch,
+        chapterNumber: nextNumber,
+      })
+      nextNumber += 1
+    }
+  } else {
+    for (const ch of filteredByStart) {
+      const existingChapter = existing.byNumber.get(ch.chapterNumber)
+      if (existingChapter) {
+        const sameHash = hashChapterProseBody(ch.body) === existingChapter.contentHash
+        skippedChapters.push({
+          chapterNumber: ch.chapterNumber,
+          chapterTitle: ch.chapterTitle || existingChapter.chapterTitle,
+          relativePath: existingChapter.relativePath,
+          reason: sameHash ? "already_imported_identical" : "existing_chapter_preserved",
+        })
+        continue
+      }
+      chaptersToWrite.push(ch)
+    }
+  }
+
   const title = options.title?.trim() || loaded.defaultTitle || path.basename(targetDir) || "未命名书目"
   const protagonistName = options.protagonistName?.trim() || "主角"
   const initializedWorkspace = ensureLongWorkspaceScaffold(targetDir, title, protagonistName)
+  const variablesPath = path.join(targetDir, "追踪", "variables.current.json")
+
+  if (chaptersToWrite.length === 0 && !initializedWorkspace) {
+    return {
+      ok: true,
+      dir: targetDir,
+      title,
+      initializedWorkspace,
+      sourceKind: loaded.sourceKind,
+      sourceFiles: loaded.sourceFiles,
+      chapters: [],
+      skippedChapters,
+      detectedEncoding: loaded.detectedEncoding,
+      detectedFormat: loaded.detectedFormat,
+      incremental,
+      usedLlm: false,
+      reverseEngineered: false,
+      writtenCardFiles: [],
+      writtenLorebookFiles: [],
+      writtenOutlineFiles: [],
+      ...(fs.existsSync(variablesPath) ? { variablesPath } : {}),
+      warnings: [],
+    }
+  }
 
   const warnings: string[] = []
   const importedChapters: ImportedManuscriptChapter[] = []
@@ -1570,8 +2261,8 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
   let outlinePath: string | undefined
 
   try {
-    // 1. Always split, write chapters to `正文/第XXX章_标题.md`, and commit per-chapter snapshots locally
-    for (const ch of loaded.chapters) {
+    // 1. Write ONLY new chapters to `正文/第XXX章_标题.md` and commit per-chapter snapshots
+    for (const ch of chaptersToWrite) {
       const finalMd = ensureChapterHeading(ch.body, ch.chapterNumber, ch.chapterTitle)
       const chapterFilePath = buildChapterFilePath(targetDir, ch.chapterNumber, ch.chapterTitle)
       fs.mkdirSync(path.dirname(chapterFilePath), { recursive: true })
@@ -1600,11 +2291,12 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
       })
     }
 
-    // 2. Optional `chapter-extractor` reverse-engineering on `logistics` slot
-    if (options.deterministic !== true && options.chapterExtractor) {
+    // 2. Optional `chapter-extractor` reverse-engineering on `logistics` slot (ONLY newly imported chapters)
+    if (options.deterministic !== true && options.chapterExtractor && chaptersToWrite.length > 0) {
       usedLlm = true
+      const existingAssets = incremental ? collectExistingWorkspaceAssets(targetDir) : undefined
       const systemPrompt = buildChapterExtractorSystemPrompt(options.templateLoader)
-      const batches = chunkChaptersForExtraction(loaded.chapters)
+      const batches = chunkChaptersForExtraction(chaptersToWrite)
       const parsedBatches: ManuscriptExtractionPayload[] = []
 
       for (let idx = 0; idx < batches.length; idx += 1) {
@@ -1614,6 +2306,12 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
           batchIndex: idx,
           totalBatches: batches.length,
           chapters: batches[idx],
+          ...(existingAssets
+            ? {
+                existingCharacterNames: existingAssets.characterNames,
+                existingLorebookKeys: existingAssets.lorebookKeys,
+              }
+            : {}),
         })
         try {
           const rawResponse = await options.chapterExtractor(prompt, systemPrompt)
@@ -1635,14 +2333,21 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
           title,
           merged,
           options.protagonistName,
+          existingAssets,
         )
         writtenCardFiles = projected.cardFiles
         writtenLorebookFiles = projected.lorebookFiles
 
-        const outlines = writeOutlinesFromExtraction(targetDir, title, loaded.chapters, merged)
+        const outlines = writeOutlinesFromExtraction(
+          targetDir,
+          title,
+          chaptersToWrite,
+          merged,
+          incremental,
+        )
         outlinePath = outlines.outlinePath
         writtenOutlineFiles = outlines.writtenOutlineFiles
-        for (const ch of loaded.chapters) {
+        for (const ch of chaptersToWrite) {
           const chOutline = path.join(targetDir, "大纲", `细纲_第${padChapterNumber(ch.chapterNumber)}章.md`)
           if (fs.existsSync(chOutline)) {
             outlinePathsByChapter.set(ch.chapterNumber, chOutline)
@@ -1664,17 +2369,26 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
           })
         }
 
-        const initialVarTree = buildInitialVariableTree(merged, loaded.chapters, options.protagonistName)
-        if (initializedWorkspace) {
-          const rootSnap = store.getRootSnapshot(MAIN_BRANCH_ID)
-          if (rootSnap) {
-            store.updateSnapshotRecord(rootSnap.id, { variables: initialVarTree })
+        const extractedVarTree = buildInitialVariableTree(merged, chaptersToWrite, options.protagonistName)
+        if (incremental) {
+          const currentHeadVars = store.getBranchHead(MAIN_BRANCH_ID).variables
+          const mergedVars = mergeIncrementalVariables(currentHeadVars, extractedVarTree)
+          store.commitVariableCheckpoint(MAIN_BRANCH_ID, {
+            title: "Incremental manuscript import variable merge",
+            variables: mergedVars,
+          })
+        } else {
+          if (initializedWorkspace) {
+            const rootSnap = store.getRootSnapshot(MAIN_BRANCH_ID)
+            if (rootSnap) {
+              store.updateSnapshotRecord(rootSnap.id, { variables: extractedVarTree })
+            }
           }
+          store.commitVariableCheckpoint(MAIN_BRANCH_ID, {
+            title: "Manuscript reverse-engineering initial variables",
+            variables: extractedVarTree,
+          })
         }
-        store.commitVariableCheckpoint(MAIN_BRANCH_ID, {
-          title: "Manuscript reverse-engineering initial variables",
-          variables: initialVarTree,
-        })
         reverseEngineered = true
       }
     }
@@ -1689,8 +2403,6 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
     return chOutlinePath ? { ...ch, outlinePath: chOutlinePath } : ch
   })
 
-  const variablesPath = path.join(targetDir, "追踪", "variables.current.json")
-
   return {
     ok: true,
     dir: targetDir,
@@ -1699,6 +2411,10 @@ export async function importManuscript(options: ManuscriptImportOptions): Promis
     sourceKind: loaded.sourceKind,
     sourceFiles: loaded.sourceFiles,
     chapters: finalChapters,
+    skippedChapters,
+    detectedEncoding: loaded.detectedEncoding,
+    detectedFormat: loaded.detectedFormat,
+    incremental,
     usedLlm,
     ...(usedLlm && options.resolvedModel ? { resolvedModel: options.resolvedModel } : {}),
     reverseEngineered,

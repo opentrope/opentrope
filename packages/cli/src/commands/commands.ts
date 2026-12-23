@@ -840,11 +840,11 @@ const Root = Spec.make(cliName, {
     }),
     Spec.make("import-manuscript", {
       description:
-        "Import a plain-text or Markdown novel manuscript (file or directory) into chapters and optionally reverse-engineer settings",
+        "Import a novel manuscript (.txt/.md/.epub/.docx file or directory) into chapters with encoding auto-detection and incremental updates",
       globalFlags: ServerFlags,
       params: {
         source: Argument.String("file-or-dir").pipe(
-          Argument.withDescription("Path to a .txt/.md manuscript file or directory of chapter files"),
+          Argument.withDescription("Path to a .txt/.md/.epub/.docx manuscript file or directory of chapter files"),
         ),
         dir: Flag.String("dir").pipe(
           Flag.withDescription("Target book workspace directory (defaults to current working directory)"),
@@ -856,6 +856,19 @@ const Root = Spec.make(cliName, {
         ),
         splitRegex: Flag.String("split-regex").pipe(
           Flag.withDescription("Custom regular expression pattern for chapter heading lines"),
+          Flag.optional,
+        ),
+        encoding: Flag.Literals("encoding", ["auto", "utf-8", "gb18030"]).pipe(
+          Flag.withDescription("Text encoding for .txt/.md files: auto (UTF-8/UTF-16/GB18030), utf-8, or gb18030"),
+          Flag.withDefault("auto"),
+        ),
+        append: Flag.Boolean("append").pipe(
+          Flag.withDescription("Append imported chapters starting after the highest existing chapter number"),
+          Flag.withDefault(false),
+        ),
+        fromChapter: Flag.Int("from-chapter").pipe(
+          Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+          Flag.withDescription("Start importing from chapter number N onward (1-based)"),
           Flag.optional,
         ),
         deterministic: Flag.Boolean("deterministic").pipe(

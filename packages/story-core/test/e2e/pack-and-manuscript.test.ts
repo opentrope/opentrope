@@ -9,7 +9,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { MAIN_BRANCH_ID, StoryStateStore, SummaryEngine, type VariableTree } from "@opentrope/story-state"
-import { packWorkspace, unpackWorkspace } from "../../src/index.ts"
+import { createZipArchive, packWorkspace, unpackWorkspace } from "../../src/index.ts"
 import { startMockThreeProtocolGateway, type RunningMockGateway } from "./mock-provider.ts"
 import { loadCoreOpenTrope, startRealOpenTropeHttpServer, type RunningOpenTropeServer } from "./runtime-loader.ts"
 
@@ -433,5 +433,84 @@ describe("OpenTrope Alpha.4 E2E: pack/unpack --full & import-manuscript reverse-
     } finally {
       await adapter.dispose()
     }
+  })
+
+  test("E2E: import-manuscript over HTTP accepts base64 .epub upload and incremental GB18030 --append", async () => {
+    const core = await loadCoreOpenTrope()
+    const workspaceDir = makeTempDir("e2e-ms-multi-ws-")
+    const encoder = new TextEncoder()
+
+    const epubBytes = createZipArchive([
+      { name: "mimetype", data: encoder.encode("application/epub+zip") },
+      {
+        name: "META-INF/container.xml",
+        data: encoder.encode(
+          `<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+        ),
+      },
+      {
+        name: "OEBPS/content.opf",
+        data: encoder.encode(
+          `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>霜雪录</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`,
+        ),
+      },
+      {
+        name: "OEBPS/c1.xhtml",
+        data: encoder.encode(`<html><body><h1>第一章 初雪</h1><p>雪落青瓦，万籁俱寂。</p></body></html>`),
+      },
+    ])
+
+    // GB18030 bytes for "第一章 踏雪寻梅\r\n寒风凛冽，梅香暗动。\r\n"
+    const gbkBytes = new Uint8Array([
+      0xb5, 0xda, 0xd2, 0xbb, 0xd5, 0xc2, 0x20, 0xcc, 0xa4, 0xd1, 0xa9, 0xd1, 0xb0, 0xc3, 0xb7, 0x0d, 0x0a,
+      0xba, 0xae, 0xb7, 0xe7, 0xc1, 0xdd, 0xd9, 0xfd, 0xa3, 0xac, 0xc3, 0xb7, 0xcf, 0xe3, 0xb0, 0xb5, 0xb6, 0xaf, 0xa1, 0xa3, 0x0d, 0x0a,
+    ])
+
+    const server = await startRealOpenTropeHttpServer()
+    runningServers.push(server)
+    const client = core.createOpenTropeClient({ baseUrl: server.url, defaultDir: workspaceDir })
+
+    const epubRes = (await client.importManuscript({
+      dir: workspaceDir,
+      manuscriptBase64: Buffer.from(epubBytes).toString("base64"),
+      manuscriptFilename: "frost.epub",
+      deterministic: true,
+    })) as {
+      ok: boolean
+      title: string
+      detectedFormat?: string
+      incremental?: boolean
+      chapters: Array<{ chapterNumber: number; relativePath: string }>
+    }
+
+    expect(epubRes.ok).toBe(true)
+    expect(epubRes.title).toBe("霜雪录")
+    expect(epubRes.detectedFormat).toBe("epub")
+    expect(epubRes.incremental).toBe(false)
+    expect(epubRes.chapters).toHaveLength(1)
+    expect(epubRes.chapters[0].relativePath).toBe("正文/第001章_初雪.md")
+
+    const appendRes = (await client.importManuscript({
+      dir: workspaceDir,
+      manuscriptBase64: Buffer.from(gbkBytes).toString("base64"),
+      manuscriptFilename: "bonus-gbk.txt",
+      append: true,
+      deterministic: true,
+    })) as {
+      ok: boolean
+      detectedFormat?: string
+      detectedEncoding?: string
+      incremental?: boolean
+      chapters: Array<{ chapterNumber: number; relativePath: string }>
+    }
+
+    expect(appendRes.ok).toBe(true)
+    expect(appendRes.detectedFormat).toBe("txt")
+    expect(appendRes.detectedEncoding).toBe("gb18030")
+    expect(appendRes.incremental).toBe(true)
+    expect(appendRes.chapters).toHaveLength(1)
+    expect(appendRes.chapters[0].chapterNumber).toBe(2)
+    expect(appendRes.chapters[0].relativePath).toBe("正文/第002章_踏雪寻梅.md")
+    expect(fs.readFileSync(path.join(workspaceDir, "正文", "第002章_踏雪寻梅.md"), "utf-8")).toContain("寒风凛冽，梅香暗动。")
   })
 })
