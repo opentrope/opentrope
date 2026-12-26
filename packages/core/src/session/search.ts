@@ -200,9 +200,11 @@ const searchSessions = Effect.fnUntraced(function* (
   db: DatabaseService,
   input: SearchInput & { readonly query: string },
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
-  const folded = SessionSearchIndex.foldText(input.query)
-  const fallback = plainOrQuery(folded)
-  if (!fallback) return { results: [] }
+  // SQLite's FTS5 MATCH parser truncates at NUL mid-quote, leaving quoted terms unterminated.
+  const query = input.query.replaceAll("\0", " ")
+  const folded = SessionSearchIndex.foldText(query)
+  const queryTerms = plainTerms(folded)
+  if (queryTerms.length === 0) return { results: [] }
 
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
@@ -223,12 +225,13 @@ const searchSessions = Effect.fnUntraced(function* (
       ORDER BY score
       LIMIT ${hitLimit}
     `)
-
-  const raw = hasFtsSyntax(folded) ? folded : fallback
+  const explicit = hasFtsSyntax(folded)
+  const raw = explicit ? folded : queryTerms.join(" AND ")
   const hits = yield* runMatch(raw).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
-      if (raw !== fallback) {
+      const fallback = queryTerms.join(" OR ")
+      if (explicit && raw !== fallback) {
         return runMatch(fallback).pipe(
           Effect.catch((retryError) => {
             if (!SessionSearchIndex.isQueryError(retryError)) return Effect.die(retryError)
@@ -275,7 +278,7 @@ const searchSessions = Effect.fnUntraced(function* (
   const messageMap = new Map(
     (yield* decodeWindowRows(db, messageRows)).map((decoded) => [decoded.row.id, decoded] as const),
   )
-  const terms = parseSnippetTerms(input.query)
+  const terms = parseSnippetTerms(query)
 
   const results: SearchResult[] = []
   for (const [sessionID, sources] of grouped) {
@@ -583,8 +586,14 @@ function sessionConditions(input: {
   if (input.projectID) conditions.push(eq(SessionTable.project_id, input.projectID))
   if (input.directory) {
     const dir = normalizeDir(input.directory)
-    const prefix = dir === "/" ? "/%" : `${escapeLike(dir)}/%`
-    conditions.push(sql`(${SessionTable.directory} = ${dir} OR ${SessionTable.directory} LIKE ${prefix} ESCAPE '\\')`)
+    const base = dir === "/" ? "" : dir
+    // '0' (0x30) immediately follows '/' (0x2F) in SQLite's default BINARY collation, matching the
+    // exact `${base}/` prefix without LIKE's wildcard escaping, ASCII case folding, or 50-byte limit
+    // on Durable Objects (and keeping the predicate usable by an index on directory). Use raw sql
+    // bindings so directoryColumn.toDriver does not reject synthetic bounds like "0" or "C:0".
+    conditions.push(
+      sql`(${SessionTable.directory} = ${dir} OR (${SessionTable.directory} >= ${`${base}/`} AND ${SessionTable.directory} < ${`${base}0`}))`,
+    )
   }
   if (!input.subagents) conditions.push(isNull(SessionTable.parent_id))
   return conditions
@@ -595,21 +604,16 @@ function normalizeDir(directory: string) {
   return slashed || "/"
 }
 
-function escapeLike(value: string) {
-  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")
-}
-
 function hasFtsSyntax(query: string) {
   return /["*]|\b(?:AND|OR|NOT)\b/.test(query)
 }
 
-function plainOrQuery(folded: string) {
-  const terms = folded.split(/\s+/).flatMap((raw) => {
+function plainTerms(folded: string) {
+  return folded.split(/\s+/).flatMap((raw) => {
     const cleaned = raw.replaceAll('"', "")
     if (!/[\p{L}\p{N}]/u.test(cleaned)) return []
     return [`"${cleaned}"`]
   })
-  return terms.length > 0 ? terms.join(" OR ") : undefined
 }
 
 /**

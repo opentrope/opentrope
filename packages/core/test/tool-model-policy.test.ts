@@ -51,7 +51,7 @@ describe("modelTools", () => {
     for (const model of [makeModel("openai", "gpt-5"), makeModel("azure", "dep", { modelID: Model.ID.make("gpt-6") })])
       expect(policy(model)).toEqual({
         direct: [],
-        hidden: ["edit", "glob", "grep", "webfetch", "write"],
+        hidden: ["edit", "glob", "grep", "write"],
       })
   })
 
@@ -63,7 +63,7 @@ describe("modelTools", () => {
     ])
       expect(policy(model)).toEqual({
         direct: [],
-        hidden: ["glob", "grep", "patch", "webfetch"],
+        hidden: ["glob", "grep", "patch"],
       })
   })
 
@@ -77,7 +77,7 @@ describe("modelTools", () => {
     ])
       expect(policy(model)).toEqual({
         direct: [],
-        hidden: ["glob", "grep", "patch", "webfetch"],
+        hidden: ["glob", "grep", "patch"],
       })
   })
 
@@ -92,11 +92,11 @@ describe("modelTools", () => {
   test("handles absent models when fullCodeMode is on, hiding websearch when unavailable", () => {
     expect(policy(undefined, true, true)).toEqual({
       direct: [],
-      hidden: ["glob", "grep", "webfetch"],
+      hidden: ["glob", "grep"],
     })
     expect(policy(undefined, false, true)).toEqual({
       direct: [],
-      hidden: ["glob", "grep", "webfetch", "websearch"],
+      hidden: ["glob", "grep", "websearch"],
     })
   })
 })
@@ -170,7 +170,7 @@ const setupContext = Effect.gen(function* () {
     editor.add({ id: WebSearch.ID.make("exa"), name: "Exa", execute: () => Effect.succeed([]) }),
   )
   yield* registry.transform((editor) => {
-    for (const name of ["read", "glob", "grep", "webfetch", "websearch", "shell"]) {
+    for (const name of ["read", "glob", "grep", "websearch", "shell"]) {
       const variant = name === "read" || name === "shell"
       editor.add({
         name,
@@ -220,7 +220,7 @@ describe("SessionContext.select model tool policy", () => {
     Effect.gen(function* () {
       const { select } = yield* setupContext
       expect(names(yield* select("openai", "gpt-5")).join(",")).toBe(
-        "glob,grep,patch,read,shell,webfetch,websearch,execute",
+        "glob,grep,patch,read,shell,websearch,execute",
       )
     }),
   )
@@ -261,12 +261,12 @@ describe("SessionContext.select model tool policy", () => {
         const directInstructions = (yield* readInitial(gptDirect.instructions)).text
         expect(directInstructions).toContain("Alpha docs")
         expect(directInstructions).not.toContain("through `execute`")
-        // Without `execute`, as for the explore agent, the search and fetch tools stay direct.
-        for (const name of ["glob", "grep", "webfetch"]) expect(names(gptDirect)).toContain(name)
+        // Without `execute`, the search tools stay direct.
+        for (const name of ["glob", "grep"]) expect(names(gptDirect)).toContain(name)
         const deepseekDirect = yield* select("deepseek", "deepseek-reasoner", [
           { action: "execute", resource: "*", effect: "deny" },
         ])
-        for (const name of ["glob", "grep", "webfetch"]) expect(names(deepseekDirect)).toContain(name)
+        for (const name of ["glob", "grep"]) expect(names(deepseekDirect)).toContain(name)
 
         const claude = yield* select("anthropic", "claude-sonnet-4-5")
         expect(names(claude)).toEqual(["execute"])

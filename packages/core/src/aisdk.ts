@@ -881,7 +881,10 @@ function streamPartEvents(
         StreamEvent.toolResult({
           id: event.toolCallId,
           name: event.toolName,
-          result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
+          result: ToolResultValue.make(
+            event.result,
+            event.isError ? "error" : typeof event.result === "string" ? "text" : "json",
+          ),
           providerExecuted: true,
           native: nativeMetadata(event.providerMetadata),
         }),

@@ -166,6 +166,25 @@ describe("Google Interactions", () => {
     }),
   )
 
+  it.effect("omits native metadata for unsigned thought and function_call steps", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "thought", summary: [{ type: "text", text: "Plan." }] } },
+        { event_type: "step.stop", index: 0 },
+        {
+          event_type: "step.start",
+          index: 1,
+          step: { type: "function_call", id: "call_1", name: "lookup", arguments: { query: "weather" } },
+        },
+        { event_type: "step.stop", index: 1 },
+        { event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } },
+      )
+
+      expect(response.message.content.map((part) => part.type)).toEqual(["reasoning", "tool-call"])
+      for (const part of response.message.content) expect(Object.hasOwn(part, "native")).toBe(false)
+    }),
+  )
+
   it.effect("marks malformed and unexpected tool-call failures as retryable incomplete streams", () =>
     Effect.gen(function* () {
       const codes = ["malformed_function_call", "malformed_tool_call", "unexpected_tool_call", "malformed_response"]

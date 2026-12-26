@@ -158,7 +158,7 @@ describe("SessionSearch", () => {
   )
 
   it.effect(
-    "ranks OR matches across titles and messages, caps 3 hits per session, and handles FTS syntax fallback",
+    "matches all words by default, caps 3 hits per session, and handles FTS syntax fallback",
     () =>
       Effect.gen(function* () {
         const { search, addSession, addMessages, buildIndex } = yield* setup
@@ -176,11 +176,19 @@ describe("SessionSearch", () => {
         ])
         yield* buildIndex
 
-        const ranked = yield* search.search({ query: "walrus migration" })
+        // Plain multi-word queries require all terms in the same title or message.
+        const allWords = yield* search.search({ query: "walrus migration" })
+        expect(allWords.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        expect(allWords.results?.[0]?.matches).toHaveLength(1)
+        expect(allWords.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
+        expect(allWords.results?.[0]?.matches[0]?.messageID).toBeUndefined()
+        expect(yield* search.search({ query: "walrus nonexistent" })).toEqual({ results: [] })
+
+        // Explicit OR matches any term, ranks title first, and caps 3 hits per session.
+        const ranked = yield* search.search({ query: "walrus OR migration" })
         expect(ranked.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
         expect(ranked.results?.[0]?.matches.length).toBe(3)
         expect(ranked.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
-        expect(ranked.results?.[0]?.matches[0]?.messageID).toBeUndefined()
 
         // Explicit phrase & prefix syntax work.
         const phrase = yield* search.search({ query: '"walrus migration"' })
@@ -194,6 +202,13 @@ describe("SessionSearch", () => {
 
         // Punctuation-only query returns empty without error.
         expect(yield* search.search({ query: "  --  " })).toEqual({ results: [] })
+
+        // NUL bytes act as separators instead of truncating FTS5 MATCH mid-quote.
+        const nulPlain = yield* search.search({ query: "walrus\0migration" })
+        expect(nulPlain.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        const nulQuoted = yield* search.search({ query: '"walrus\0"' })
+        expect(nulQuoted.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
+        expect(yield* search.search({ query: "\0" })).toEqual({ results: [] })
       }),
   )
 
@@ -281,6 +296,78 @@ describe("SessionSearch", () => {
       // sessionID restricts to one session (even a child).
       const scoped = yield* search.search({ query: "narwhal", sessionID: ses("child") })
       expect(scoped.results?.map((r) => r.sessionID)).toEqual([ses("child")])
+    }),
+  )
+
+  it.effect("matches exact directories and descendants across POSIX, Unicode, long, and Windows paths", () =>
+    Effect.gen(function* () {
+      const { search, addSession, buildIndex } = yield* setup
+      // 79 bytes, well past Durable Objects SQLite's 50-byte LIKE pattern limit.
+      const longDir = "/home/dev/.local/share/opentrope/worktree/abc123/feature-directory-prefix-search"
+      const posix = [
+        { id: "root", directory: "/" },
+        { id: "app", directory: "/work/app" },
+        { id: "app-sub", directory: "/work/app/pkg" },
+        { id: "app-dash", directory: "/work/app-2" },
+        { id: "app-dot", directory: "/work/app.bak" },
+        { id: "app-zero", directory: "/work/app0" },
+        { id: "app-under", directory: "/work/app_2" },
+        { id: "app-upper", directory: "/Work/App" },
+        { id: "app-upper-sub", directory: "/Work/App/pkg" },
+        { id: "wild", directory: "/work/my_app%1" },
+        { id: "wild-sub", directory: "/work/my_app%1/pkg" },
+        { id: "wild-other", directory: "/work/myXappY1/pkg" },
+        { id: "unicode-sub", directory: "/work/café/🚀/pkg" },
+        { id: "unicode-sib", directory: "/work/café/🚀0" },
+        { id: "long", directory: longDir },
+        { id: "long-sub", directory: `${longDir}/packages/core` },
+        { id: "long-sib", directory: `${longDir}-2` },
+      ]
+      // directoryColumn stores Windows paths with forward slashes.
+      const winDrives = [
+        { id: "win-root", directory: "C:/" },
+        { id: "win-app", directory: "C:/Users/dev/app" },
+        { id: "win-sub", directory: "C:/Users/dev/app/pkg" },
+        { id: "win-sib", directory: "C:/Users/dev/app0" },
+        { id: "win-other", directory: "D:/other" },
+      ]
+      const unc = [
+        { id: "unc-sub", directory: "//server/share/repo/pkg" },
+        { id: "unc-sib", directory: "//server/share/repo0" },
+      ]
+      yield* Effect.forEach([...posix, ...winDrives, ...unc], (entry) =>
+        addSession({ id: entry.id, title: "Narwhal", directory: entry.directory }),
+      )
+      yield* buildIndex
+
+      const expectMatches = (directory: string, expected: string[]) =>
+        Effect.gen(function* () {
+          const want = expected.map(ses).toSorted()
+          const listed = yield* search.search({ directory, limit: 100 })
+          expect(listed.sessions?.map((item) => item.sessionID).toSorted()).toEqual(want)
+          const found = yield* search.search({ query: "narwhal", directory, limit: 20 })
+          expect(found.results?.map((item) => item.sessionID).toSorted()).toEqual(want)
+        })
+
+      yield* expectMatches("/work/app", ["app", "app-sub"])
+      yield* expectMatches("/work/app/", ["app", "app-sub"])
+      yield* expectMatches("/work/my_app%1", ["wild", "wild-sub"])
+      yield* expectMatches("/work/café/🚀", ["unicode-sub"])
+      yield* expectMatches(longDir, ["long", "long-sub"])
+      yield* expectMatches("C:\\Users\\dev\\app\\", ["win-app", "win-sub"])
+      yield* expectMatches("C:\\", ["win-root", "win-app", "win-sub", "win-sib"])
+      yield* expectMatches("\\\\server\\share\\repo", ["unc-sub"])
+
+      const posixIDs = posix.map((entry) => ses(entry.id))
+      for (const directory of ["/", "///"]) {
+        const listed = (yield* search.search({ directory, limit: 100 })).sessions?.map((item) => item.sessionID) ?? []
+        const found =
+          (yield* search.search({ query: "narwhal", directory, limit: 20 })).results?.map((item) => item.sessionID) ?? []
+        for (const ids of [listed, found]) {
+          expect(ids).toEqual(expect.arrayContaining(posixIDs))
+          for (const entry of winDrives) expect(ids).not.toContain(ses(entry.id))
+        }
+      }
     }),
   )
 

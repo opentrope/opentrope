@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
 import { estimateCost } from "../src/cost.js"
-import { Usage, type Cost } from "../src/schema/index.js"
+import { ai, LanguageModel, Usage, type Cost } from "../src/effect.js"
+import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
+import { Auth } from "../src/route/auth.js"
+import { it } from "./lib/effect.js"
+import { fixedResponse } from "./lib/http.js"
+import { sseEvents } from "./lib/sse.js"
 
 const cases: ReadonlyArray<readonly [name: string, cost: Cost, usage: Usage, usd: number]> = [
   [
@@ -87,4 +93,67 @@ describe("estimateCost", () => {
       estimateCost(cost, usage, { context: usage.inputTokens, serviceTier: "priority", batch: false }),
     ).toBeCloseTo(usd, 12)
   })
+})
+
+describe("estimateCost http.body overlay", () => {
+  const api = AnthropicMessages.api.with({
+    baseURL: "https://api.anthropic.test/v1/",
+    auth: Auth.header("x-api-key", "test"),
+    metadataKey: "anthropic",
+  })
+  const cost: Cost = {
+    text: { input: { price: 3 }, output: { price: 15 } },
+    multipliers: [
+      { when: { serviceTier: { equals: "priority" } }, factor: 2 },
+      { when: { serviceTier: { equals: "fast" } }, factor: 6 },
+    ],
+  }
+  const reply = sseEvents(
+    { type: "message_start", message: { usage: { input_tokens: 1_000_000 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 0 } },
+    { type: "message_stop" },
+  )
+  const run = (input: {
+    readonly modelBody?: Record<string, unknown>
+    readonly native?: Record<string, unknown>
+    readonly body?: Record<string, unknown>
+  }) =>
+    ai
+      .generate({
+        model: LanguageModel.make({
+          id: "claude-sonnet-4-5",
+          provider: "anthropic",
+          api,
+          cost,
+          options: input.modelBody === undefined ? undefined : { http: { body: input.modelBody } },
+        }),
+        prompt: "Say hi.",
+        native: input.native,
+        http: input.body === undefined ? undefined : { body: input.body },
+      })
+      .pipe(
+        Effect.provide(fixedResponse(reply)),
+        Effect.map((response) => response.usage?.cost?.usd),
+      )
+
+  it.effect("prices service_tier and speed from merged http.body overlays", () =>
+    Effect.gen(function* () {
+      expect(yield* run({ body: { service_tier: "priority" } })).toBeCloseTo(6, 9)
+      expect(yield* run({ body: { speed: "fast" } })).toBeCloseTo(18, 9)
+      expect(yield* run({ native: { service_tier: "priority" }, body: { service_tier: "standard_only" } })).toBeCloseTo(
+        3,
+        9,
+      )
+      expect(yield* run({ native: { service_tier: "priority" }, body: { service_tier: null } })).toBeCloseTo(3, 9)
+      expect(yield* run({ native: { service_tier: "priority" }, body: { service_tier: undefined } })).toBeCloseTo(6, 9)
+      expect(yield* run({ native: { speed: "fast" }, body: { speed: "standard" } })).toBeCloseTo(3, 9)
+      expect(yield* run({ modelBody: { service_tier: "priority" } })).toBeCloseTo(6, 9)
+      expect(
+        yield* run({ modelBody: { service_tier: "priority" }, body: { service_tier: "standard_only" } }),
+      ).toBeCloseTo(3, 9)
+    }),
+  )
 })

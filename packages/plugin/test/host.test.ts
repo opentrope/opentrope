@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -256,5 +256,86 @@ describe("Host.resolve", () => {
       rpc: undefined,
       gui: undefined,
     })
+  })
+
+  it("resolves fresh entrypoints when a symlinked local directory is retargeted", async () => {
+    const linkType = process.platform === "win32" ? "junction" : "dir"
+    await using root = await fixture({})
+    await using v1 = await fixture({ "index.ts": source, "tui.tsx": source, "gui-experimental.cjs": source })
+    await using v2 = await fixture({ "server.ts": source, "tui.tsx": source, "gui-experimental.cjs": source })
+    const link = path.join(root.target.directory, "demo")
+
+    await symlink(v1.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v1.url("index.ts"),
+      tui: v1.url("tui.tsx"),
+      rpc: undefined,
+      gui: v1.url("gui-experimental.cjs"),
+    })
+
+    await unlink(link)
+    await symlink(v2.target.directory, link, linkType)
+    await rm(v1.target.directory, { recursive: true, force: true })
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v2.url("server.ts"),
+      tui: v2.url("tui.tsx"),
+      rpc: undefined,
+      gui: v2.url("gui-experimental.cjs"),
+    })
+  })
+
+  it("resolves fresh package.json exports when a symlinked directory is retargeted", async () => {
+    const linkType = process.platform === "win32" ? "junction" : "dir"
+    await using root = await fixture({})
+    await using v1 = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-retarget",
+        exports: { ".": "./dist/v1.js", "./tui": "./dist/tui-v1.js", "./gui-experimental": "./dist/gui-v1.cjs" },
+      }),
+      "dist/v1.js": source,
+      "dist/tui-v1.js": source,
+      "dist/gui-v1.cjs": source,
+    })
+    await using v2 = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-retarget",
+        exports: { ".": "./dist/v2.js", "./tui": "./dist/tui-v2.js", "./gui-experimental": "./dist/gui-v2.cjs" },
+      }),
+      "dist/v2.js": source,
+      "dist/tui-v2.js": source,
+      "dist/gui-v2.cjs": source,
+    })
+    const link = path.join(root.target.directory, "demo")
+
+    await symlink(v1.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v1.url("dist/v1.js"),
+      tui: v1.url("dist/tui-v1.js"),
+      rpc: undefined,
+      gui: v1.url("dist/gui-v1.cjs"),
+    })
+
+    await unlink(link)
+    await symlink(v2.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v2.url("dist/v2.js"),
+      tui: v2.url("dist/tui-v2.js"),
+      rpc: undefined,
+      gui: v2.url("dist/gui-v2.cjs"),
+    })
+  })
+
+  it("keeps resolving a symlinked node_modules package without exports", async () => {
+    const linkType = process.platform === "win32" ? "junction" : "dir"
+    await using root = await fixture({})
+    await using plugin = await fixture({
+      "package.json": JSON.stringify({ name, main: "lib/backend.js" }),
+      "lib/backend.js": source,
+    })
+    const link = path.join(root.target.directory, "node_modules", name)
+    await mkdir(path.dirname(link), { recursive: true })
+    await symlink(plugin.target.directory, link, linkType)
+
+    assert.equal(Host.resolve({ directory: link, name }).server, plugin.url("lib/backend.js"))
   })
 })
