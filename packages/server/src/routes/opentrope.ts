@@ -39,6 +39,20 @@ import {
   deleteConfiguredPresetBinding,
   getOpenTropeSettings,
   updateOpenTropeSettings,
+  getManuscriptFile,
+  saveManuscriptFile,
+  restoreManuscriptHistory,
+  checkManuscriptContent,
+  listWorkspaceAssets,
+  getCardAsset,
+  saveCardAsset,
+  deleteCardAsset,
+  getLorebookAsset,
+  saveLorebookAsset,
+  deleteLorebookAsset,
+  validateWorkspaceAsset,
+  type DeleteCardAssetRequest,
+  type DeleteLorebookAssetRequest,
   type DistillFloorsRequest,
   type ExportCardRequest,
   type ForkBranchRequest,
@@ -47,13 +61,18 @@ import {
   type ImportManuscriptRequest,
   type ImportPresetRequest,
   type InitWorkspaceRequest,
+  type ManuscriptCheckRequest,
   type MergeBranchRequest,
   type MigratePlaintextProvidersRequest,
   type OpenTropeSseEvent,
   type PackWorkspaceRequest,
   type PatchVariablesRequest,
   type PolishFloorsRequest,
+  type RestoreManuscriptHistoryRequest,
   type RollbackBranchRequest,
+  type SaveCardAssetRequest,
+  type SaveLorebookAssetRequest,
+  type SaveManuscriptFileRequest,
   type SetStoryModeRequest,
   type SwipeFloorRequest,
   type SwitchBranchRequest,
@@ -66,6 +85,7 @@ import {
   type UpsertPresetBindingRequest,
   type DeletePresetBindingRequest,
   type UpdateConfigSettingsRequest,
+  type ValidateAssetRequest,
 } from "@opencode/core/opentrope"
 import { Integration } from "@opencode/schema/integration"
 import { Effect, Option, Queue, Stream } from "effect"
@@ -120,6 +140,18 @@ export {
   deleteConfiguredPresetBinding,
   getOpenTropeSettings,
   updateOpenTropeSettings,
+  getManuscriptFile,
+  saveManuscriptFile,
+  restoreManuscriptHistory,
+  checkManuscriptContent,
+  listWorkspaceAssets,
+  getCardAsset,
+  saveCardAsset,
+  deleteCardAsset,
+  getLorebookAsset,
+  saveLorebookAsset,
+  deleteLorebookAsset,
+  validateWorkspaceAsset,
   type OpenTropeBookFormat,
   type OverlayProfileMode,
   type JsonPatchOperationDto,
@@ -218,6 +250,44 @@ export {
   type OpenTropeSettingsDto,
   type ConfigSettingsResponse,
   type UpdateConfigSettingsRequest,
+  type ManuscriptStatsDto,
+  type ManuscriptOutlineOptionDto,
+  type ManuscriptHistoryEntryDto,
+  type GetManuscriptFileResponse,
+  type SaveManuscriptFileRequest,
+  type SaveManuscriptFileSuccessResponse,
+  type SaveManuscriptFileConflictResponse,
+  type SaveManuscriptFileResponse,
+  type RestoreManuscriptHistoryRequest,
+  type RestoreManuscriptHistoryResponse,
+  type ManuscriptDiagnosticSourceDto,
+  type ManuscriptDiagnosticSeverityDto,
+  type ManuscriptDiagnosticDto,
+  type ManuscriptCheckRequest,
+  type ManuscriptCheckResponse,
+  type WorkspaceAssetKindDto,
+  type WorkspaceAssetSummaryDto,
+  type WorkspaceAssetsResponse,
+  type CardRegexScriptDto,
+  type LorebookEntryDto,
+  type LorebookDocumentDto,
+  type CardDocumentDto,
+  type GetCardAssetResponse,
+  type SaveCardAssetRequest,
+  type SaveCardAssetResponse,
+  type DeleteCardAssetRequest,
+  type DeleteCardAssetResponse,
+  type GetLorebookAssetResponse,
+  type SaveLorebookAssetRequest,
+  type SaveLorebookAssetResponse,
+  type DeleteLorebookAssetRequest,
+  type DeleteLorebookAssetResponse,
+  type ValidateRegexAssetRequest,
+  type ValidateEjsAssetRequest,
+  type ValidateAssetRequest,
+  type ValidateRegexAssetResponse,
+  type ValidateEjsAssetResponse,
+  type ValidateAssetResponse,
   type OpenTropeSseEventType,
   type OpenTropeSseEvent,
   type OpenTropeErrorBody,
@@ -245,7 +315,9 @@ function formatSseFrame(event: OpenTropeSseEvent): string {
 function errorStatusCode(error: unknown): number {
   const msg = error instanceof Error ? error.message : String(error)
   if (/not found/i.test(msg)) return 404
-  if (/requires|must provide|invalid|cannot|empty/i.test(msg)) return 400
+  if (/requires|must provide|must reside|must end|must not|invalid|cannot|empty|escapes|not allowed|disallowed|exceeds|unsupported/i.test(msg)) {
+    return 400
+  }
   return 500
 }
 
@@ -306,7 +378,11 @@ function jsonBodyRoute<Req extends { readonly dir?: string }, Res>(
         Effect.catch((err) => Effect.succeed({ ok: false as const, error: err })),
       )
       if (!result.ok) return errorJsonResponse(result.error)
-      return HttpServerResponse.jsonUnsafe(result.data)
+      const data = result.data
+      if (data && typeof data === "object" && (data as { conflict?: unknown }).conflict === true) {
+        return HttpServerResponse.jsonUnsafe(data, { status: 409 })
+      }
+      return HttpServerResponse.jsonUnsafe(data)
     }),
   )
 }
@@ -333,7 +409,11 @@ function jsonGetRoute<Res>(
         Effect.catch((err) => Effect.succeed({ ok: false as const, error: err })),
       )
       if (!result.ok) return errorJsonResponse(result.error)
-      return HttpServerResponse.jsonUnsafe(result.data)
+      const data = result.data
+      if (data && typeof data === "object" && (data as { conflict?: unknown }).conflict === true) {
+        return HttpServerResponse.jsonUnsafe(data, { status: 409 })
+      }
+      return HttpServerResponse.jsonUnsafe(data)
     }),
   )
 }
@@ -564,6 +644,96 @@ export const layer = HttpRouter.use((router) =>
       "PUT",
       OPENTROPE_ENDPOINTS.configSettings,
       jsonPostRoute<UpdateConfigSettingsRequest, unknown>(auth, updateOpenTropeSettings),
+    )
+
+    // Manuscript Split Chapter Editor routes
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.manuscriptFile,
+      jsonGetRoute(auth, (params) =>
+        getManuscriptFile({
+          dir: queryDir(params),
+          path: params.get("path") ?? "",
+        }),
+      ),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.manuscriptFile,
+      jsonPostRoute<SaveManuscriptFileRequest, unknown>(auth, saveManuscriptFile),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.manuscriptHistoryRestore,
+      jsonPostRoute<RestoreManuscriptHistoryRequest, unknown>(auth, restoreManuscriptHistory),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.manuscriptCheck,
+      jsonPostRoute<ManuscriptCheckRequest, unknown>(auth, checkManuscriptContent),
+    )
+
+    // Visual Card & Lorebook Studio routes
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.assets,
+      jsonGetRoute(auth, (params) => listWorkspaceAssets({ dir: queryDir(params) })),
+    )
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.assetCard,
+      jsonGetRoute(auth, (params) =>
+        getCardAsset({
+          dir: queryDir(params),
+          path: params.get("path") ?? "",
+        }),
+      ),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.assetCard,
+      jsonPostRoute<SaveCardAssetRequest, unknown>(auth, saveCardAsset),
+    )
+    yield* router.add(
+      "DELETE",
+      OPENTROPE_ENDPOINTS.assetCard,
+      jsonBodyRoute<Partial<DeleteCardAssetRequest> & { readonly dir?: string }, unknown>(auth, (body, params) =>
+        deleteCardAsset({
+          dir: body.dir ?? queryDir(params),
+          path: body.path ?? params.get("path") ?? "",
+          deleteAvatar: body.deleteAvatar ?? params.get("deleteAvatar") === "true",
+        }),
+      ),
+    )
+    yield* router.add(
+      "GET",
+      OPENTROPE_ENDPOINTS.assetLorebook,
+      jsonGetRoute(auth, (params) =>
+        getLorebookAsset({
+          dir: queryDir(params),
+          path: params.get("path") ?? "",
+        }),
+      ),
+    )
+    yield* router.add(
+      "PUT",
+      OPENTROPE_ENDPOINTS.assetLorebook,
+      jsonPostRoute<SaveLorebookAssetRequest, unknown>(auth, saveLorebookAsset),
+    )
+    yield* router.add(
+      "DELETE",
+      OPENTROPE_ENDPOINTS.assetLorebook,
+      jsonBodyRoute<Partial<DeleteLorebookAssetRequest> & { readonly dir?: string }, unknown>(auth, (body, params) =>
+        deleteLorebookAsset({
+          dir: body.dir ?? queryDir(params),
+          path: body.path ?? params.get("path") ?? "",
+        }),
+      ),
+    )
+    yield* router.add(
+      "POST",
+      OPENTROPE_ENDPOINTS.assetValidate,
+      jsonPostRoute<ValidateAssetRequest, unknown>(auth, validateWorkspaceAsset),
     )
 
     yield* router.add("GET", OPENTROPE_ENDPOINTS.events, sseEventsRoute(auth))

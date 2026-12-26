@@ -754,8 +754,10 @@ export function scanStoryWorkspaceOutline(rootDir: string): StoryOutlineResponse
     summary.isStoryProject = true
     const subCategoryMap: Record<string, StoryTreeCategoryDto> = {
       角色: "settings_character",
+      角色卡: "settings_character",
       势力: "settings_faction",
       世界观: "settings_world",
+      世界书: "settings_world",
       文风: "settings_style",
       预设: "settings_preset",
     }
@@ -1042,24 +1044,26 @@ function loadWorkspacePreset(
 }
 
 function loadWorkspaceLorebookEntries(dir: string): CharacterBookEntry[] {
-  const worldDir = path.join(dir, "设定", "世界观")
-  if (!fs.existsSync(worldDir)) return []
+  const worldDirs = [path.join(dir, "设定", "世界观"), path.join(dir, "设定", "世界书")]
   const entries: CharacterBookEntry[] = []
-  const files = fs
-    .readdirSync(worldDir)
-    .filter((f) => f.toLowerCase().endsWith(".lorebook.json"))
-    .sort()
-  for (const file of files) {
-    const raw = safeReadJsonFile<CharacterBook>(path.join(worldDir, file))
-    if (raw && Array.isArray(raw.entries)) {
-      entries.push(...raw.entries)
+  for (const worldDir of worldDirs) {
+    if (!fs.existsSync(worldDir)) continue
+    const files = fs
+      .readdirSync(worldDir)
+      .filter((f) => f.toLowerCase().endsWith(".lorebook.json"))
+      .sort()
+    for (const file of files) {
+      const raw = safeReadJsonFile<CharacterBook>(path.join(worldDir, file))
+      if (raw && Array.isArray(raw.entries)) {
+        entries.push(...raw.entries)
+      }
     }
   }
   return entries
 }
 
 function loadWorkspaceGreetings(dir: string): GreetingOptionDto[] {
-  const dirsToScan = [path.join(dir, "设定", "世界观"), path.join(dir, "设定", "角色")]
+  const dirsToScan = [path.join(dir, "设定", "世界观"), path.join(dir, "设定", "角色"), path.join(dir, "设定", "角色卡")]
   for (const folder of dirsToScan) {
     if (!fs.existsSync(folder)) continue
     const files = fs
@@ -1103,7 +1107,7 @@ function loadWorkspaceCards(dir: string): {
     }
   }
 
-  const candidateDirs = [path.join(dir, "设定", "世界观"), path.join(dir, "设定", "角色")]
+  const candidateDirs = [path.join(dir, "设定", "世界观"), path.join(dir, "设定", "角色"), path.join(dir, "设定", "角色卡")]
   for (const folder of candidateDirs) {
     if (!fs.existsSync(folder)) continue
     const files = fs
@@ -1873,6 +1877,80 @@ export async function importStoryChat(request: ImportChatRequest): Promise<Impor
 // 5. exportStoryCard
 // ---------------------------------------------------------------------------
 
+function resolveConfinedExportAssetPath(
+  dir: string,
+  rawPath: string,
+  requiredSuffix: ".card.json" | ".lorebook.json",
+): string {
+  if (!rawPath || !rawPath.trim() || rawPath.includes("\0")) {
+    throw new Error(`Invalid asset path: "${rawPath}"`)
+  }
+  const slashNorm = rawPath.trim().replace(/\\/g, "/")
+  if (slashNorm.startsWith("/") || /^[A-Za-z]:/.test(slashNorm)) {
+    throw new Error(`Invalid asset path: absolute path "${rawPath}" is not allowed`)
+  }
+  const stripped = slashNorm.startsWith("./") ? slashNorm.slice(2) : slashNorm
+  const segments = stripped.split("/")
+  if (
+    segments.length < 2 ||
+    segments[0] !== "设定" ||
+    segments.some((seg) => !seg || seg === "." || seg === ".." || seg.startsWith("."))
+  ) {
+    throw new Error(`Invalid asset path: "${rawPath}" must reside inside 设定/ without traversal`)
+  }
+  if (!segments[segments.length - 1]!.toLowerCase().endsWith(requiredSuffix)) {
+    throw new Error(`Invalid asset path: "${rawPath}" must end with ${requiredSuffix}`)
+  }
+
+  const realRoot = fs.existsSync(dir) ? fs.realpathSync.native(dir) : path.resolve(dir)
+  const candidate = path.resolve(realRoot, ...segments)
+  const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`
+  if (!candidate.startsWith(rootPrefix)) {
+    throw new Error(`Invalid asset path: "${rawPath}" escapes workspace`)
+  }
+  if (!fs.existsSync(candidate)) {
+    throw new Error(`Asset file not found: ${segments.join("/")}`)
+  }
+  const realCandidate = fs.realpathSync.native(candidate)
+  if (!realCandidate.startsWith(rootPrefix)) {
+    throw new Error(`Invalid asset path: symlink "${rawPath}" escapes workspace`)
+  }
+  return realCandidate
+}
+
+function readSiblingPngForCard(cardFilePath: string): Uint8Array | undefined {
+  const sibling = cardFilePath.replace(/\.card\.json$/i, ".png")
+  if (sibling === cardFilePath || !fs.existsSync(sibling)) return undefined
+  const stat = fs.statSync(sibling)
+  if (!stat.isFile() || stat.size < 8) return undefined
+  const bytes = new Uint8Array(fs.readFileSync(sibling))
+  if (
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d ||
+    bytes[5] !== 0x0a ||
+    bytes[6] !== 0x1a ||
+    bytes[7] !== 0x0a
+  ) {
+    return undefined
+  }
+  return bytes
+}
+
+function readLorebookEntriesFromFile(absPath: string): CharacterBookEntry[] {
+  const raw = safeReadJsonFile<Record<string, unknown>>(absPath)
+  if (!raw) return []
+  if (Array.isArray(raw.entries)) {
+    return raw.entries as CharacterBookEntry[]
+  }
+  if (raw.entries && typeof raw.entries === "object") {
+    return Object.values(raw.entries as Record<string, CharacterBookEntry>)
+  }
+  return []
+}
+
 function locateCharacterCardFile(dir: string, selector?: string): string {
   if (selector) {
     const asPath = path.resolve(dir, selector)
@@ -1882,7 +1960,7 @@ function locateCharacterCardFile(dir: string, selector?: string): string {
     }
   }
 
-  const searchDirs = [path.join(dir, "设定", "角色"), path.join(dir, "设定", "世界观")]
+  const searchDirs = [path.join(dir, "设定", "角色卡"), path.join(dir, "设定", "角色"), path.join(dir, "设定", "世界观")]
   const candidates: string[] = []
   for (const folder of searchDirs) {
     if (!fs.existsSync(folder)) continue
@@ -1891,6 +1969,10 @@ function locateCharacterCardFile(dir: string, selector?: string): string {
         candidates.push(path.join(folder, file))
       }
     }
+  }
+  const protagonistPath = path.join(dir, "设定", "主角.card.json")
+  if (fs.existsSync(protagonistPath)) {
+    candidates.push(protagonistPath)
   }
 
   if (candidates.length === 0) {
@@ -1921,63 +2003,107 @@ export async function exportStoryCard(request: ExportCardRequest): Promise<Expor
     request.format ??
     (request.outPath?.toLowerCase().endsWith(".png") ? "png" : "json")
 
-  const cardFilePath = locateCharacterCardFile(dir, request.character)
+  const cardFilePath = request.sourceCardPath
+    ? resolveConfinedExportAssetPath(dir, request.sourceCardPath, ".card.json")
+    : locateCharacterCardFile(dir, request.character)
   const rawCard = safeReadJsonFile<Record<string, unknown>>(cardFilePath)
   if (!rawCard) {
     throw new Error(`Failed to read character card JSON at ${cardFilePath}`)
   }
   const card = normalizeToV3(rawCard)
 
-  // Optionally attach workspace lorebook entries (preserving order & deduplicating by fingerprint)
-  let includedLorebookEntries = card.data.character_book?.entries?.length ?? 0
-  if (request.includeLorebook !== false) {
-    const workspaceEntries = loadWorkspaceLorebookEntries(dir)
-    if (workspaceEntries.length > 0) {
-      const existingEntries = card.data.character_book?.entries ?? []
-      const seen = new Set(existingEntries.map((e) => computeEntryFingerprint(e)))
-      const mergedEntries = [...existingEntries]
-      for (const entry of workspaceEntries) {
-        const fp = computeEntryFingerprint(entry)
-        if (!seen.has(fp)) {
-          seen.add(fp)
-          mergedEntries.push(structuredClone(entry))
-        }
-      }
-      card.data.character_book = {
-        ...(card.data.character_book ?? {}),
-        name: card.data.character_book?.name ?? `${card.data.name} 世界书`,
-        entries: mergedEntries,
-      }
-      includedLorebookEntries = mergedEntries.length
+  const extraEntries: CharacterBookEntry[] = []
+  const hasExplicitLorebookPaths =
+    Array.isArray(request.bundleLorebookPaths) && request.bundleLorebookPaths.length > 0
+  if (hasExplicitLorebookPaths) {
+    for (const lorePath of request.bundleLorebookPaths!) {
+      const resolvedLore = resolveConfinedExportAssetPath(dir, lorePath, ".lorebook.json")
+      extraEntries.push(...readLorebookEntriesFromFile(resolvedLore))
     }
   }
 
+  const shouldBundleAllWorkspace =
+    request.bundleWorkspaceLorebooks !== undefined
+      ? request.bundleWorkspaceLorebooks
+      : hasExplicitLorebookPaths
+        ? false
+        : request.includeLorebook !== false
+
+  if (shouldBundleAllWorkspace) {
+    extraEntries.push(...loadWorkspaceLorebookEntries(dir))
+  }
+
+  let includedLorebookEntries = card.data.character_book?.entries?.length ?? 0
+  if (extraEntries.length > 0) {
+    const existingEntries = card.data.character_book?.entries ?? []
+    const seen = new Set(existingEntries.map((e) => computeEntryFingerprint(e)))
+    const mergedEntries = [...existingEntries]
+    for (const entry of extraEntries) {
+      const fp = computeEntryFingerprint(entry)
+      if (!seen.has(fp)) {
+        seen.add(fp)
+        mergedEntries.push(structuredClone(entry))
+      }
+    }
+    card.data.character_book = {
+      ...(card.data.character_book ?? {}),
+      name: card.data.character_book?.name ?? `${card.data.name} 世界书`,
+      entries: mergedEntries,
+    }
+    includedLorebookEntries = mergedEntries.length
+  }
+
   const safeName = sanitizeFileSegment(card.data.name) || "character"
+  const suggestedFileName = format === "png" ? `${safeName}.png` : `${safeName}.card.json`
+  const wantsInlineOnly = Boolean(request.includePayload || request.includeBase64)
   const resolvedOutPath = request.outPath
     ? path.resolve(request.outPath)
-    : request.includePayload
+    : wantsInlineOnly
       ? undefined
       : path.join(dir, "export", `${safeName}.card.${format}`)
 
+  const realDir = fs.existsSync(dir) ? fs.realpathSync.native(dir) : dir
+  const realCardPath = fs.existsSync(cardFilePath) ? fs.realpathSync.native(cardFilePath) : cardFilePath
+  const relCard = path.relative(realDir, realCardPath).split(path.sep).join("/")
+  const sourceCardRelative = !relCard.startsWith("..") && !path.isAbsolute(relCard) ? relCard : undefined
+
   if (format === "png") {
+    const explicitAvatar = request.avatarPath ?? request.coverPngPath
+    let resolvedAvatar: string | undefined
+    if (explicitAvatar) {
+      if (path.isAbsolute(explicitAvatar)) {
+        resolvedAvatar = explicitAvatar
+      } else {
+        const candidate = path.resolve(realDir, explicitAvatar)
+        const prefix = realDir.endsWith(path.sep) ? realDir : `${realDir}${path.sep}`
+        if (!candidate.startsWith(prefix)) {
+          throw new Error(`Invalid avatarPath: "${explicitAvatar}" escapes workspace`)
+        }
+        resolvedAvatar = candidate
+      }
+    }
     const coverPng =
-      request.coverPngPath && fs.existsSync(path.resolve(request.coverPngPath))
-        ? new Uint8Array(fs.readFileSync(path.resolve(request.coverPngPath)))
-        : createMinimalPng()
+      resolvedAvatar && fs.existsSync(resolvedAvatar)
+        ? new Uint8Array(fs.readFileSync(resolvedAvatar))
+        : readSiblingPngForCard(cardFilePath) ?? createMinimalPng()
     const encodedPng = encodeCardToPng(coverPng, card, { writeBothChunks: true })
     if (resolvedOutPath) {
       fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true })
       fs.writeFileSync(resolvedOutPath, encodedPng)
     }
+    const base64 = request.includePayload || request.includeBase64 ? Buffer.from(encodedPng).toString("base64") : undefined
     return {
       ok: true,
       dir,
       characterName: card.data.name,
       format: "png",
+      ...(sourceCardRelative ? { sourceCardPath: sourceCardRelative } : {}),
       ...(resolvedOutPath ? { outPath: resolvedOutPath } : {}),
+      suggestedFileName,
       byteLength: encodedPng.byteLength,
       includedLorebookEntries,
-      ...(request.includePayload ? { pngBase64: Buffer.from(encodedPng).toString("base64") } : {}),
+      ...(request.includeBase64 && base64 !== undefined ? { contentBase64: base64 } : {}),
+      ...(request.includePayload && base64 !== undefined ? { pngBase64: base64 } : {}),
     }
   }
 
@@ -1993,9 +2119,12 @@ export async function exportStoryCard(request: ExportCardRequest): Promise<Expor
     dir,
     characterName: card.data.name,
     format: "json",
+    ...(sourceCardRelative ? { sourceCardPath: sourceCardRelative } : {}),
     ...(resolvedOutPath ? { outPath: resolvedOutPath } : {}),
+    suggestedFileName,
     byteLength: jsonBytes,
     includedLorebookEntries,
+    ...(request.includeBase64 ? { contentBase64: Buffer.from(jsonStr, "utf-8").toString("base64") } : {}),
     ...(request.includePayload ? { cardJson: card as unknown as Record<string, unknown> } : {}),
   }
 }

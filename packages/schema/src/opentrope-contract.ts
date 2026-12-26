@@ -37,6 +37,13 @@ export const OPENTROPE_ENDPOINTS = {
   configSlots: `${OPENTROPE_API_PREFIX}/config/slots`,
   configPresetBindings: `${OPENTROPE_API_PREFIX}/config/preset-bindings`,
   configSettings: `${OPENTROPE_API_PREFIX}/config/settings`,
+  manuscriptFile: `${OPENTROPE_API_PREFIX}/manuscript/file`,
+  manuscriptHistoryRestore: `${OPENTROPE_API_PREFIX}/manuscript/history/restore`,
+  manuscriptCheck: `${OPENTROPE_API_PREFIX}/manuscript/check`,
+  assets: `${OPENTROPE_API_PREFIX}/assets`,
+  assetCard: `${OPENTROPE_API_PREFIX}/assets/card`,
+  assetLorebook: `${OPENTROPE_API_PREFIX}/assets/lorebook`,
+  assetValidate: `${OPENTROPE_API_PREFIX}/assets/validate`,
   events: `${OPENTROPE_API_PREFIX}/events`,
 } as const
 
@@ -429,17 +436,27 @@ export interface ImportChatResponse {
 
 export interface ExportCardRequest {
   readonly dir?: string
-  /** Character name, `.card.json` basename, or file path (defaults to primary card in `设定/角色/`). */
+  /** Character name, `.card.json` basename, or file path (defaults to primary card in `设定/角色/` or `设定/角色卡/`). */
   readonly character?: string
-  /** Destination output file path. If omitted, writes under `<dir>/export/` unless `includePayload` is requested. */
+  /** Workspace-relative path to a specific `.card.json` file to export directly. */
+  readonly sourceCardPath?: string
+  /** Destination output file path. If omitted, writes under `<dir>/export/` unless `includePayload` or `includeBase64` is requested. */
   readonly outPath?: string
   readonly format?: "json" | "png"
-  /** Embed workspace lorebooks from `设定/世界观/*.lorebook.json` (default true). */
+  /** Embed workspace lorebooks from `设定/世界观/` and `设定/世界书/` (default true unless `bundleWorkspaceLorebooks` is set). */
   readonly includeLorebook?: boolean
-  /** Optional PNG cover image path when `format === "png"`. */
+  /** Explicitly control bundling all workspace `.lorebook.json` files into `card.data.character_book`. */
+  readonly bundleWorkspaceLorebooks?: boolean
+  /** Bundle specific workspace-relative `.lorebook.json` paths into `card.data.character_book` (deduplicated). */
+  readonly bundleLorebookPaths?: readonly string[]
+  /** Optional PNG cover/avatar image path when `format === "png"`. Falls back to sibling `<stem>.png` if present. */
+  readonly avatarPath?: string
+  /** Legacy alias for `avatarPath` when `format === "png"`. */
   readonly coverPngPath?: string
   /** Include JSON object / base64 PNG in the HTTP response body. */
   readonly includePayload?: boolean
+  /** Return `contentBase64` and `suggestedFileName` for direct browser/Desktop download without writing workspace clutter. */
+  readonly includeBase64?: boolean
 }
 
 export interface ExportCardResponse {
@@ -447,9 +464,12 @@ export interface ExportCardResponse {
   readonly dir: string
   readonly characterName: string
   readonly format: "json" | "png"
+  readonly sourceCardPath?: string
   readonly outPath?: string
+  readonly suggestedFileName?: string
   readonly byteLength: number
   readonly includedLorebookEntries: number
+  readonly contentBase64?: string
   readonly cardJson?: Record<string, unknown>
   readonly pngBase64?: string
 }
@@ -1097,7 +1117,368 @@ export interface UpdateConfigSettingsRequest {
 }
 
 // ---------------------------------------------------------------------------
-// 11. GET /api/experimental/opentrope/events (SSE)
+// 11. Manuscript Split Chapter Editor (/api/experimental/opentrope/manuscript/*)
+// ---------------------------------------------------------------------------
+
+export interface ManuscriptStatsDto {
+  readonly cjkChars: number
+  readonly enWords: number
+  readonly totalChars: number
+  readonly lineCount: number
+}
+
+export interface ManuscriptOutlineOptionDto {
+  readonly relativePath: string
+  readonly title: string
+}
+
+export interface ManuscriptHistoryEntryDto {
+  readonly historyPath: string
+  readonly fileName: string
+  readonly createdAt: string
+  readonly mtimeMs: number
+  readonly sha256: string
+  readonly byteLength: number
+  readonly stats: ManuscriptStatsDto
+  readonly preview: string
+}
+
+export interface GetManuscriptFileResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath: string
+  readonly content: string
+  readonly mtimeMs: number
+  readonly sha256: string
+  readonly stats: ManuscriptStatsDto
+  readonly pairedOutlinePath?: string
+  readonly availableOutlines: readonly ManuscriptOutlineOptionDto[]
+  readonly history: readonly ManuscriptHistoryEntryDto[]
+}
+
+export interface SaveManuscriptFileRequest {
+  readonly dir?: string
+  readonly path: string
+  readonly content: string
+  readonly expectedSha256?: string
+  readonly force?: boolean
+  readonly createHistorySnapshot?: boolean
+}
+
+export interface SaveManuscriptFileSuccessResponse {
+  readonly ok: true
+  readonly conflict?: false
+  readonly dir: string
+  readonly relativePath: string
+  readonly sha256: string
+  readonly mtimeMs: number
+  readonly stats: ManuscriptStatsDto
+  readonly snapshotCreated?: string
+  readonly history: readonly ManuscriptHistoryEntryDto[]
+}
+
+export interface SaveManuscriptFileConflictResponse {
+  readonly ok: false
+  readonly conflict: true
+  readonly error: string
+  readonly dir: string
+  readonly relativePath: string
+  readonly currentSha256: string
+  readonly currentMtimeMs: number
+  readonly diskContent: string
+}
+
+export type SaveManuscriptFileResponse = SaveManuscriptFileSuccessResponse | SaveManuscriptFileConflictResponse
+
+export interface RestoreManuscriptHistoryRequest {
+  readonly dir?: string
+  readonly path: string
+  readonly historyPath: string
+}
+
+export interface RestoreManuscriptHistoryResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath: string
+  readonly content: string
+  readonly sha256: string
+  readonly mtimeMs: number
+  readonly stats: ManuscriptStatsDto
+  readonly backupCreated?: string
+  readonly history: readonly ManuscriptHistoryEntryDto[]
+}
+
+export type ManuscriptDiagnosticSourceDto = "ai_patterns" | "chapter_check"
+export type ManuscriptDiagnosticSeverityDto = "error" | "warning" | "info"
+
+export interface ManuscriptDiagnosticDto {
+  readonly id: string
+  readonly source: ManuscriptDiagnosticSourceDto
+  readonly severity: ManuscriptDiagnosticSeverityDto
+  readonly category: string
+  readonly ruleId: string
+  readonly message: string
+  readonly line?: number
+  readonly column?: number
+  readonly excerpt?: string
+  readonly suggestion?: string
+}
+
+export interface ManuscriptCheckRequest {
+  readonly dir?: string
+  readonly path?: string
+  readonly content: string
+  readonly bookFormat?: OpenTropeBookFormat
+  readonly platform?: string
+  readonly target?: number
+}
+
+export interface ManuscriptCheckResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath?: string
+  readonly bookFormat: OpenTropeBookFormat
+  readonly platform?: string
+  readonly status: "ready" | "review_required" | "needs_decision" | "blocked" | "invalid"
+  readonly passed: boolean
+  readonly score: number
+  readonly issueCount: number
+  readonly counts: {
+    readonly error: number
+    readonly warning: number
+    readonly info: number
+    readonly total: number
+  }
+  readonly stats: ManuscriptStatsDto
+  readonly cjkChars: number
+  readonly enWords: number
+  readonly visibleChars: number
+  readonly wordcountTarget: number
+  readonly wordcountStatus: "internal_pass" | "borderline" | "under" | "over" | "invalid"
+  readonly diagnostics: readonly ManuscriptDiagnosticDto[]
+}
+
+// ---------------------------------------------------------------------------
+// 12. Visual Card & Lorebook Studio (/api/experimental/opentrope/assets/*)
+// ---------------------------------------------------------------------------
+
+export type WorkspaceAssetKindDto = "card" | "lorebook"
+
+export interface WorkspaceAssetSummaryDto {
+  readonly relativePath: string
+  readonly name: string
+  readonly kind: WorkspaceAssetKindDto
+  readonly entryCount?: number
+  readonly regexCount?: number
+  readonly updatedAtMs: number
+  readonly hasAvatar?: boolean
+  readonly tags?: readonly string[]
+  readonly isProtagonist?: boolean
+  readonly cardKind?: "single_character" | "world_ensemble_host"
+}
+
+export interface WorkspaceAssetsResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly cards: readonly WorkspaceAssetSummaryDto[]
+  readonly lorebooks: readonly WorkspaceAssetSummaryDto[]
+  readonly assets: readonly WorkspaceAssetSummaryDto[]
+  readonly updatedAt: string
+}
+
+export interface CardRegexScriptDto {
+  readonly id: string
+  readonly scriptName: string
+  readonly findRegex: string
+  readonly replaceString: string
+  readonly trimStrings?: readonly string[]
+  readonly placement: readonly number[]
+  readonly disabled?: boolean
+  readonly markdownOnly?: boolean
+  readonly promptOnly?: boolean
+  readonly runOnEdit?: boolean
+  readonly substituteRegex?: number
+  readonly minDepth?: number | null
+  readonly maxDepth?: number | null
+  readonly [key: string]: unknown
+}
+
+export interface LorebookEntryDto {
+  readonly id?: number | string
+  readonly uid?: number | string
+  readonly keys: readonly string[]
+  readonly secondary_keys: readonly string[]
+  readonly comment: string
+  readonly content: string
+  readonly constant: boolean
+  readonly selective: boolean
+  readonly insertion_order: number
+  readonly enabled: boolean
+  readonly position: string | number
+  readonly depth?: number
+  readonly role?: number
+  readonly selectiveLogic?: number
+  readonly probability?: number
+  readonly useProbability?: boolean
+  readonly case_sensitive?: boolean | null
+  readonly match_whole_words?: boolean | null
+  readonly exclude_recursion?: boolean
+  readonly prevent_recursion?: boolean
+  readonly delay_until_recursion?: boolean | number
+  readonly group?: string
+  readonly use_regex?: boolean
+  readonly priority?: number
+  readonly extensions: Record<string, unknown>
+}
+
+export interface LorebookDocumentDto {
+  readonly name: string
+  readonly description?: string
+  readonly scan_depth?: number
+  readonly token_budget?: number
+  readonly recursive_scanning?: boolean
+  readonly entries: readonly LorebookEntryDto[]
+  readonly extensions: Record<string, unknown>
+}
+
+export interface CardDocumentDto {
+  readonly spec: "chara_card_v3"
+  readonly spec_version: string
+  readonly name: string
+  readonly nickname?: string
+  readonly description: string
+  readonly personality: string
+  readonly scenario: string
+  readonly first_mes: string
+  readonly mes_example: string
+  readonly creator_notes: string
+  readonly system_prompt: string
+  readonly post_history_instructions: string
+  readonly alternate_greetings: readonly string[]
+  readonly group_only_greetings?: readonly string[]
+  readonly tags: readonly string[]
+  readonly creator: string
+  readonly character_version: string
+  readonly regexScripts: readonly CardRegexScriptDto[]
+  readonly characterBook?: LorebookDocumentDto
+  readonly extensions: Record<string, unknown>
+}
+
+export interface GetCardAssetResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath: string
+  readonly mtimeMs: number
+  readonly card: CardDocumentDto
+  readonly rawExtensions: Record<string, unknown>
+  readonly rawTopLevelFields: Record<string, unknown>
+  readonly regexScripts: readonly CardRegexScriptDto[]
+  readonly characterBookSummary?: {
+    readonly name: string
+    readonly entryCount: number
+  }
+  readonly avatarRelativePath?: string
+  readonly avatarDataUrl?: string
+}
+
+export interface SaveCardAssetRequest {
+  readonly dir?: string
+  readonly path?: string
+  readonly fileName?: string
+  readonly card: CardDocumentDto | Record<string, unknown>
+  readonly avatarBase64?: string
+  readonly clearAvatar?: boolean
+}
+
+export interface SaveCardAssetResponse extends GetCardAssetResponse {
+  readonly created: boolean
+}
+
+export interface DeleteCardAssetRequest {
+  readonly dir?: string
+  readonly path: string
+  readonly deleteAvatar?: boolean
+}
+
+export interface DeleteCardAssetResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath: string
+  readonly deletedAvatar: boolean
+}
+
+export interface GetLorebookAssetResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath: string
+  readonly mtimeMs: number
+  readonly lorebook: LorebookDocumentDto
+  readonly rawExtensions: Record<string, unknown>
+}
+
+export interface SaveLorebookAssetRequest {
+  readonly dir?: string
+  readonly path?: string
+  readonly fileName?: string
+  readonly lorebook: LorebookDocumentDto | Record<string, unknown>
+}
+
+export interface SaveLorebookAssetResponse extends GetLorebookAssetResponse {
+  readonly created: boolean
+}
+
+export interface DeleteLorebookAssetRequest {
+  readonly dir?: string
+  readonly path: string
+}
+
+export interface DeleteLorebookAssetResponse {
+  readonly ok: true
+  readonly dir: string
+  readonly relativePath: string
+}
+
+export interface ValidateRegexAssetRequest {
+  readonly dir?: string
+  readonly kind: "regex"
+  readonly findRegex: string
+  readonly replaceString: string
+  readonly sampleText: string
+  readonly trimStrings?: readonly string[]
+}
+
+export interface ValidateEjsAssetRequest {
+  readonly dir?: string
+  readonly kind: "ejs"
+  readonly template: string
+  readonly variables?: Record<string, unknown>
+}
+
+export type ValidateAssetRequest = ValidateRegexAssetRequest | ValidateEjsAssetRequest
+
+export interface ValidateRegexAssetResponse {
+  readonly ok: boolean
+  readonly kind: "regex"
+  readonly matched: boolean
+  readonly output: string
+  readonly error?: string
+}
+
+export interface ValidateEjsAssetResponse {
+  readonly ok: boolean
+  readonly kind: "ejs"
+  readonly rendered: string
+  readonly warnings: readonly string[]
+  readonly error?: string
+  readonly timedOut?: boolean
+  readonly memoryExceeded?: boolean
+  readonly durationMs: number
+}
+
+export type ValidateAssetResponse = ValidateRegexAssetResponse | ValidateEjsAssetResponse
+
+// ---------------------------------------------------------------------------
+// 13. GET /api/experimental/opentrope/events (SSE)
 // ---------------------------------------------------------------------------
 
 export type OpenTropeSseEventType =
@@ -1133,13 +1514,15 @@ export class OpenTropeApiError extends Error {
   readonly status: number
   readonly code?: string
   readonly endpoint: string
+  readonly body?: unknown
 
-  constructor(endpoint: string, status: number, message: string, code?: string) {
+  constructor(endpoint: string, status: number, message: string, code?: string, body?: unknown) {
     super(message)
     this.name = "OpenTropeApiError"
     this.endpoint = endpoint
     this.status = status
     this.code = code
+    this.body = body
   }
 }
 
@@ -1195,6 +1578,18 @@ export interface OpenTropeClient {
   readonly deleteConfigPresetBinding: (req: DeletePresetBindingRequest) => Promise<ConfigPresetBindingsResponse>
   readonly getConfigSettings: (params?: { readonly dir?: string }) => Promise<ConfigSettingsResponse>
   readonly updateConfigSettings: (req: UpdateConfigSettingsRequest) => Promise<ConfigSettingsResponse>
+  readonly getManuscriptFile: (params: { readonly dir?: string; readonly path: string }) => Promise<GetManuscriptFileResponse>
+  readonly saveManuscriptFile: (req: SaveManuscriptFileRequest) => Promise<SaveManuscriptFileResponse>
+  readonly restoreManuscriptHistory: (req: RestoreManuscriptHistoryRequest) => Promise<RestoreManuscriptHistoryResponse>
+  readonly checkManuscript: (req: ManuscriptCheckRequest) => Promise<ManuscriptCheckResponse>
+  readonly listAssets: (params?: { readonly dir?: string }) => Promise<WorkspaceAssetsResponse>
+  readonly getCardAsset: (params: { readonly dir?: string; readonly path: string }) => Promise<GetCardAssetResponse>
+  readonly saveCardAsset: (req: SaveCardAssetRequest) => Promise<SaveCardAssetResponse>
+  readonly deleteCardAsset: (req: DeleteCardAssetRequest) => Promise<DeleteCardAssetResponse>
+  readonly getLorebookAsset: (params: { readonly dir?: string; readonly path: string }) => Promise<GetLorebookAssetResponse>
+  readonly saveLorebookAsset: (req: SaveLorebookAssetRequest) => Promise<SaveLorebookAssetResponse>
+  readonly deleteLorebookAsset: (req: DeleteLorebookAssetRequest) => Promise<DeleteLorebookAssetResponse>
+  readonly validateAsset: (req: ValidateAssetRequest) => Promise<ValidateAssetResponse>
   readonly subscribeEvents: (options: {
     readonly dir?: string
     readonly onEvent: (event: OpenTropeSseEvent) => void
@@ -1265,9 +1660,45 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
         response.status,
         errBody?.error ?? (text || `OpenTrope API error (${response.status})`),
         errBody?.code,
+        parsed,
       )
     }
     return parsed as T
+  }
+
+  const saveManuscriptFileRequest = async (req: SaveManuscriptFileRequest): Promise<SaveManuscriptFileResponse> => {
+    const body = withDir(req)
+    const response = await fetchFn(buildUrl(OPENTROPE_ENDPOINTS.manuscriptFile), {
+      method: "PUT",
+      headers: buildHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    })
+    const text = await response.text()
+    let parsed: unknown
+    try {
+      parsed = text ? JSON.parse(text) : undefined
+    } catch {
+      parsed = undefined
+    }
+    if (
+      response.status === 409 &&
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed as { conflict?: unknown }).conflict === true
+    ) {
+      return parsed as SaveManuscriptFileConflictResponse
+    }
+    if (!response.ok) {
+      const errBody = parsed as Partial<OpenTropeErrorBody> | undefined
+      throw new OpenTropeApiError(
+        OPENTROPE_ENDPOINTS.manuscriptFile,
+        response.status,
+        errBody?.error ?? (text || `OpenTrope API error (${response.status})`),
+        errBody?.code,
+        parsed,
+      )
+    }
+    return parsed as SaveManuscriptFileSuccessResponse
   }
 
   const withDir = <T extends { readonly dir?: string }>(req: T): T =>
@@ -1348,6 +1779,47 @@ export function createOpenTropeClient(options: OpenTropeClientOptions): OpenTrop
       }),
     updateConfigSettings: (req) =>
       requestJson("PUT", OPENTROPE_ENDPOINTS.configSettings, { body: withDir(req) }),
+    getManuscriptFile: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.manuscriptFile, {
+        query: { dir: params.dir ?? options.defaultDir, path: params.path },
+      }),
+    saveManuscriptFile: (req) => saveManuscriptFileRequest(req),
+    restoreManuscriptHistory: (req) =>
+      requestJson("POST", OPENTROPE_ENDPOINTS.manuscriptHistoryRestore, { body: withDir(req) }),
+    checkManuscript: (req) =>
+      requestJson("POST", OPENTROPE_ENDPOINTS.manuscriptCheck, { body: withDir(req) }),
+    listAssets: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.assets, {
+        query: { dir: params?.dir ?? options.defaultDir },
+      }),
+    getCardAsset: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.assetCard, {
+        query: { dir: params.dir ?? options.defaultDir, path: params.path },
+      }),
+    saveCardAsset: (req) =>
+      requestJson("PUT", OPENTROPE_ENDPOINTS.assetCard, { body: withDir(req) }),
+    deleteCardAsset: (req) =>
+      requestJson("DELETE", OPENTROPE_ENDPOINTS.assetCard, {
+        query: {
+          dir: req.dir ?? options.defaultDir,
+          path: req.path,
+          ...(req.deleteAvatar ? { deleteAvatar: "true" } : {}),
+        },
+        body: withDir(req),
+      }),
+    getLorebookAsset: (params) =>
+      requestJson("GET", OPENTROPE_ENDPOINTS.assetLorebook, {
+        query: { dir: params.dir ?? options.defaultDir, path: params.path },
+      }),
+    saveLorebookAsset: (req) =>
+      requestJson("PUT", OPENTROPE_ENDPOINTS.assetLorebook, { body: withDir(req) }),
+    deleteLorebookAsset: (req) =>
+      requestJson("DELETE", OPENTROPE_ENDPOINTS.assetLorebook, {
+        query: { dir: req.dir ?? options.defaultDir, path: req.path },
+        body: withDir(req),
+      }),
+    validateAsset: (req) =>
+      requestJson("POST", OPENTROPE_ENDPOINTS.assetValidate, { body: withDir(req) }),
     subscribeEvents: ({ dir, onEvent, onError, signal }) => {
       const controller = new AbortController()
       const abort = () => controller.abort()
