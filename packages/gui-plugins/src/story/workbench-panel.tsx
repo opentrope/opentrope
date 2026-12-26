@@ -9,6 +9,7 @@ import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
+import { isCardAssetPath, isLorebookAssetPath, isManuscriptEditablePath } from "./chapter-editor-state"
 import { extractHtmlFromFloorOutput } from "./csp-bridge"
 import { TavernHtmlSandbox } from "./html-sandbox"
 import { toSafeJsonVariables, useStoryRuntime } from "./runtime"
@@ -180,6 +181,48 @@ function OutlineNodeRow(props: {
     return props.snapshotsByChapter.get(props.entry.orderKey)
   })
 
+  const openEntry = () => {
+    const rel = props.entry.relativePath
+
+    if (isManuscriptEditablePath(rel) || props.entry.category === "chapter" || props.entry.category.startsWith("outline_")) {
+      runtime.openChapterEditor(rel, props.session)
+
+      return
+    }
+
+    if (props.entry.badge === "card" || isCardAssetPath(rel)) {
+      runtime.openStudio({ tab: "cards", assetPath: rel })
+
+      return
+    }
+
+    if (props.entry.badge === "lorebook" || isLorebookAssetPath(rel)) {
+      runtime.openStudio({ tab: "lorebooks", assetPath: rel })
+
+      return
+    }
+
+    runtime.openWorkspaceFile(rel, props.session)
+  }
+
+  const openEntryTitle = () => {
+    const rel = props.entry.relativePath
+
+    if (isManuscriptEditablePath(rel) || props.entry.category === "chapter" || props.entry.category.startsWith("outline_")) {
+      return runtime.t("workbench.outline.openEditor")
+    }
+
+    if (props.entry.badge === "card" || isCardAssetPath(rel)) {
+      return runtime.t("workbench.outline.openCardStudio")
+    }
+
+    if (props.entry.badge === "lorebook" || isLorebookAssetPath(rel)) {
+      return runtime.t("workbench.outline.openLorebookStudio")
+    }
+
+    return runtime.t("workbench.outline.openFile")
+  }
+
   return (
     <div style={{ "padding-left": `${props.entry.depth * 12}px` }} class="flex flex-col gap-1">
       <div data-slot="story-row">
@@ -189,10 +232,19 @@ function OutlineNodeRow(props: {
             <button
               type="button"
               class="flex items-center gap-1.5 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer text-v2-text-text-base hover:text-v2-text-text-accent"
-              onClick={() => runtime.openWorkspaceFile(props.entry.relativePath, props.session)}
-              title={runtime.t("workbench.outline.openFile")}
+              onClick={openEntry}
+              title={openEntryTitle()}
             >
-              <ui.Icon name="file-document" size="small" />
+              <ui.Icon
+                name={
+                  isManuscriptEditablePath(props.entry.relativePath)
+                    ? "pencil-line"
+                    : props.entry.badge === "card" || isCardAssetPath(props.entry.relativePath)
+                      ? "credit-card"
+                      : "file-document"
+                }
+                size="small"
+              />
               <span class="truncate">{props.entry.title || props.entry.name}</span>
             </button>
           }
@@ -674,17 +726,30 @@ export default function StoryWorkbenchPanel(props: { readonly session: MountedSe
           </Match>
 
           <Match when={tab() === "outline"}>
-            <Show when={runtime.data.outline?.summary}>
-              {(summary) => (
-                <div class="text-12-regular text-v2-text-text-muted">
-                  {runtime.t("workbench.outline.stats", {
-                    chapters: summary().chapterCount,
-                    chars: summary().totalChapterChars,
-                    outlines: summary().outlineCount,
-                  })}
-                </div>
-              )}
-            </Show>
+            <div data-slot="story-row">
+              <Show
+                when={runtime.data.outline?.summary}
+                fallback={<span />}
+              >
+                {(summary) => (
+                  <div class="text-12-regular text-v2-text-text-muted">
+                    {runtime.t("workbench.outline.stats", {
+                      chapters: summary().chapterCount,
+                      chars: summary().totalChapterChars,
+                      outlines: summary().outlineCount,
+                    })}
+                  </div>
+                )}
+              </Show>
+              <ui.Button
+                size="small"
+                variant="neutral"
+                icon="pencil-line"
+                onClick={() => runtime.openChapterEditor(undefined, props.session)}
+              >
+                {runtime.t("workbench.outline.launchEditor")}
+              </ui.Button>
+            </div>
 
             <div data-slot="story-card">
               <Show
@@ -859,6 +924,24 @@ export default function StoryWorkbenchPanel(props: { readonly session: MountedSe
                 </div>
                 <ui.Button size="small" variant="contrast" icon="sliders" onClick={() => runtime.openStudio()}>
                   {runtime.t("workbench.switches.openStudio")}
+                </ui.Button>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <ui.Button
+                  size="small"
+                  variant="neutral"
+                  icon="credit-card"
+                  onClick={() => runtime.openStudio({ tab: "cards" })}
+                >
+                  {runtime.t("workbench.switches.openCards")}
+                </ui.Button>
+                <ui.Button
+                  size="small"
+                  variant="neutral"
+                  icon="file-document"
+                  onClick={() => runtime.openStudio({ tab: "lorebooks" })}
+                >
+                  {runtime.t("workbench.switches.openLorebooks")}
                 </ui.Button>
               </div>
             </div>

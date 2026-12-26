@@ -1,4 +1,4 @@
-import { lazy, onCleanup, Suspense } from "solid-js"
+import { lazy, onCleanup, Show, Suspense } from "solid-js"
 import {
   CodeBlock,
   Command,
@@ -14,21 +14,30 @@ import { BuiltinPanel, onIdle, type BuiltinPanelTab } from "@opencode/plugin/gui
 import { StoryHeaderSlot } from "./header-slot"
 import { TavernHtmlSandbox } from "./html-sandbox"
 import type definition from "./index"
-import { createStoryRuntime, StoryRuntimeContext, type StoryWizardTab } from "./runtime"
+import {
+  createStoryRuntime,
+  StoryRuntimeContext,
+  type StoryWizardTab,
+  type StudioOpenOptions,
+} from "./runtime"
 import styles from "./story.css?inline"
 
 const WORKBENCH_TAB_ID = "workbench"
+
+const EDITOR_TAB_ID = "editor"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const StoryHubDialog = lazy(() => import("./hub-dialog"))
   const StoryPresetStudioDialog = lazy(() => import("./preset-studio-dialog"))
   const StoryWizardsDialog = lazy(() => import("./wizards-dialog"))
   const StoryWorkbenchPanel = lazy(() => import("./workbench-panel"))
+  const StoryChapterEditorPanel = lazy(() => import("./chapter-editor-panel"))
   const StorySettingsPage = lazy(() => import("./settings-page"))
 
   onCleanup(
     onIdle(() => {
       void StoryWorkbenchPanel.preload()
+      void StoryChapterEditorPanel.preload()
       void StorySettingsPage.preload()
     }),
   )
@@ -43,11 +52,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ))
   }
 
-  const openStudio = () => {
+  const openStudio = (options?: StudioOpenOptions) => {
     ctx.dialogs.open((dialog) => (
       <StoryRuntimeContext.Provider value={runtime}>
         <Suspense>
-          <StoryPresetStudioDialog dialog={dialog} />
+          <StoryPresetStudioDialog
+            dialog={dialog}
+            initialTab={options?.tab}
+            initialAssetPath={options?.assetPath}
+          />
         </Suspense>
       </StoryRuntimeContext.Provider>
     ))
@@ -70,14 +83,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ctx.layout.toggle(`${ctx.id}:${WORKBENCH_TAB_ID}`, target)
   }
 
+  const openEditorPanel = (session?: MountedSession) => {
+    const target = session ?? ctx.sessions.current()
+
+    if (!target) return
+    ctx.layout.open(`${ctx.id}:${EDITOR_TAB_ID}`, target, { tab: "select" })
+  }
+
   const runtime = createStoryRuntime(ctx, {
     openHub,
     openStudio,
     openWizards,
     toggleWorkbench,
+    openEditorPanel,
   })
 
   const workbenchKey = () => `${ctx.id}:${WORKBENCH_TAB_ID}`
+  const editorKey = () => `${ctx.id}:${EDITOR_TAB_ID}`
 
   // Stable panel tab object across session switches so trigger never remounts.
   const workbenchTab: BuiltinPanelTab = {
@@ -90,6 +112,26 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       <div class="flex items-center gap-1.5">
         <ctx.ui.Icon name="file-document" size="small" />
         <span>{runtime.t("workbench.title")}</span>
+      </div>
+    ),
+  }
+
+  const editorTab: BuiltinPanelTab = {
+    id: EDITOR_TAB_ID,
+    get title() {
+      const active = runtime.activeEditorPath()
+
+      if (!active) return runtime.t("editor.title")
+
+      return active.split("/").pop() ?? active
+    },
+    label: (state) => (
+      <div class="flex items-center gap-1.5">
+        <ctx.ui.Icon name="pencil-line" size="small" />
+        <span>{runtime.activeEditorPath()?.split("/").pop() ?? runtime.t("editor.title")}</span>
+        <Show when={runtime.isEditorPathDirty(state.session.directory, runtime.activeEditorPath())}>
+          <span data-slot="story-dirty-dot" />
+        </Show>
       </div>
     ),
   }
@@ -131,7 +173,31 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  // 3. Side panel launcher menu item.
+  // 2b. Wide dockable Split Chapter Markdown Editor side panel.
+  ctx.add(BuiltinPanel, {
+    id: EDITOR_TAB_ID,
+    region: "side",
+    width: 840,
+    mobile: {
+      get title() {
+        return runtime.t("editor.title")
+      },
+      order: 16,
+      kind: "menu",
+      icon: "pencil-line",
+    },
+    list: (input) => (input.open.includes(EDITOR_TAB_ID) ? [editorTab] : []),
+    closed: (): ClosedPanelTab => ({ title: runtime.t("editor.title"), icon: "pencil-line" }),
+    render: (props) => (
+      <StoryRuntimeContext.Provider value={runtime}>
+        <Suspense>
+          <StoryChapterEditorPanel session={props.session} />
+        </Suspense>
+      </StoryRuntimeContext.Provider>
+    ),
+  })
+
+  // 3. Side panel launcher menu items.
   ctx.add(MenuItem, (): MenuItem | undefined => {
     const session = ctx.sessions.current()
 
@@ -146,6 +212,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       opened: ctx.layout.state(workbenchKey(), session) !== "closed",
       order: 5,
       run: () => ctx.layout.open(workbenchKey(), session, { tab: "select" }),
+    }
+  })
+
+  ctx.add(MenuItem, (): MenuItem | undefined => {
+    const session = ctx.sessions.current()
+
+    if (!session) return undefined
+
+    return {
+      menu: "session.panel",
+      id: EDITOR_TAB_ID,
+      title: runtime.t("editor.title"),
+      icon: "pencil-line",
+      keybind: `${ctx.id}.editor`,
+      opened: ctx.layout.state(editorKey(), session) !== "closed",
+      order: 6,
+      run: () => openEditorPanel(session),
     }
   })
 
@@ -231,7 +314,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       section: "session",
       slash: { name: "studio" },
       featured: true,
-      run: openStudio,
+      run: () => openStudio(),
     }),
   )
 
@@ -244,7 +327,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       group: runtime.t("command.group"),
       section: "session",
       slash: { name: "presets" },
-      run: openStudio,
+      run: () => openStudio(),
+    }),
+  )
+
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "editor",
+      title: runtime.t("command.editor.title"),
+      description: runtime.t("command.editor.description"),
+      group: runtime.t("command.group"),
+      section: "navigation",
+      bind: "mod+shift+e",
+      slash: { name: "edit" },
+      featured: true,
+      enabled: !!ctx.sessions.current(),
+      run: () => runtime.openChapterEditor(),
     }),
   )
 

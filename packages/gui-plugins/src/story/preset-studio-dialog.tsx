@@ -6,20 +6,32 @@ import type {
 import { usePlugin, type DialogHandle } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useStoryRuntime } from "./runtime"
-
-type StudioTab = "bindings" | "prompts" | "style" | "greetings"
+import { useStoryRuntime, type StudioTab } from "./runtime"
+import { StudioCardEditor } from "./studio-card-editor"
+import { StudioLorebookEditor } from "./studio-lorebook-editor"
 
 const OVERLAY_MODES: readonly OverlayProfileMode[] = ["plan", "write", "tavern", "build"]
 
-export default function StoryPresetStudioDialog(props: { readonly dialog: DialogHandle }) {
+export default function StoryPresetStudioDialog(props: {
+  readonly dialog: DialogHandle
+  readonly initialTab?: StudioTab
+  readonly initialAssetPath?: string
+}) {
   const ctx = usePlugin()
   const runtime = useStoryRuntime()
   const ui = ctx.ui
 
-  const [tab, setTab] = createSignal<StudioTab>("prompts")
+  const [tab, setTab] = createSignal<StudioTab>(props.initialTab ?? "prompts")
   const [busy, setBusy] = createSignal(false)
   const [overlayMode, setOverlayMode] = createSignal<OverlayProfileMode>("write")
+
+  onMount(() => {
+    void Promise.all([runtime.refreshSwitches(), runtime.refreshConfig(), runtime.refreshAssets()]).then(() => {
+      const activeMode = runtime.data.switches?.activeOverlayMode
+
+      if (activeMode) setOverlayMode(activeMode)
+    })
+  })
 
   const [bindingForm, setBindingForm] = createStore<{
     scope: ConfigWriteScope
@@ -37,14 +49,6 @@ export default function StoryPresetStudioDialog(props: { readonly dialog: Dialog
     preset: "",
     priority: "100",
     enabled: true,
-  })
-
-  onMount(() => {
-    void Promise.all([runtime.refreshSwitches(), runtime.refreshConfig()]).then(() => {
-      const activeMode = runtime.data.switches?.activeOverlayMode
-
-      if (activeMode) setOverlayMode(activeMode)
-    })
   })
 
   const activeOverlay = createMemo(() => {
@@ -217,7 +221,7 @@ export default function StoryPresetStudioDialog(props: { readonly dialog: Dialog
             variant="ghost"
             icon="refresh"
             disabled={busy()}
-            onClick={() => void Promise.all([runtime.refreshSwitches(), runtime.refreshConfig()])}
+            onClick={() => void Promise.all([runtime.refreshSwitches(), runtime.refreshConfig(), runtime.refreshAssets()])}
           >
             {runtime.t("common.refresh")}
           </ui.Button>
@@ -264,6 +268,24 @@ export default function StoryPresetStudioDialog(props: { readonly dialog: Dialog
             onClick={() => setTab("greetings")}
           >
             {runtime.t("studio.tab.greetings")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-slot="story-tab"
+            data-active={tab() === "cards" ? "true" : "false"}
+            onClick={() => setTab("cards")}
+          >
+            {runtime.t("studio.tab.cards")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-slot="story-tab"
+            data-active={tab() === "lorebooks" ? "true" : "false"}
+            onClick={() => setTab("lorebooks")}
+          >
+            {runtime.t("studio.tab.lorebooks")}
           </button>
         </div>
 
@@ -632,6 +654,19 @@ export default function StoryPresetStudioDialog(props: { readonly dialog: Dialog
                 </Show>
               </div>
             </div>
+          </Match>
+
+          <Match when={tab() === "cards"}>
+            <StudioCardEditor
+              initialAssetPath={props.initialTab === "cards" ? props.initialAssetPath : undefined}
+              onOpenLorebooks={() => setTab("lorebooks")}
+            />
+          </Match>
+
+          <Match when={tab() === "lorebooks"}>
+            <StudioLorebookEditor
+              initialAssetPath={props.initialTab === "lorebooks" ? props.initialAssetPath : undefined}
+            />
           </Match>
         </Switch>
       </div>

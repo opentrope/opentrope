@@ -14,22 +14,40 @@ import {
   type StoryOutlineResponse,
   type StoryStateSnapshotResponse,
   type SwitchesStateResponse,
+  type WorkspaceAssetsResponse,
 } from "@opencode/client/opentrope"
 import { createKeyed, type MountedSession, type ServerRef, type SetupContext } from "@opencode/plugin/gui"
 import { Option, Schema } from "effect"
 import { createContext, createMemo, onCleanup, useContext } from "solid-js"
 import { createStore } from "solid-js/store"
+import { draftCacheKey, type ChapterDraftEntry } from "./chapter-editor-state"
 import { createSendReplyRateLimiter } from "./csp-bridge"
 import { resolveStoryLocale, translateStory, type StoryMessageKey } from "./i18n"
 import type definition from "./index"
 
 export type StoryWizardTab = "init" | "import" | "pack"
 
+export type StudioTab = "bindings" | "prompts" | "style" | "greetings" | "cards" | "lorebooks"
+
+export interface StudioOpenOptions {
+  readonly tab?: StudioTab
+  readonly assetPath?: string
+}
+
+export interface ExternalOutlineEventInfo {
+  readonly seq: number
+  readonly dir: string
+  readonly relativePath?: string
+  readonly sha256?: string
+  readonly reason?: string
+}
+
 export interface StoryOpeners {
   openHub(): void
-  openStudio(): void
+  openStudio(options?: StudioOpenOptions): void
   openWizards(tab?: StoryWizardTab): void
   toggleWorkbench(session?: MountedSession): void
+  openEditorPanel(session?: MountedSession): void
 }
 
 export interface StoryStoreData {
@@ -37,6 +55,7 @@ export interface StoryStoreData {
   outline: StoryOutlineResponse | undefined
   branches: BranchesStateResponse | undefined
   switches: SwitchesStateResponse | undefined
+  assets: WorkspaceAssetsResponse | undefined
   providers: ConfigProvidersResponse | undefined
   slots: ConfigSlotsResponse | undefined
   presetBindings: ConfigPresetBindingsResponse | undefined
@@ -44,15 +63,26 @@ export interface StoryStoreData {
   locale: LocaleDto
   selectedMode: OverlayProfileMode | undefined
   xbgetvarMapDetected: boolean
+  activeEditorPath: string | undefined
+  lastOutlineEvent: ExternalOutlineEventInfo | undefined
+  dirtyDraftKeys: Record<string, boolean | undefined>
   loadingState: boolean
   loadingOutline: boolean
   loadingBranches: boolean
   loadingSwitches: boolean
+  loadingAssets: boolean
   loadingConfig: boolean
   lastError: string | undefined
 }
 
 const decodeJsonRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+
+const decodeOutlineEventPayload = Schema.decodeUnknownOption(
+  Schema.Struct({
+    relativePath: Schema.optional(Schema.String),
+    sha256: Schema.optional(Schema.String),
+  }),
+)
 
 export function toSafeJsonVariables(
   state: StoryStateSnapshotResponse | undefined,
@@ -75,6 +105,7 @@ export interface StoryRuntime {
   refreshOutline(): Promise<void>
   refreshBranches(): Promise<void>
   refreshSwitches(): Promise<void>
+  refreshAssets(): Promise<void>
   refreshConfig(): Promise<void>
   refreshAll(): Promise<void>
   setMode(mode: OverlayProfileMode): Promise<void>
@@ -85,8 +116,15 @@ export interface StoryRuntime {
   fillComposer(text: string): Promise<void>
   sendSandboxReply(text: string, session?: MountedSession): Promise<boolean>
   openWorkspaceFile(relativePath: string, session?: MountedSession): void
+  openChapterEditor(relativePath?: string, session?: MountedSession): void
+  activeEditorPath(): string | undefined
+  setActiveEditorPath(relativePath: string | undefined): void
+  getChapterDraft(dir: string, relativePath: string): ChapterDraftEntry | undefined
+  setChapterDraft(dir: string, relativePath: string, entry: ChapterDraftEntry): void
+  clearChapterDraft(dir: string, relativePath: string): void
+  isEditorPathDirty(dir: string | undefined, relativePath: string | undefined): boolean
   openHub(): void
-  openStudio(): void
+  openStudio(options?: StudioOpenOptions): void
   openWizards(tab?: StoryWizardTab): void
   toggleWorkbench(session?: MountedSession): void
   openSettings(): void
@@ -98,6 +136,7 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     outline: undefined,
     branches: undefined,
     switches: undefined,
+    assets: undefined,
     providers: undefined,
     slots: undefined,
     presetBindings: undefined,
@@ -105,15 +144,20 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     locale: resolveStoryLocale(ctx.locale.locale()),
     selectedMode: undefined,
     xbgetvarMapDetected: false,
+    activeEditorPath: undefined,
+    lastOutlineEvent: undefined,
+    dirtyDraftKeys: {},
     loadingState: false,
     loadingOutline: false,
     loadingBranches: false,
     loadingSwitches: false,
+    loadingAssets: false,
     loadingConfig: false,
     lastError: undefined,
   })
 
   const replyRateLimiter = createSendReplyRateLimiter()
+  const chapterDrafts = new Map<string, ChapterDraftEntry>()
 
   const activeServer = createMemo<ServerRef | undefined>(() => {
     const currentSession = ctx.sessions.current()
@@ -237,6 +281,25 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
       })
   }
 
+  const refreshAssets = async () => {
+    const api = client()
+
+    if (!api) return
+    setData("loadingAssets", true)
+
+    await api
+      .listAssets({ dir: activeDirectory() })
+      .then((assets) => {
+        if (!ctx.signal.aborted) setData({ assets, lastError: undefined })
+      })
+      .catch((cause) => {
+        if (!ctx.signal.aborted) setData("lastError", cause instanceof Error ? cause.message : String(cause))
+      })
+      .finally(() => {
+        if (!ctx.signal.aborted) setData("loadingAssets", false)
+      })
+  }
+
   const refreshConfig = async () => {
     const api = client()
 
@@ -268,7 +331,14 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
   }
 
   const refreshAll = async () => {
-    await Promise.all([refreshConfig(), refreshState(), refreshOutline(), refreshBranches(), refreshSwitches()])
+    await Promise.all([
+      refreshConfig(),
+      refreshState(),
+      refreshOutline(),
+      refreshBranches(),
+      refreshSwitches(),
+      refreshAssets(),
+    ])
   }
 
   const handleSseEvent = (event: OpenTropeSseEvent) => {
@@ -287,13 +357,22 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     }
 
     if (event.type === "opentrope.outline.updated") {
-      void refreshOutline()
+      const payload = Option.getOrUndefined(decodeOutlineEventPayload(event.payload))
+
+      setData("lastOutlineEvent", {
+        seq: event.seq,
+        dir: event.dir,
+        relativePath: payload?.relativePath,
+        sha256: payload?.sha256,
+        reason: event.reason,
+      })
+      void Promise.all([refreshOutline(), refreshAssets()])
 
       return
     }
 
     if (event.type === "opentrope.switches.updated") {
-      void refreshSwitches()
+      void Promise.all([refreshSwitches(), refreshAssets()])
 
       return
     }
@@ -337,6 +416,7 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
           outline: undefined,
           branches: undefined,
           switches: undefined,
+          assets: undefined,
         })
       },
     },
@@ -534,6 +614,38 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     ctx.links.open({ href: relativePath, exact: true, session: target })
   }
 
+  const setActiveEditorPath = (relativePath: string | undefined) => {
+    setData("activeEditorPath", relativePath)
+  }
+
+  const openChapterEditor = (relativePath?: string, session?: MountedSession) => {
+    if (relativePath) setData("activeEditorPath", relativePath)
+    openers.openEditorPanel(session)
+  }
+
+  const getChapterDraft = (dir: string, relativePath: string): ChapterDraftEntry | undefined =>
+    chapterDrafts.get(draftCacheKey(dir, relativePath))
+
+  const setChapterDraft = (dir: string, relativePath: string, entry: ChapterDraftEntry) => {
+    const key = draftCacheKey(dir, relativePath)
+
+    chapterDrafts.set(key, entry)
+    setData("dirtyDraftKeys", key, entry.dirty ? true : undefined)
+  }
+
+  const clearChapterDraft = (dir: string, relativePath: string) => {
+    const key = draftCacheKey(dir, relativePath)
+
+    chapterDrafts.delete(key)
+    setData("dirtyDraftKeys", key, undefined)
+  }
+
+  const isEditorPathDirty = (dir: string | undefined, relativePath: string | undefined): boolean => {
+    if (!dir || !relativePath) return false
+
+    return data.dirtyDraftKeys[draftCacheKey(dir, relativePath)] === true
+  }
+
   return {
     data,
     locale,
@@ -547,6 +659,7 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     refreshOutline,
     refreshBranches,
     refreshSwitches,
+    refreshAssets,
     refreshConfig,
     refreshAll,
     setMode,
@@ -557,6 +670,13 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     fillComposer,
     sendSandboxReply,
     openWorkspaceFile,
+    openChapterEditor,
+    activeEditorPath: () => data.activeEditorPath,
+    setActiveEditorPath,
+    getChapterDraft,
+    setChapterDraft,
+    clearChapterDraft,
+    isEditorPathDirty,
     openHub: openers.openHub,
     openStudio: openers.openStudio,
     openWizards: openers.openWizards,

@@ -35,6 +35,10 @@ export function StoryHeaderSlot(props: StoryHeaderSlotProps) {
     () => ctx.layout.state(`${ctx.id}:workbench`, props.session) === "visible",
   )
 
+  const editorVisible = createMemo(
+    () => ctx.layout.state(`${ctx.id}:editor`, props.session) === "visible",
+  )
+
   const compactItems = createMemo<readonly UiMenuEntry[]>(() => [
     {
       type: "group",
@@ -59,6 +63,11 @@ export function StoryHeaderSlot(props: StoryHeaderSlotProps) {
       label: runtime.t("header.wizards"),
       icon: "folder-add-left",
       onSelect: () => runtime.openWizards("init"),
+    },
+    {
+      label: runtime.t("header.editor"),
+      icon: "pencil-line",
+      onSelect: () => runtime.openChapterEditor(undefined, props.session),
     },
     {
       label: runtime.t("header.workbench"),
@@ -128,6 +137,17 @@ export function StoryHeaderSlot(props: StoryHeaderSlotProps) {
             >
               {runtime.t("header.wizards")}
             </ui.Button>
+          </ui.Tooltip>
+
+          <ui.Tooltip value={runtime.t("command.editor.title")} placement="bottom">
+            <ui.IconButton
+              icon="pencil-line"
+              size="small"
+              variant={editorVisible() ? "neutral" : "ghost-muted"}
+              pressed={editorVisible()}
+              label={runtime.t("header.editor")}
+              onClick={() => runtime.openChapterEditor(undefined, props.session)}
+            />
           </ui.Tooltip>
 
           <ui.Tooltip value={runtime.t("command.workbench.title")} placement="bottom">
