@@ -5,6 +5,31 @@ All notable changes to OpenTrope will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.2] - 2026-12-27
+
+### Added
+
+- **Desktop Dockable Split Chapter Markdown Editor (`packages/gui-plugins/src/story/`)**:
+  - Added a wide dockable workspace editor (`region: "side"`, `840px` default width + one-click Full-Screen Focus overlay) launched by clicking any chapter (`正文/*.md`, `正文.md`) or outline (`大纲/*.md`, `小节大纲.md`) in Story Workbench or running `/edit` (`Mod+Shift+E`).
+  - Manual `Ctrl/Cmd+S` save atomically writes to disk and records clean timestamped snapshots under `正文/.history/` with reversible one-click rollback; unsaved drafts persist across tab switches in session memory, while SSE + `expectedSha256` (`409 Conflict`) detection displays a non-destructive external disk-change banner (`Reload from Disk`, `Keep Draft & Overwrite`, `Disk Preview`) so concurrent `narrative-writer` Stream-to-Disk writes are never silently clobbered.
+  - Live CJK + English wordcount badge, synchronized line-number gutter with severity indicators, and switchable right-hand pane for **Editable Outline Reference (`细纲` / `卷纲` / `总纲`)** and **Zero-Token Deslop & Chapter Check** (`story_ai_patterns` + `story_chapter_check` with click-to-jump line navigation and **"Send Selected Issues to Chat"** polish dispatch).
+- **Desktop Visual CCv3 Character Card & World Info / Lorebook Studio (`/studio`)**:
+  - Extended `/studio` with **`Character Cards`** and **`Worldbooks`** visual form editors (also opened directly when clicking `.card.json` or `.lorebook.json` in Story Workbench) backed by new `/api/experimental/opentrope/manuscript/*` and `/api/experimental/opentrope/assets/*` endpoints.
+  - **CCv3 Card Editor**: visual CRUD for identity/persona, `.png` avatar upload (`<= 5 MiB`), prompts, reorderable `alternate_greetings`, card regex scripts with live test sandbox, embedded `character_book`, lossless preservation of unknown SillyTavern `extensions`, and one-click `.card.json` / CCv3 `.png` export with default-ON **"Bundle workspace lorebooks into card (`character_book`)"** toggle.
+  - **World Info / Lorebook Editor**: visual CRUD for `.lorebook.json` entries supporting primary/secondary keywords, `selectiveLogic`, signed `insertion_order` (including negative values), position/depth/probability, recursion toggles, search/filter, and one-click offline **QuickJS WASM EJS** sandbox validation.
+- **`oh-story` `d1ee40d1a` genre-pack sync**:
+  - Synced 28 updated genre-style packs completing all **22/22 short-story v2.1 empirical four-stage packs** plus the first **4 flagship long-story genre packs** (`都市高武异能`, `传统玄幻仙侠`, `历史架空权谋`, `古言宅斗重生`).
+
+### Changed
+
+- **Built-in `@opencode/plugin-browser` replaces `browser-cdp` and standalone `webfetch`**:
+  - Retired the `browser-cdp` skill (`14 -> 13` bundled story skills) and 7 CDP-only scraper scripts (`agent-browser --cdp 9222`), and adopted upstream OpenCode's standalone `webfetch` removal (`#75741`, dropping `htmlparser2`).
+  - Rebranded `@opencode/plugin-browser` prompts to OpenTrope and updated `story-long-scan`, `story-short-scan`, and `story-researcher` overlays to use OpenTrope Desktop's embedded Chromium (`tools.browser.*` + built-in `browser` skill), while preserving zero-browser pure-HTTP rank scripts (`qidian-rank-scraper.js`, `qimao-rank-scraper.js`, `aggregate-rank.js`), `websearch`, and Code Mode `fetch()` for headless CLI/TUI workflows.
+- **Curated Dec 23–26 upstream OpenCode TS runtime sync**:
+  - Ported 29 curated upstream TS fixes including Anthropic `message_stop` handling, Gemini repeated-token continuation guards, Google Interactions unsigned metadata fix, context-limit overflow classification, `models.dev` catalog refresh, decoded session history caching across steps (`#76317`), compaction buffer sizing, YAML-indicator frontmatter parsing, `./` glob matching, multi-word session search, Windows path/env fixes, and plugin symlink realpath reloads (keeping Google AI Ultra and vendor-locked endpoints excluded).
+- **CI & release hardening**:
+  - Cross-compiled Desktop CLI sidecars (`darwin-arm64`, `darwin-x64`, `windows-x64`) on `ubuntu-latest` in `.github/workflows/release-desktop.yml`, consolidated macOS packaging onto a single runner (`macos-15-intel` default), added Windows native `tar` extraction in `packages/cli/script/build.ts`, and extended post-publish npm verification to 10 minutes.
+
 ## [0.1.0-beta.1] - 2026-12-23
 
 ### Added
@@ -96,6 +121,7 @@ Initial public alpha release of OpenTrope (`AGPL-3.0-only`), an open-source AI w
 - **Packaging & CI/release pipelines**: Cross-platform npm distribution (`opentrope` and `@opentrope/cli-*` platform packages for macOS arm64/x64, Linux x64/arm64, and Windows x64), local pack dry-run verification, GitHub Actions CI, and npm trusted-publishing release workflow.
 - **Automated verification**: Unit and integration test suites across all OpenTrope packages plus a scripted mock-provider full-chain end-to-end suite (`bun run test:e2e`).
 
+[0.1.0-beta.2]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-beta.1
 [0.1.0-alpha.4]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.3

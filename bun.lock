@@ -110,7 +110,7 @@
     },
     "packages/cli": {
       "name": "@opencode/cli",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "bin": {
         "opentrope": "./bin/opentrope.cjs",
         "otr": "./bin/otr.cjs",
@@ -849,7 +849,7 @@
     },
     "packages/story-core": {
       "name": "@opentrope/story-core",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "dependencies": {
         "@opentrope/story-state": "workspace:*",
         "@opentrope/tavern-compat": "workspace:*",
@@ -863,7 +863,7 @@
     },
     "packages/story-state": {
       "name": "@opentrope/story-state",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "dependencies": {
         "zod": "catalog:",
       },
@@ -875,7 +875,7 @@
     },
     "packages/tavern-compat": {
       "name": "@opentrope/tavern-compat",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "dependencies": {
         "quickjs-emscripten": "0.31.0",
         "zod": "catalog:",
@@ -936,7 +936,7 @@
     },
     "packages/tui-story": {
       "name": "@opentrope/tui-story",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "dependencies": {
         "@opentrope/story-core": "workspace:*",
         "@opentrope/story-state": "workspace:*",
