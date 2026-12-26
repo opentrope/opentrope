@@ -651,7 +651,7 @@ export function selectConnection(
       ok: false,
       error: new Tool.Error({
         message:
-          "No browser is attached to this session. It attaches when the session is open in the OpenCode desktop app. No action ran. Continue without the browser; retry only after it attaches.",
+          "No browser is attached to this session. It attaches when the session is open in the OpenTrope desktop app. No action ran. Continue without the browser; retry only after it attaches.",
       }),
     }
 

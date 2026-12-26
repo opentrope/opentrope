@@ -12,7 +12,7 @@
  *    tavern CoW fork + RP turns + swipe + non-destructive switch overlay ->
  *    distill floors to outline + merge variables back to main ->
  *    export-card back to CCv3 PNG & verify lossless round-trip!
- * 2. Native 14 `/story-*` builtin skill discovery, 7 writing subagents & `providerID/modelID` 3-tier slot routing.
+ * 2. Native 13 `/story*` builtin skill discovery, 7 writing subagents & `providerID/modelID` 3-tier slot routing.
  * 3. Real `OpenCodeLlmAdapter` across all 3 wire protocols (`/v1`, `/v1/responses`, `/v1beta`)
  *    with deterministic exponential-backoff retry verification under simulated HTTP 429s.
  */
@@ -698,16 +698,16 @@ describe("OpenTrope W6 Full-Chain E2E (Wired Runtime + HTTP/SSE + CLI + Mock Pro
     30_000,
   )
 
-  test("discovers all 14 builtin /story-* skills, registers all 7 native subagents, and enforces providerID/modelID 3-tier slot routing", async () => {
+  test("discovers all 13 builtin /story* skills, registers all 7 native subagents, and enforces providerID/modelID 3-tier slot routing", async () => {
     const [core, skillPlugin, agentMod] = await Promise.all([
       loadCoreOpenTrope(),
       loadCoreSkillPlugin(),
       loadCoreAgent(),
     ])
 
-    // 1. Builtin `/story-*` + `/browser-cdp` skill discovery (14 skills)
+    // 1. Builtin `/story*` skill discovery (13 skills; browser-cdp retired in favor of built-in browser skill)
     const discoveredSkills = skillPlugin.loadOpenTropeBuiltinSkills()
-    expect(discoveredSkills.length).toBe(14)
+    expect(discoveredSkills.length).toBe(13)
     expect(discoveredSkills.map((s) => String(s.id)).sort()).toEqual(Object.keys(BUILTIN_SKILLS).sort())
     const longWriteSkill = discoveredSkills.find((s) => String(s.id) === "story-long-write")
     expect(longWriteSkill).toBeDefined()

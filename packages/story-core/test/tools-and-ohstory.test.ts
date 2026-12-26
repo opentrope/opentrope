@@ -63,17 +63,42 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
     expect(manifest!.upstream.repo).toBe("https://github.com/zenstory-ai/oh-story")
     expect(manifest!.upstream.license).toBe("MIT")
     expect(manifest!.upstream.version).toBe("0.14.0")
-    expect(manifest!.skillDirs.length).toBe(14)
+    expect(manifest!.upstream.commit).toBe("d1ee40d1a3eb52dc4afad89ec1a308d085031348")
+    expect(manifest!.skillDirs.length).toBe(13)
     expect(manifest!.fileCount).toBe(Object.keys(manifest!.files).length)
     expect(manifest!.fileCount).toBeGreaterThanOrEqual(340)
 
-    // Verify excluded ZenStory standalone dashboard files are NEVER vendored
+    // Verify excluded ZenStory standalone dashboard & retired CDP-only files are NEVER vendored
     const upstreamFiles = Object.keys(manifest!.files)
     expect(upstreamFiles.some((f) => f.endsWith("dashboard-server.mjs"))).toBe(false)
     expect(upstreamFiles.some((f) => f.startsWith("story/assets/"))).toBe(false)
     expect(upstreamFiles.includes("story/references/dashboard-and-update.md")).toBe(false)
+    expect(upstreamFiles.some((f) => f.startsWith("browser-cdp/"))).toBe(false)
+    for (const retiredCdp of [
+      "story-long-scan/scripts/fanqie-rank-scraper.js",
+      "story-long-scan/scripts/jjwxc-rank-scraper.js",
+      "story-long-scan/scripts/ciweimao-rank-scraper.js",
+      "story-short-scan/scripts/cdp-utils.js",
+      "story-short-scan/scripts/dz-browse-scraper.js",
+      "story-short-scan/scripts/heiyan-booklist-scraper.js",
+      "story-setup/references/zcode/commands/browser-cdp.md",
+    ]) {
+      expect(upstreamFiles.includes(retiredCdp)).toBe(false)
+      expect(fs.existsSync(path.join(loader.getUpstreamRoot(), retiredCdp))).toBe(false)
+    }
+    expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "browser-cdp"))).toBe(false)
     expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "story", "scripts", "dashboard-server.mjs"))).toBe(false)
     expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "story", "assets"))).toBe(false)
+    // Pure-HTTP & aggregation scripts remain present and runnable
+    for (const keptScript of [
+      "story-long-scan/scripts/qidian-rank-scraper.js",
+      "story-long-scan/scripts/qimao-rank-scraper.js",
+      "story-long-scan/scripts/aggregate-rank.js",
+      "story-long-scan/scripts/long_scan_utils.js",
+      "story-short-scan/scripts/aggregate-rank.js",
+    ]) {
+      expect(upstreamFiles.includes(keptScript)).toBe(true)
+    }
 
     // Verify upstream/LICENSE.MIT exists and every manifest file matches exact SHA-256 on disk
     expect(fs.existsSync(path.join(loader.getUpstreamRoot(), "LICENSE.MIT"))).toBe(true)
@@ -89,7 +114,7 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
     // Verify full v0.14.0+ empirical genre catalog: 38 long + 24 short = 62 genre packs
     const catalog = loader.listAvailableTemplates()
     expect(catalog.agents.length).toBe(7)
-    expect(catalog.skills.length).toBe(14)
+    expect(catalog.skills.length).toBe(13)
     expect(catalog.longGenres.length).toBe(38)
     expect(catalog.shortGenres.length).toBe(24)
     expect(catalog.longGenres.length + catalog.shortGenres.length).toBe(62)
@@ -138,6 +163,11 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
     expect(checkerTpl.content).toContain("variables.current.json")
     expect(checkerTpl.content).toContain("严格豁免 Tavern 文风预设")
 
+    const researcherTpl = loader.loadSubagentTemplate("story-researcher")
+    expect(researcherTpl.content).toContain("tools.browser.*")
+    expect(researcherTpl.content).toContain("websearch")
+    expect(researcherTpl.content).toContain("fetch()")
+
     // References: all required manuals load + overlay applies where defined
     for (const refName of [
       "flow-opening-plan.md",
@@ -166,9 +196,9 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
     expect(() => loader.loadRelative("../../package.json")).toThrow(/escapes template root/)
   })
 
-  test("listBuiltinSkillFiles() exposes all 14 skills cleanly for runtime discovery", () => {
+  test("listBuiltinSkillFiles() exposes all 13 skills cleanly for runtime discovery", () => {
     const entries = listBuiltinSkillFiles()
-    expect(entries.length).toBe(14)
+    expect(entries.length).toBe(13)
 
     const ids = entries.map((e) => e.id).sort()
     const expectedIds = listSkillDefinitions()
@@ -191,6 +221,16 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
     expect(storySkill.content).toContain("dashboard-server.mjs")
     expect(storySkill.content).toContain("/workbench")
     expect(storySkill.content).toContain("Story Workbench")
+    expect(storySkill.content).toContain("tools.browser.*")
+
+    const longScanSkill = entries.find((e) => e.id === "story-long-scan")!
+    expect(longScanSkill.content).toContain("tools.browser.tabs.open")
+    expect(longScanSkill.content).toContain("--mode mobile")
+    expect(longScanSkill.content).toContain("--source library")
+
+    const shortScanSkill = entries.find((e) => e.id === "story-short-scan")!
+    expect(shortScanSkill.content).toContain("tools.browser.tabs.open")
+    expect(shortScanSkill.content).toContain("aggregate-rank.js")
 
     const shortWrite = entries.find((e) => e.id === "story-short-write")!
     expect(shortWrite.content).toContain("三单文件")
@@ -275,6 +315,14 @@ describe("Upstream Sync & Overlay Conflict Detector (script/sync-oh-story.ts)", 
       )
       fs.mkdirSync(path.join(mockUpstream, "story", "assets"), { recursive: true })
       fs.writeFileSync(path.join(mockUpstream, "story", "assets", "index.html"), "<html></html>\n", "utf-8")
+      fs.mkdirSync(path.join(mockUpstream, "browser-cdp"), { recursive: true })
+      fs.writeFileSync(path.join(mockUpstream, "browser-cdp", "SKILL.md"), "---\nname: browser-cdp\n---\n", "utf-8")
+      fs.mkdirSync(path.join(mockUpstream, "story-long-scan", "scripts"), { recursive: true })
+      fs.writeFileSync(
+        path.join(mockUpstream, "story-long-scan", "scripts", "fanqie-rank-scraper.js"),
+        "// retired CDP scraper\n",
+        "utf-8",
+      )
 
       // Dry-run flags exact diff & 2 overlay conflicts without mutating disk
       const dryReport = syncOhStory({
@@ -314,6 +362,10 @@ describe("Upstream Sync & Overlay Conflict Detector (script/sync-oh-story.ts)", 
       expect(fs.existsSync(path.join(targetRoot, "upstream", "story", "references", "dashboard-and-update.md"))).toBe(
         false,
       )
+      expect(fs.existsSync(path.join(targetRoot, "upstream", "browser-cdp"))).toBe(false)
+      expect(
+        fs.existsSync(path.join(targetRoot, "upstream", "story-long-scan", "scripts", "fanqie-rank-scraper.js")),
+      ).toBe(false)
 
       // Follow-up dry-run is now clean
       const afterReport = syncOhStory({

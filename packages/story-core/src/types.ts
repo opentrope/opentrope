@@ -40,7 +40,6 @@ export type SkillName =
   | "story-cover"
   | "story-publish"
   | "story-setup"
-  | "browser-cdp"
 
 /**
  * Aligns with @opencode/schema/config/opentrope ModelSlots.

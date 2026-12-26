@@ -23,7 +23,6 @@ export const UPSTREAM_REPO_URL = "https://github.com/zenstory-ai/oh-story"
 export const UPSTREAM_GIT_URL = `${UPSTREAM_REPO_URL}.git`
 
 export const UPSTREAM_SKILL_DIRS = [
-  "browser-cdp",
   "story",
   "story-cover",
   "story-deslop",
@@ -51,6 +50,16 @@ export const IGNORED_EXTENSIONS = new Set([".pyc", ".pyo"])
 export const IGNORED_RELATIVE_PATHS = new Set([
   "story/scripts/dashboard-server.mjs",
   "story/references/dashboard-and-update.md",
+  // CDP-only scrapers & commands retired in favor of OpenTrope's built-in browser plugin (tools.browser.*).
+  // story-long-scan/scripts/cdp-utils.js is retained because qidian-rank-scraper.js (--mode mobile),
+  // qimao-rank-scraper.js (--source library), and long_scan_utils.js import its shared CLI helpers at load time.
+  "story-long-scan/scripts/fanqie-rank-scraper.js",
+  "story-long-scan/scripts/jjwxc-rank-scraper.js",
+  "story-long-scan/scripts/ciweimao-rank-scraper.js",
+  "story-short-scan/scripts/cdp-utils.js",
+  "story-short-scan/scripts/dz-browse-scraper.js",
+  "story-short-scan/scripts/heiyan-booklist-scraper.js",
+  "story-setup/references/zcode/commands/browser-cdp.md",
 ])
 export const IGNORED_RELATIVE_PREFIXES = ["story/assets/"] as const
 
@@ -362,11 +371,10 @@ function applyUpstreamFiles(
 ): void {
   fs.mkdirSync(upstreamRoot, { recursive: true })
 
-  // Remove stale upstream skill dirs / files before verbatim copy
-  for (const skillDir of UPSTREAM_SKILL_DIRS) {
-    const destSkillDir = path.join(upstreamRoot, skillDir)
-    if (fs.existsSync(destSkillDir)) {
-      fs.rmSync(destSkillDir, { recursive: true, force: true })
+  // Remove stale upstream skill dirs (including any retired dirs removed from UPSTREAM_SKILL_DIRS)
+  for (const entry of fs.readdirSync(upstreamRoot, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      fs.rmSync(path.join(upstreamRoot, entry.name), { recursive: true, force: true })
     }
   }
 
@@ -411,8 +419,11 @@ function applyUpstreamFiles(
       ".git",
       "Thumbs.db",
       "dashboard-server.mjs",
+      "browser-cdp/**",
       "story/assets/**",
-      "story/references/dashboard-and-update.md",
+      ...Array.from(IGNORED_RELATIVE_PATHS)
+        .filter((p) => p !== "story/scripts/dashboard-server.mjs")
+        .sort(),
     ],
     fileCount: Object.keys(sortedFiles).length,
     files: sortedFiles,

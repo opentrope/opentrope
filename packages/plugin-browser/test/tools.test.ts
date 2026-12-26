@@ -32,8 +32,13 @@ test("model-written aliases decode to canonical desktop actions; conflicting cho
   expect(parse({ type: "evaluate", tabID, expression: "1", script: "1" })).toEqual({ type: "evaluate", tabID, script: "1" })
 })
 
-test("built-in browser skill uses a virtual skill:// URI", () => {
+test("built-in browser skill uses a virtual skill:// URI and OpenTrope branding", () => {
   expect(String(BrowserSkill.info.path)).toBe("skill://browser/SKILL.md")
+  expect(BrowserSkill.info.content).toContain("OpenTrope desktop app")
+  expect(BrowserSkill.info.content).toContain("runs OpenTrope")
+  expect(BrowserSkill.info.content).toContain("OpenTrope window")
+  expect(BrowserSkill.info.content).toContain("oc-preview:")
+  expect(BrowserSkill.info.content).not.toContain("OpenCode")
 })
 
 test("URL normalization refuses extension pages, which would run with the extension's privileges", () => {

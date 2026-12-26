@@ -494,7 +494,7 @@ export class TemplateLoader {
   }
 
   /**
-   * Exposes all 14 built-in oh-story skills composed with OpenTrope's Tavern overlay
+   * Exposes all 13 built-in oh-story skills composed with OpenTrope's Tavern overlay
    * for direct discovery by `@opencode/core` skill registration (`ConfigSkillPlugin` /
    * `OpenTropeStoryPlugin`), enabling native `/story-*` slash commands out of the box.
    */

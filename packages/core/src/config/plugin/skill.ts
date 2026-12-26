@@ -296,7 +296,7 @@ export interface LoadedOpenTropeSkillEntry {
 }
 
 /**
- * Loads OpenTrope's 14 built-in writing skills (`/story`, `/story-long-write`, ..., `/browser-cdp`)
+ * Loads OpenTrope's 13 built-in writing skills (`/story`, `/story-long-write`, ..., `/story-setup`)
  * from `@opentrope/story-core`'s overlay-composed `oh-story` templates, preserving virtual skill
  * reference files when loaded from a compiled binary's bundled template archive.
  */

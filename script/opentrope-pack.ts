@@ -83,7 +83,6 @@ export const REQUIRED_OH_STORY_SKILLS = [
   "story-cover",
   "story-publish",
   "story-setup",
-  "browser-cdp",
 ] as const
 
 export const REQUIRED_OH_STORY_SUBAGENTS = [
@@ -154,9 +153,10 @@ async function validateStagedStoryCoreTemplates(stageDir: string, pkgName: strin
   }
   if (
     (await fileExists(path.join(upstreamRoot, "story", "scripts", "dashboard-server.mjs"))) ||
-    (await fileExists(path.join(upstreamRoot, "story", "assets")))
+    (await fileExists(path.join(upstreamRoot, "story", "assets"))) ||
+    (await fileExists(path.join(upstreamRoot, "browser-cdp")))
   ) {
-    throw new Error(`${pkgName}: staged templates/oh-story/upstream/ must not include excluded ZenStory dashboard files`)
+    throw new Error(`${pkgName}: staged templates/oh-story/upstream/ must not include excluded dashboard or retired CDP files`)
   }
 }
 
@@ -187,10 +187,13 @@ function validatePackedStoryCoreTemplates(packedFiles: readonly string[], pkgNam
     (file) =>
       file.endsWith("dashboard-server.mjs") ||
       file.startsWith("templates/oh-story/upstream/story/assets/") ||
-      file === "templates/oh-story/upstream/story/references/dashboard-and-update.md",
+      file === "templates/oh-story/upstream/story/references/dashboard-and-update.md" ||
+      file.startsWith("templates/oh-story/upstream/browser-cdp/"),
   )
   if (forbiddenPacked.length > 0) {
-    throw new Error(`${pkgName}: npm pack output includes excluded ZenStory dashboard files: ${forbiddenPacked.join(", ")}`)
+    throw new Error(
+      `${pkgName}: npm pack output includes excluded dashboard or retired CDP files: ${forbiddenPacked.join(", ")}`,
+    )
   }
 }
 

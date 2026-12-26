@@ -1,8 +1,8 @@
 /**
- * @opentrope/story-core — Built-in 14 Writing Skills Registry & Intent Router
+ * @opentrope/story-core — Built-in 13 Writing Skills Registry & Intent Router
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Maps OpenTrope's 14 refactored writing skills, their Tavern scope gate
+ * Maps OpenTrope's 13 refactored writing skills, their Tavern scope gate
  * eligibility, applicable book formats, default primary mode, and template paths.
  */
 
@@ -154,16 +154,6 @@ export const BUILTIN_SKILLS: Readonly<Record<SkillName, SkillDefinition>> = Obje
     triggers: ["/story-setup", "准备写书", "配置写作项目", "检查写作环境"],
     summary: "Initializes .opentrope/ configuration, 3-tier model slots, preset bindings, and book workspaces.",
     templateRelativePath: "skills/story-setup.md",
-  },
-  "browser-cdp": {
-    name: "browser-cdp",
-    displayName: "Chrome CDP Session Helper",
-    defaultMode: "plan",
-    formats: ["long", "short"],
-    activatesTavernScope: false,
-    triggers: ["/browser-cdp", "浏览器操作", "Chrome CDP"],
-    summary: "Optional browser session helper for ranking data acquisition and factual research.",
-    templateRelativePath: "skills/browser-cdp.md",
   },
 } satisfies Record<SkillName, SkillDefinition>)
 

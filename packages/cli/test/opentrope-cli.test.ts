@@ -69,9 +69,9 @@ describe("OpenTrope --version / --help branding", () => {
     expect(uninstall).toContain("OpenTrope versions and channels")
   })
 
-  test("buildBundledOpenTropeTemplates packages and validates all 14 skills and 7 subagents", () => {
+  test("buildBundledOpenTropeTemplates packages and validates all 13 skills and 7 subagents", () => {
     const bundled = buildBundledOpenTropeTemplates()
-    expect(bundled.skillCount).toBe(14)
+    expect(bundled.skillCount).toBe(13)
     expect(bundled.subagentCount).toBe(7)
     expect(bundled.longGenreCount).toBeGreaterThan(0)
     expect(bundled.shortGenreCount).toBeGreaterThan(0)

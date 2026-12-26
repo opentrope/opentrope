@@ -242,7 +242,7 @@ jobs:
           [[ "$TARGET" == windows-* ]] && bin="$bin.exe"
           test -s "$bin"
           ls -l "$bin"; file "$bin"; sha256sum "$bin"
-          # Native host target: verify compiled binary boots AND ships all 14 built-in skills + full subagent prompts.
+          # Native host target: verify compiled binary boots AND ships all 13 built-in story skills + full subagent prompts.
           if [[ "$TARGET" == "linux-x64" ]]; then
             timeout 120 "$bin" --version
             bin_abs="$(realpath "$bin")"
@@ -287,7 +287,7 @@ jobs:
                 "story", "story-long-write", "story-short-write", "story-long-analyze",
                 "story-short-analyze", "story-long-scan", "story-short-scan", "story-import",
                 "story-review", "story-deslop", "story-cover", "story-publish",
-                "story-setup", "browser-cdp",
+                "story-setup",
               ];
               const skillList = Array.isArray(skillsRes) ? skillsRes : Array.isArray(skillsRes.data) ? skillsRes.data : [];
               const skillIds = new Set(skillList.map((s) => s.id));

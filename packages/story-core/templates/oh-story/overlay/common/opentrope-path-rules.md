@@ -13,7 +13,8 @@
 | `node .../outline_view.js` | `@opentrope/story-core` 内置 TS 工具 `outline-view`（`viewOutline` / `parseVolumeOutline` / `checkVolumeOutline`） | 同样强制严禁整读大卷纲，提供 `--toc`、`--unit`、`--chapter`、`--contract`、`--check --strict` 语义 |
 | `node .../storyctl.js chapter check` | `@opentrope/story-core` 内置 TS 工具 `chapter-check`（`checkChapter` / `evaluatePlatformWordcount` / `normalizeChapterPunctuation`） | 确定性平台字数带（番茄/七猫/起点/晋江）、标点检查与可选自动修复、重复章标题检测、竖屏短段节奏体检与落盘完整性校验 |
 | `node .../check-ai-patterns.js` | `@opentrope/story-core` 内置 TS 工具 `ai-patterns`（`detectAiPatterns`） | 内置 `banned-words.md` 与 `deslop-guide.md` 规则，返回带行号/列号/严重级/摘录的结构化 Findings |
-| `.claude/agents/` 等多宿主部署 | OpenTrope 内置原生 7 子代理 + 14 `/story-*` 内置技能 + 三档模型槽（`main` / `planner` / `logistics`） | 无需运行外部部署脚本，启动即用 |
+| `.claude/agents/` 等多宿主部署 | OpenTrope 内置原生 7 子代理 + 13 个 `/story*` 写作技能 + 内置 `browser` 技能（`@opencode/plugin-browser`）+ 三档模型槽（`main` / `planner` / `logistics`） | 无需运行外部部署脚本，启动即用 |
+| `/browser-cdp` + `agent-browser --cdp 9222` | OpenTrope 内置 `browser` 技能（Desktop `tools.browser.*` 内嵌 Chromium，免外部 CLI/端口）+ 无头 CLI/TUI 降级 `websearch` / Code Mode `fetch()` | `browser-cdp` 及纯 CDP 采集脚本已退役，不再依赖本机调试端口 |
 
 ## 二、作用域与模式门控（ScopeGate）
 

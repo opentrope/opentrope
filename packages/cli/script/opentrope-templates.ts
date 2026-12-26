@@ -79,10 +79,13 @@ export function buildBundledOpenTropeTemplates(templatesRoot?: string): BundledT
     (relPath) =>
       relPath.endsWith("dashboard-server.mjs") ||
       relPath.startsWith("upstream/story/assets/") ||
-      relPath === "upstream/story/references/dashboard-and-update.md",
+      relPath === "upstream/story/references/dashboard-and-update.md" ||
+      relPath.startsWith("upstream/browser-cdp/"),
   )
   if (forbidden.length > 0) {
-    throw new Error(`OpenTrope templates bundle contains excluded ZenStory dashboard files: ${forbidden.join(", ")}`)
+    throw new Error(
+      `OpenTrope templates bundle contains excluded dashboard or retired CDP files: ${forbidden.join(", ")}`,
+    )
   }
 
   const archive: BundledTemplatesArchive = {

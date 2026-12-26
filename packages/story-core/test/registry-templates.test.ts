@@ -1,5 +1,5 @@
 /**
- * Tests for built-in 7 Subagents, 14 Skills intent router, and
+ * Tests for built-in 7 Subagents, 13 Skills intent router, and
  * separated MIT-attributed `templates/oh-story/` TemplateLoader.
  */
 
@@ -34,8 +34,8 @@ describe("Built-in Subagent & Skill Registries", () => {
     expect(BUILTIN_SUBAGENTS["story-researcher"].tavernAssemblyEligible).toBe(false)
   })
 
-  test("registers all 14 skills and routes slash commands & natural intents cleanly", () => {
-    expect(listSkillDefinitions().length).toBe(14)
+  test("registers all 13 skills and routes slash commands & natural intents cleanly", () => {
+    expect(listSkillDefinitions().length).toBe(13)
     expect(BUILTIN_SKILLS.story.activatesTavernScope).toBe(true)
     expect(BUILTIN_SKILLS["story-long-write"].activatesTavernScope).toBe(true)
     expect(BUILTIN_SKILLS["story-short-write"].activatesTavernScope).toBe(false)
@@ -49,12 +49,12 @@ describe("Built-in Subagent & Skill Registries", () => {
     expect(routeSkillIntent("/story")).toBe("story")
   })
 
-  test("TemplateLoader loads all 7 subagent templates, 14 skill templates, genre baselines, and MIT attribution", () => {
+  test("TemplateLoader loads all 7 subagent templates, 13 skill templates, genre baselines, and MIT attribution", () => {
     const loader = new TemplateLoader()
     const available = loader.listAvailableTemplates()
 
     expect(available.agents.length).toBe(7)
-    expect(available.skills.length).toBe(14)
+    expect(available.skills.length).toBe(13)
     expect(available.longGenres).toContain("通用长篇.md")
     expect(available.shortGenres).toContain("通用短篇.md")
 
@@ -79,7 +79,7 @@ describe("Built-in Subagent & Skill Registries", () => {
     expect(fs.readFileSync(mitPath, "utf-8")).toContain("oh-story-claudecode")
   })
 
-  test("TemplateLoader serves all 14 skills, 7 subagents, genres, references, and manifests from bundled archive", () => {
+  test("TemplateLoader serves all 13 skills, 7 subagents, genres, references, and manifests from bundled archive", () => {
     const diskLoader = new TemplateLoader()
     const files: Record<string, string> = {}
     const walk = (dir: string, prefix: string) => {
@@ -103,7 +103,7 @@ describe("Built-in Subagent & Skill Registries", () => {
     expect(bundledLoader.hasUpstreamLayout()).toBe(true)
 
     const catalog = bundledLoader.listAvailableTemplates()
-    expect(catalog.skills.length).toBe(14)
+    expect(catalog.skills.length).toBe(13)
     expect(catalog.agents.length).toBe(7)
     expect(catalog.longGenres.length).toBe(38)
     expect(catalog.shortGenres.length).toBe(24)
@@ -112,7 +112,7 @@ describe("Built-in Subagent & Skill Registries", () => {
     expect(catalog.references.length).toBeGreaterThan(0)
 
     const skillEntries = bundledLoader.listBuiltinSkillFiles()
-    expect(skillEntries.length).toBe(14)
+    expect(skillEntries.length).toBe(13)
     for (const entry of skillEntries) {
       expect(entry.bundled).toBe(true)
       expect(entry.filePath).toBe(`skill://${entry.id}/SKILL.md`)
@@ -134,7 +134,7 @@ describe("Built-in Subagent & Skill Registries", () => {
     expect(bundledLoader.loadGenrePack("long", "未知题材").content).toContain("通用长篇")
     expect(bundledLoader.loadReference("flow-drafting.md").overlayApplied).toBe(true)
     expect(bundledLoader.loadRelative("LICENSE.MIT").content).toContain("oh-story-claudecode")
-    expect(bundledLoader.getUpstreamManifest()?.skillDirs.length).toBe(14)
+    expect(bundledLoader.getUpstreamManifest()?.skillDirs.length).toBe(13)
     expect(bundledLoader.getOverlayManifest()?.patches.length).toBeGreaterThan(20)
     expect(() => bundledLoader.loadRelative("../../package.json")).toThrow(/escapes template root/)
   })

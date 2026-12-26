@@ -143,13 +143,6 @@
       "description": "Initializes .opentrope/ config, 3-tier model slots (main/planner/logistics), (provider_id, model_glob) preset bindings, and built-in skills/subagents."
     },
     {
-      "id": "skill-browser-cdp",
-      "overlayFile": "skills/browser-cdp.md",
-      "targets": ["browser-cdp/SKILL.md"],
-      "strategy": "compose",
-      "description": "Preserves opt-in Chrome CDP helper with OpenTrope ScopeGate exemption."
-    },
-    {
       "id": "ref-flow-opening-plan",
       "overlayFile": "references/flow-opening-plan.md",
       "targets": [

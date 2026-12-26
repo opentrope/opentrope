@@ -69,11 +69,11 @@ describe("OpenTrope Core Runtime Bridge — Builtin Skills, 7 Subagents & Live H
     expect(typeof PluginInternal.list).toBe("function")
   })
 
-  test("loadOpenTropeBuiltinSkills discovers all 14 oh-story + OpenTrope overlay skills", () => {
+  test("loadOpenTropeBuiltinSkills discovers all 13 oh-story + OpenTrope overlay skills", () => {
     const skills = loadOpenTropeBuiltinSkills()
     const ids = skills.map((s) => String(s.id)).sort()
     expect(ids).toEqual(Object.keys(BUILTIN_SKILLS).sort())
-    expect(skills.length).toBe(14)
+    expect(skills.length).toBe(13)
 
     const longWrite = skills.find((s) => String(s.id) === "story-long-write")
     expect(longWrite).toBeDefined()

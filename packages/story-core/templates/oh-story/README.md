@@ -4,16 +4,19 @@ This directory holds OpenTrope's complete, upstream-syncable port of the MIT-lic
 [`zenstory-ai/oh-story`](https://github.com/zenstory-ai/oh-story) (formerly `oh-story-claudecode`)
 web-novel engineering methodology, cleanly split into two layers:
 
-- **`upstream/`** *(NEVER mutate manually)* — Verbatim MIT copy of all 14 `oh-story`
-  skills (`story*` + `browser-cdp`), all **38 long-form** and **24 short-form** genre style packs
-  (**62 empirical genre packs** total, including v2.1 short-story archetypes),
+- **`upstream/`** *(NEVER mutate manually)* — Verbatim MIT copy of all **13 `oh-story`
+  writing skills** (`story*`), all **38 long-form** and **24 short-form** genre style packs
+  (**62 empirical genre packs** total, including 22/22 v2.1 short-story packs and flagship long-story packs),
   all **7 subagent templates**, and all workflow/deslop/review reference manuals (`flow-opening-plan.md`,
   `flow-outline.md`, `flow-drafting.md`, `flow-revision.md`, `deslop-guide.md`, `banned-words.md`,
   `signal-index.md`, `genre-readers.md`, `agent-quality.md`, etc.), tracked with exact SHA-256 digests in
   [`upstream/manifest.json`](./upstream/manifest.json) and [`upstream/LICENSE.MIT`](./upstream/LICENSE.MIT).
   Upstream's standalone ZenStory web dashboard (`story/scripts/dashboard-server.mjs`, `story/assets/**`,
-  `story/references/dashboard-and-update.md`) is intentionally excluded; OpenTrope provides its own
-  integrated TUI `/workbench` and Desktop Story Workbench.
+  `story/references/dashboard-and-update.md`) and legacy external Chrome CDP tooling (`browser-cdp/**`
+  and CDP-only rank scrapers) are intentionally excluded; OpenTrope provides its own integrated
+  TUI `/workbench`, Desktop Story Workbench, and built-in `@opencode/plugin-browser` (`browser` skill
+  + `tools.browser.*`), while retaining zero-browser pure-HTTP rank & aggregation scripts
+  (`qidian-rank-scraper.js --mode mobile`, `qimao-rank-scraper.js --source library`, `aggregate-rank.js`).
 - **`overlay/`** *(OpenTrope Tavern-adapted layer)* — Additive adaptation notes and patch manifests
   ([`overlay/overlay-manifest.json`](./overlay/overlay-manifest.json)) layered over `upstream/` at
   runtime by `TemplateLoader` in `@opentrope/story-core`:
