@@ -5,6 +5,35 @@ All notable changes to OpenTrope will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.3] - 2026-12-27
+
+### Fixed
+
+- **[P0] Isolated managed service default ports from upstream OpenCode (`packages/cli/src/services/service-config.ts`)**:
+  - Shifted OpenTrope's default background service port for `latest` / `dev` / `beta` / `next` channels from `0xc0de` (`49374`) to **`0xc0e0` (`49376`)** and `local` from `0xc0df` (`49375`) to **`0xc0e1` (`49377`)** (mapping automatically to `0x70e0` = `28896` and `0x70e1` = `28897` on Windows) so OpenTrope Desktop & CLI run cleanly side-by-side with upstream OpenCode (`49374` / `28894`) without startup port collisions.
+- **Desktop `/hub` correctness bugs**:
+  - Clearing a model slot now sends `""` instead of `undefined` so overrides actually clear on save.
+  - Re-saving an official provider proxy override preserves stored secret headers instead of implicitly clearing them; added an explicit "Clear Stored Secret Headers" action.
+  - Custom gateways now offer Credential Store / `{env:VAR}` / Local key strategies with client-side plaintext guarding instead of submitting raw keys.
+  - Hoisted official provider Base URL normalization (`normalizeOfficialProviderBaseURL`, `BUILTIN_PROVIDER_PROTOCOLS`, `previewNormalizedProviderBaseURL`, header guards) into `@opencode/schema/opentrope-provider-url` as the single source of truth shared by `core` and Desktop, eliminating Google `/v1`, Anthropic `/messages`, and OpenAI protocol drift.
+- **Upstream Anthropic streaming revert (`#76489`)**:
+  - Reverted ending Anthropic replies at `message_stop` (`80575e1`), matching upstream's fix for truncated replies.
+
+### Added
+
+- **Desktop Unified Channel & Model Center (`/hub`, alias `/opentrope-config`) parity with TUI**:
+  - Consolidated Desktop provider entry points: hid upstream Settings → Providers and redirected `/connect`, Settings → Providers, and model-picker `+` connect actions straight to `/hub`; retained Settings → Models (complementary visibility toggles); added an OpenTrope slot-precedence banner with a `/hub` shortcut on Settings → Roles.
+  - Rebuilt Desktop `/hub` into the unified 3-tab architecture (**Providers**, **Model Slots**, **Preset Bindings** shared directly with `/studio` via a single component), moving general toggles plus the new **`Subscription logins (experimental)`** (`opentrope.experimental.subscription_logins`) switch into **Settings → OpenTrope**.
+  - Added official sign-in / API key / OAuth account management (add, rename, switch, remove) inside `/hub`, expanded official proxy overrides across all connected & protocol-inferable built-in providers (`groq`, `mistral`, `siliconflow`, `moonshot`, etc.), added host cache invalidation (`syncHostConfig`) after every write, added searchable grouped model pickers + live session/preset preview on Model Slots, and added the **"This session only" vs "Save as `main`/`planner` slot"** composer prompt in `write`/`tavern`/`plan`.
+  - Added `replaceModels?: boolean` to `UpsertConfigProviderRequest` (`config-store.ts`), probe auto-save up to 30 models in Desktop, and per-model deletion & upstream `modelID` mapping editors in both Desktop `/hub` and TUI `/hub`.
+- **Desktop Visual Floor & Branch DAG Tree (`packages/gui-plugins/src/story/`)**:
+  - Upgraded Story Workbench **Floors & Branches** with a **`List` | `Tree`** toggle and one-click expand to a wide dockable / full-screen panel (`/branches`).
+  - Renders vertical top-to-bottom DAGs for both **`write` mode** (chapter snapshots) and **`tavern` mode** (floors + swipe alternatives) powered by enriched `BranchesStateResponse.dagNodes` and per-node `variableDiffs` (`add`/`replace`/`remove` vs parent snapshot), with Switch Branch, Fork from Here, Swipe, and two-step confirmed Roll Back & Merge into Main actions.
+- **`oh-story` `34e183f` sync**:
+  - Synced 10 newly upgraded long-form empirical v2.1 genre packs (`古代种田经商`, `女频年代军婚`, `女频末世天灾囤货`, `女频马甲星光`, `官场商战职场`, `幻想言情仙侠`, `快穿无限流`, `悬疑灵异`, `豪门虐恋追妻`, `都市高手修真`; 14 upgraded long-form + 22/22 short-form v2.1 packs total; upstream Dashboard excluded).
+- **Curated Dec 26–27 upstream OpenCode fixes (37 commits)**:
+  - Ported TUI **"Revert messages and keep file changes"** (`#76246`), Bedrock Converse / Anthropic Messages / Groq / OpenAI Chat / MiniMax `ai` fixes, background compaction interrupt handling, symlinked config file watching, MCP/Code Mode fixes, `/btw` & reasoning math rendering, and CLI readiness/secret-log hardening.
+
 ## [0.1.0-beta.2] - 2026-12-27
 
 ### Added
@@ -121,6 +150,7 @@ Initial public alpha release of OpenTrope (`AGPL-3.0-only`), an open-source AI w
 - **Packaging & CI/release pipelines**: Cross-platform npm distribution (`opentrope` and `@opentrope/cli-*` platform packages for macOS arm64/x64, Linux x64/arm64, and Windows x64), local pack dry-run verification, GitHub Actions CI, and npm trusted-publishing release workflow.
 - **Automated verification**: Unit and integration test suites across all OpenTrope packages plus a scripted mock-provider full-chain end-to-end suite (`bun run test:e2e`).
 
+[0.1.0-beta.3]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-beta.1
 [0.1.0-alpha.4]: https://github.com/opentrope/opentrope/releases/tag/v0.1.0-alpha.4
