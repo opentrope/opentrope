@@ -26,18 +26,22 @@ const WORKBENCH_TAB_ID = "workbench"
 
 const EDITOR_TAB_ID = "editor"
 
+const BRANCH_DAG_TAB_ID = "branch-dag"
+
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const StoryHubDialog = lazy(() => import("./hub-dialog"))
   const StoryPresetStudioDialog = lazy(() => import("./preset-studio-dialog"))
   const StoryWizardsDialog = lazy(() => import("./wizards-dialog"))
   const StoryWorkbenchPanel = lazy(() => import("./workbench-panel"))
   const StoryChapterEditorPanel = lazy(() => import("./chapter-editor-panel"))
+  const StoryBranchDagPanel = lazy(() => import("./branch-dag-panel"))
   const StorySettingsPage = lazy(() => import("./settings-page"))
 
   onCleanup(
     onIdle(() => {
       void StoryWorkbenchPanel.preload()
       void StoryChapterEditorPanel.preload()
+      void StoryBranchDagPanel.preload()
       void StorySettingsPage.preload()
     }),
   )
@@ -90,16 +94,25 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ctx.layout.open(`${ctx.id}:${EDITOR_TAB_ID}`, target, { tab: "select" })
   }
 
+  const openBranchDagPanel = (session?: MountedSession) => {
+    const target = session ?? ctx.sessions.current()
+
+    if (!target) return
+    ctx.layout.open(`${ctx.id}:${BRANCH_DAG_TAB_ID}`, target, { tab: "select" })
+  }
+
   const runtime = createStoryRuntime(ctx, {
     openHub,
     openStudio,
     openWizards,
     toggleWorkbench,
     openEditorPanel,
+    openBranchDagPanel,
   })
 
   const workbenchKey = () => `${ctx.id}:${WORKBENCH_TAB_ID}`
   const editorKey = () => `${ctx.id}:${EDITOR_TAB_ID}`
+  const branchDagKey = () => `${ctx.id}:${BRANCH_DAG_TAB_ID}`
 
   // Stable panel tab object across session switches so trigger never remounts.
   const workbenchTab: BuiltinPanelTab = {
@@ -132,6 +145,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Show when={runtime.isEditorPathDirty(state.session.directory, runtime.activeEditorPath())}>
           <span data-slot="story-dirty-dot" />
         </Show>
+      </div>
+    ),
+  }
+
+  const branchDagTab: BuiltinPanelTab = {
+    id: BRANCH_DAG_TAB_ID,
+    get title() {
+      return runtime.t("branchDag.panelTitle")
+    },
+    label: () => (
+      <div class="flex items-center gap-1.5">
+        <ctx.ui.Icon name="branch" size="small" />
+        <span>{runtime.t("branchDag.panelTitle")}</span>
       </div>
     ),
   }
@@ -197,6 +223,30 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
+  // 2c. Wide dockable Visual Floor & Branch DAG Tree side panel.
+  ctx.add(BuiltinPanel, {
+    id: BRANCH_DAG_TAB_ID,
+    region: "side",
+    width: 860,
+    mobile: {
+      get title() {
+        return runtime.t("branchDag.panelTitle")
+      },
+      order: 17,
+      kind: "menu",
+      icon: "branch",
+    },
+    list: (input) => (input.open.includes(BRANCH_DAG_TAB_ID) ? [branchDagTab] : []),
+    closed: (): ClosedPanelTab => ({ title: runtime.t("branchDag.panelTitle"), icon: "branch" }),
+    render: (props) => (
+      <StoryRuntimeContext.Provider value={runtime}>
+        <Suspense>
+          <StoryBranchDagPanel session={props.session} />
+        </Suspense>
+      </StoryRuntimeContext.Provider>
+    ),
+  })
+
   // 3. Side panel launcher menu items.
   ctx.add(MenuItem, (): MenuItem | undefined => {
     const session = ctx.sessions.current()
@@ -229,6 +279,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       opened: ctx.layout.state(editorKey(), session) !== "closed",
       order: 6,
       run: () => openEditorPanel(session),
+    }
+  })
+
+  ctx.add(MenuItem, (): MenuItem | undefined => {
+    const session = ctx.sessions.current()
+
+    if (!session) return undefined
+
+    return {
+      menu: "session.panel",
+      id: BRANCH_DAG_TAB_ID,
+      title: runtime.t("branchDag.panelTitle"),
+      icon: "branch",
+      keybind: `${ctx.id}.branchDag`,
+      opened: ctx.layout.state(branchDagKey(), session) !== "closed",
+      order: 7,
+      run: () => openBranchDagPanel(session),
     }
   })
 
@@ -372,6 +439,21 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       slash: { name: "story" },
       enabled: !!ctx.sessions.current(),
       run: () => toggleWorkbench(),
+    }),
+  )
+
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "branchDag",
+      title: runtime.t("branchDag.command.title"),
+      description: runtime.t("branchDag.command.description"),
+      group: runtime.t("command.group"),
+      section: "navigation",
+      slash: { name: "branches" },
+      featured: true,
+      enabled: !!ctx.sessions.current(),
+      run: () => runtime.openBranchDag(),
     }),
   )
 

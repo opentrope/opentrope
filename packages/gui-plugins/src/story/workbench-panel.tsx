@@ -9,12 +9,15 @@ import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
+import { BranchDagView } from "./branch-dag-view"
 import { isCardAssetPath, isLorebookAssetPath, isManuscriptEditablePath } from "./chapter-editor-state"
 import { extractHtmlFromFloorOutput } from "./csp-bridge"
 import { TavernHtmlSandbox } from "./html-sandbox"
 import { toSafeJsonVariables, useStoryRuntime } from "./runtime"
 
 type WorkbenchTab = "variables" | "outline" | "branches" | "switches"
+
+type BranchesViewMode = "list" | "tree"
 
 const decodeJsonValue = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
@@ -300,6 +303,7 @@ export default function StoryWorkbenchPanel(props: { readonly session: MountedSe
   const ui = ctx.ui
 
   const [tab, setTab] = createSignal<WorkbenchTab>("variables")
+  const [branchesView, setBranchesView] = createSignal<BranchesViewMode>("list")
   const [busy, setBusy] = createSignal(false)
   const [varForm, setVarForm] = createStore({ path: "", value: "" })
   const [mergeStrategy, setMergeStrategy] = createSignal<MergeBranchStrategyInput>("three_way")
@@ -772,7 +776,45 @@ export default function StoryWorkbenchPanel(props: { readonly session: MountedSe
           </Match>
 
           <Match when={tab() === "branches"}>
-            <div data-slot="story-card">
+            <div data-slot="story-row">
+              <div data-slot="story-mode-group" role="tablist" aria-label={runtime.t("branchDag.viewToggleLabel")}>
+                <button
+                  type="button"
+                  role="tab"
+                  data-slot="story-mode-btn"
+                  data-active={branchesView() === "list" ? "true" : "false"}
+                  onClick={() => setBranchesView("list")}
+                >
+                  {runtime.t("branchDag.viewList")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-slot="story-mode-btn"
+                  data-active={branchesView() === "tree" ? "true" : "false"}
+                  onClick={() => setBranchesView("tree")}
+                >
+                  {runtime.t("branchDag.viewTree")}
+                </button>
+              </div>
+
+              <Show when={branchesView() === "tree"}>
+                <ui.Button
+                  size="small"
+                  variant="neutral"
+                  icon="expand"
+                  onClick={() => runtime.openBranchDag(props.session)}
+                >
+                  {runtime.t("branchDag.expandWide")}
+                </ui.Button>
+              </Show>
+            </div>
+
+            <Show
+              when={branchesView() === "tree"}
+              fallback={
+                <>
+                  <div data-slot="story-card">
               <div data-slot="story-row">
                 <span class="font-medium">{runtime.t("workbench.branches.active")}</span>
                 <ui.Button size="small" variant="neutral" icon="fork" disabled={busy()} onClick={() => void forkBranch()}>
@@ -908,6 +950,16 @@ export default function StoryWorkbenchPanel(props: { readonly session: MountedSe
                   )
                 }}
               </For>
+            </Show>
+                </>
+              }
+            >
+              <BranchDagView
+                session={props.session}
+                compact={true}
+                hideExpandAction={true}
+                onExpand={() => runtime.openBranchDag(props.session)}
+              />
             </Show>
           </Match>
 

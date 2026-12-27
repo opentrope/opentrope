@@ -48,6 +48,7 @@ export interface StoryOpeners {
   openWizards(tab?: StoryWizardTab): void
   toggleWorkbench(session?: MountedSession): void
   openEditorPanel(session?: MountedSession): void
+  openBranchDagPanel(session?: MountedSession): void
 }
 
 export interface StoryStoreData {
@@ -127,6 +128,7 @@ export interface StoryRuntime {
   openStudio(options?: StudioOpenOptions): void
   openWizards(tab?: StoryWizardTab): void
   toggleWorkbench(session?: MountedSession): void
+  openBranchDag(session?: MountedSession): void
   openSettings(): void
 }
 
@@ -681,6 +683,7 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     openStudio: openers.openStudio,
     openWizards: openers.openWizards,
     toggleWorkbench: openers.toggleWorkbench,
+    openBranchDag: openers.openBranchDagPanel,
     openSettings: () => ctx.layout.settings("opentrope"),
   }
 }
