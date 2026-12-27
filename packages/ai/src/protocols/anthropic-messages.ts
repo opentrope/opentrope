@@ -30,7 +30,13 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import {
+  claudeVersion,
+  defaultClaudeEffort,
+  supportsThinkingBlockBinding,
+  THINKING_BINDING_BETA,
+  THINKING_UPDATES_BETA,
+} from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
@@ -39,7 +45,6 @@ export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
 export const DEFAULT_MAX_TOKENS = 32_000
 const MIN_THINKING_BUDGET = 1_024
-const DEFAULT_EFFORT = "high"
 
 const SSE_EVENTS = new Set([
   "message",
@@ -364,7 +369,7 @@ const AnthropicIterationUsage = Schema.StructWithRest(
 const AnthropicUsage = Schema.StructWithRest(
   Schema.Struct({
     ...AnthropicIterationUsage.schema.fields,
-    iterations: Schema.optional(Schema.Array(AnthropicIterationUsage)),
+    iterations: optionalNull(Schema.Array(AnthropicIterationUsage)),
   }),
   [JsonObject],
 )
@@ -782,7 +787,11 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
       const update = effortUpdate(message)
       if (update) {
         // Accepted at any position, so the text-update placement rules do not apply.
-        messages.push({ role: "system", content: [], output_config: { effort: update.effort ?? DEFAULT_EFFORT } })
+        messages.push({
+          role: "system",
+          content: [],
+          output_config: { effort: update.effort ?? defaultClaudeEffort(request.model) },
+        })
         continue
       }
       // Held like text updates, so one between a tool call and its result lands after the result. Planning keeps a
@@ -944,10 +953,14 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
   const outputConfig = options.output_config ?? options.outputConfig
   const format = outputConfig?.format ?? undefined
   const updates = resolveEffortUpdates(request, options.effort ?? outputConfig?.effort ?? undefined)
+  const topLevelCacheControl = options.cache_control ?? options.cacheControl
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
-  const breakpoints = Cache.newBreakpoints(ANTHROPIC_BREAKPOINT_CAP)
+  // Top-level cache_control counts against the same 4-breakpoint limit.
+  const breakpoints = Cache.newBreakpoints(
+    topLevelCacheControl === undefined ? ANTHROPIC_BREAKPOINT_CAP : ANTHROPIC_BREAKPOINT_CAP - 1,
+  )
   const definitions = ProviderShared.flattenTools(updates.request.tools)
   const tools = definitions.length === 0 ? undefined : definitions.map((tool) => lowerTool(breakpoints, tool))
   // Anthropic rejects tool_choice when no tool is declared; "none" is only meaningful with tools present.
@@ -982,7 +995,7 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
     thinking: applyThinkingBindingDefault(request.model, fitThinking(options.thinking, maxTokens)),
     output_config,
     // top-level passthrough per SDK MessageCreateParamsBase:4638,4643,4649,4654,4670
-    cache_control: options.cache_control ?? options.cacheControl,
+    cache_control: topLevelCacheControl,
     container: options.container,
     inference_geo: options.inference_geo ?? options.inferenceGeo ?? undefined,
     metadata: options.metadata,
@@ -1050,8 +1063,13 @@ const mapUsage = (
     nonCachedInputTokens: nonCached,
     cacheReadInputTokens: cacheRead,
     cacheWriteInputTokens: cacheWrite,
-    reasoningTokens: ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)),
+    reasoningTokens:
+      ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)) ??
+      usage.output_tokens_details?.thinking_tokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches:
+      ProviderShared.sumTokens(...iterations.map((item) => item.server_tool_use?.web_search_requests)) ??
+      usage.server_tool_use?.web_search_requests,
     ...ProviderShared.reportedBilling(usage, frame),
     native: { [metadataKey]: usage },
   })
@@ -1080,6 +1098,7 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, metadataK
     cacheWriteInputTokens,
     reasoningTokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches: right.webSearches ?? left.webSearches,
     cost: right.cost ?? left.cost,
     native: {
       [metadataKey]: mergeJsonRecords(left.native?.[metadataKey], right.native?.[metadataKey]) ?? {},
@@ -1516,7 +1535,6 @@ export const protocol = Protocol.make({
       lifecycle: Lifecycle.initial(),
     }),
     step,
-    terminal: (event) => event.type === "message_stop",
   },
   supportsEffortUpdates,
   toolUpdates,
@@ -1576,7 +1594,10 @@ function requiredBetaHeaders(
   if (body.speed !== undefined) betas.push("fast-mode-2026-02-01")
 
   const thinking = body.thinking
-  if (thinking && !isThinkingOff(thinking) && thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+  if (thinking && !isThinkingOff(thinking)) {
+    if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+    if (thinking.display === "updates") betas.push(THINKING_UPDATES_BETA)
+  }
   return betas
 }
 

@@ -6,6 +6,7 @@ import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
+import { SessionCompaction } from "./compaction.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
@@ -107,6 +108,22 @@ export const layer = Layer.effect(
         holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
       ),
     })
+    // Stops the Session's background summary without booting an instance that holds none. Forked, so an interrupt
+    // never waits on an instance still booting, but only after reading the Session: a removal deletes it next.
+    const cancelCompaction = (sessionID: SessionSchema.ID) =>
+      Effect.gen(function* () {
+        const session = yield* store.get(sessionID)
+        if (!session) return
+        yield* Effect.gen(function* () {
+          if (instances.live && !(yield* instances.live(session))) return
+          yield* SessionCompaction.Service.use((compaction) => compaction.cancel(sessionID)).pipe(
+            instances.provide(session),
+          )
+        }).pipe(
+          Effect.ignoreCause({ log: "Warn", message: "Failed to stop background compaction" }),
+          Effect.forkIn(scope),
+        )
+      })
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
     // Stops a running execution as a user's stop, retiring its doorbells without resuming steering.
@@ -224,17 +241,20 @@ export const layer = Layer.effect(
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
           const interrupted = yield* stop(sessionID, "user")
-          if (!options?.resume) return interrupted
-          // Resume steering input and between-turn control work from the interrupted
-          // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
-          // promotes them, and a control item behind a queued prompt waits its turn.
-          // Interruption acknowledges before cleanup settles, so this wake usually lands
-          // on the stopping execution's doorbell and starts the successor at settle.
-          // Reading the inbox concurrently with the dying drain is safe: delivery consumes
-          // rows inside uninterruptible publications, so a steer row is either still
-          // promotable here or was fully delivered and needs no resumption.
-          const next = yield* SessionInbox.boundary(db, sessionID, "control")
-          if (next._tag === "Control" || next._tag === "Promote") yield* coordinator.wake(sessionID, "steer")
+          if (options?.resume) {
+            // Resume steering input and between-turn control work from the interrupted
+            // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
+            // promotes them, and a control item behind a queued prompt waits its turn.
+            // Interruption acknowledges before cleanup settles, so this wake usually lands
+            // on the stopping execution's doorbell and starts the successor at settle.
+            // Reading the inbox concurrently with the dying drain is safe: delivery consumes
+            // rows inside uninterruptible publications, so a steer row is either still
+            // promotable here or was fully delivered and needs no resumption.
+            const next = yield* SessionInbox.boundary(db, sessionID, "control")
+            if (next._tag === "Control" || next._tag === "Promote") yield* coordinator.wake(sessionID, "steer")
+          }
+          // A background summary outlives the turn that started it, so stop it even when the Session is idle.
+          yield* cancelCompaction(sessionID)
           return interrupted
         }),
       resume: coordinator.run,

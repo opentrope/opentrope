@@ -35,15 +35,8 @@ export const backgrounded = (id: string) => `Script ${id} is still running; its 
  */
 export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
-const BLOCK_TIMEOUT = "2 minutes"
-
 // How long a call waited before its script moved to the background, as its receipt says it.
-const waited = (timeout: number | undefined) =>
-  timeout === undefined
-    ? BLOCK_TIMEOUT
-    : timeout % 60_000 === 0
-      ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}`
-      : `${timeout / 1000} seconds`
+const waited = (timeout: number | undefined) => CodeModeTool.formatTimeout(timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS)
 
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
 /** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
@@ -295,11 +288,7 @@ export const make = Effect.fnUntraced(function* (
           : yield* restore(
               jobs
                 .block({ id, sessionID })
-                .pipe(
-                  Effect.timeoutOption(
-                    options?.timeout === undefined ? BLOCK_TIMEOUT : Duration.millis(options.timeout),
-                  ),
-                ),
+                .pipe(Effect.timeoutOption(Duration.millis(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS))),
             ).pipe(
               // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
               Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
@@ -327,9 +316,14 @@ export const make = Effect.fnUntraced(function* (
           scope,
           repl,
         })
+        const status = options?.background
+          ? `Script ${id} started in the background.`
+          : Option.isSome(blocked)
+            ? `Script ${id} was moved to the background.`
+            : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
         const text = options?.background
-          ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
-          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
+          ? `${status} Its result will arrive as a <background-result> message, even after you end your turn.`
+          : `${status} Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

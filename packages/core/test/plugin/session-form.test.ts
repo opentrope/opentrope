@@ -1,10 +1,14 @@
 import { expect } from "bun:test"
 import { Form } from "@opencode/core/form"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginPromise } from "@opencode/core/plugin/promise"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Effect, Fiber } from "effect"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -129,5 +133,24 @@ it.live("Promise plugins can create, list, get, reply to, and cancel session for
 
     expect(yield* forms.state(ids[0])).toEqual({ status: "answered", answer: { name: "Ava" } })
     expect(yield* forms.state(ids[1])).toEqual({ status: "cancelled", message: "Not needed" })
+  }),
+)
+
+it.live("listing forms for a session in an unloaded Location does not boot it", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const locations = yield* LocationServiceMap.Service
+    const context = yield* PluginHost.make(plugins, "test")
+    const ref = Location.Ref.make({ directory: AbsolutePath.make((yield* tmpdirScoped()).path) })
+    const session = yield* context.session.create({ title: "Idle elsewhere", location: ref })
+    expect(yield* locations.has(ref)).toBe(false)
+
+    expect(yield* context.session.form.list({ sessionID: session.id })).toEqual([])
+    expect(yield* locations.has(ref)).toBe(false)
+
+    // Once the Location is loaded, its pending forms are listed.
+    const created = yield* context.session.form.create({ sessionID: session.id, title: "Deploy", fields })
+    expect(yield* locations.has(ref)).toBe(true)
+    expect((yield* context.session.form.list({ sessionID: session.id })).map((form) => form.id)).toEqual([created.id])
   }),
 )

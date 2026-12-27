@@ -1091,7 +1091,7 @@ describe("ShellTool", () => {
       return Effect.gen(function* () {
         yield* Effect.promise(() =>
           Bun.write(
-            path.join(tmp.path, "opencode.json"),
+            path.join(tmp.path, "opentrope.json"),
             JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
           ),
         )
@@ -1700,9 +1700,7 @@ describe("ShellTool", () => {
           expect(moved.map((job) => job.type)).toEqual(["codemode"])
           const result = yield* Fiber.join(script)
           const jobID = String(result.metadata?.jobID)
-          expect(result.output.output).toContain(
-            `Script ${jobID} is still running after 1 minute and moved to the background.`,
-          )
+          expect(result.output.output).toContain(`Script ${jobID} was moved to the background.`)
           yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
           // The script got the shell's real result, not a "moved to the background" stand-in.
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
@@ -2645,7 +2643,7 @@ describe("ShellTool", () => {
       return Effect.gen(function* () {
         yield* Effect.promise(() =>
           Bun.write(
-            path.join(tmp.path, "opencode.json"),
+            path.join(tmp.path, "opentrope.json"),
             JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
           ),
         )

@@ -66,3 +66,28 @@ it.effect("preserves explicit thinking settings and combines required beta heade
     }
   }),
 )
+
+it.effect("adds the thinking-updates beta header only when display is updates", () =>
+  Effect.gen(function* () {
+    for (const [id, display, expected] of [
+      [
+        "claude-opus-5-6",
+        "updates",
+        "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18",
+      ],
+      ["claude-opus-5-6", "summarized", "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"],
+      ["claude-opus-5-6", "omitted", "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"],
+      ["claude-opus-4-8", "updates", "interleaved-thinking-2025-05-14,thinking-display-updates-2026-08-18"],
+      ["claude-opus-4-8", "summarized", "interleaved-thinking-2025-05-14"],
+    ] as const) {
+      const request = ai.request({
+        model: LanguageModel.make({ id, provider: "anthropic", api }),
+        prompt: "Hello",
+        native: { thinking: { type: "adaptive", display } },
+      })
+      const compiled = yield* compileRequest(request)
+      const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
+      expect(prepared.request.headers["anthropic-beta"]).toBe(expected)
+    }
+  }),
+)
