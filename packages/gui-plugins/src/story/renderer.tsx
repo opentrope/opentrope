@@ -328,6 +328,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           keywords: "mvu variables settlement",
         },
         {
+          id: "opentrope-subscription-logins",
+          title: runtime.t("settings.subscriptionLogins.title"),
+          description: runtime.t("settings.subscriptionLogins.description"),
+          keywords: "subscription oauth login experimental copilot claude opencode go tos",
+        },
+        {
           id: "opentrope-html-sandbox-global",
           title: runtime.t("settings.sandbox.globalTitle"),
           description: runtime.t("settings.sandbox.globalDescription"),
@@ -356,7 +362,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  // 5. Slash commands & Command Palette entries (/hub, /studio, /presets, /wizard, /story).
+  // 5. Slash commands & Command Palette entries (/hub, /opentrope-config, /studio, /presets, /wizard, /story).
   ctx.add(
     Command,
     (): Command => ({
@@ -367,6 +373,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       section: "model",
       slash: { name: "hub" },
       featured: true,
+      run: openHub,
+    }),
+  )
+
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "opentrope-config",
+      title: runtime.t("command.hubConfig.title"),
+      description: runtime.t("command.hub.description"),
+      group: runtime.t("command.group"),
+      section: "model",
+      slash: { name: "opentrope-config" },
       run: openHub,
     }),
   )

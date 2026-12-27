@@ -1056,3 +1056,25 @@
   background: var(--v2-state-bg-danger);
   color: var(--v2-state-fg-danger);
 }
+
+[data-slot="story-scroll-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+[data-slot="story-model-row"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  [data-slot="story-model-row"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

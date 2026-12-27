@@ -108,10 +108,12 @@ export interface StoryRuntime {
   refreshSwitches(): Promise<void>
   refreshAssets(): Promise<void>
   refreshConfig(): Promise<void>
+  syncHostConfig(options?: { readonly reloadLocation?: boolean }): Promise<void>
   refreshAll(): Promise<void>
   setMode(mode: OverlayProfileMode): Promise<void>
   setLocale(locale: LocaleDto): Promise<void>
   setSandboxEnabled(enabled: boolean, scope: ConfigWriteScope): Promise<void>
+  setSubscriptionLoginsEnabled(enabled: boolean): Promise<void>
   patchVariables(operations: readonly JsonPatchOperationDto[], summaryNote?: string): Promise<boolean>
   undoVariables(): Promise<boolean>
   fillComposer(text: string): Promise<void>
@@ -332,6 +334,39 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
       })
   }
 
+  const syncHostConfig = async (options?: { readonly reloadLocation?: boolean }) => {
+    await refreshConfig()
+    const server = activeServer()
+
+    if (!server) return
+
+    if (options?.reloadLocation !== false) {
+      await server.client.location.reload().catch(() => undefined)
+    }
+
+    const dir = activeDirectory()
+    const defaultRef = server.data.location.default()
+    const refs = dir && dir !== defaultRef.directory ? [{ directory: dir }, defaultRef] : [defaultRef]
+
+    for (const ref of refs) {
+      server.data.location.config.invalidate(ref)
+      server.data.location.agent.invalidate(ref)
+      server.data.location.provider.invalidate(ref)
+      server.data.location.model.invalidate(ref)
+      server.data.location.integration.invalidate(ref)
+    }
+
+    await Promise.all(
+      refs.flatMap((ref) => [
+        server.data.location.config.sync(ref),
+        server.data.location.agent.sync(ref),
+        server.data.location.provider.sync(ref),
+        server.data.location.model.sync(ref),
+        server.data.location.integration.sync(ref),
+      ]),
+    ).catch(() => undefined)
+  }
+
   const refreshAll = async () => {
     await Promise.all([
       refreshConfig(),
@@ -506,6 +541,25 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
       .catch((cause) => reportError(normalizeCause(cause)))
   }
 
+  const setSubscriptionLoginsEnabled = async (enabled: boolean) => {
+    const api = client()
+
+    if (!api) return reportError(t("common.noServer"))
+
+    await api
+      .updateConfigSettings({
+        dir: activeDirectory(),
+        scope: "global",
+        experimental: { subscription_logins: enabled },
+      })
+      .then(async (settings) => {
+        if (!ctx.signal.aborted) setData("settings", settings)
+        await syncHostConfig({ reloadLocation: true })
+        ctx.toast.show({ variant: "success", title: t("common.saved") })
+      })
+      .catch((cause) => reportError(normalizeCause(cause)))
+  }
+
   const undoVariables = async (): Promise<boolean> => {
     const api = client()
 
@@ -663,10 +717,12 @@ export function createStoryRuntime(ctx: SetupContext<typeof definition>, openers
     refreshSwitches,
     refreshAssets,
     refreshConfig,
+    syncHostConfig,
     refreshAll,
     setMode,
     setLocale,
     setSandboxEnabled,
+    setSubscriptionLoginsEnabled,
     patchVariables,
     undoVariables,
     fillComposer,

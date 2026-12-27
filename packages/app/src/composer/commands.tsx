@@ -2,6 +2,7 @@ import { createMemo } from "solid-js"
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { triggerOpenTropeHub } from "@/providers/opentrope-hub"
 import { createModelPresets, toggleModelPresetMenu } from "@/providers/models/preset-menu"
 import { PRESET_SLOTS, toggleSpeed } from "@/providers/models/presets"
 import { useSettings } from "@/settings/model"
@@ -49,8 +50,10 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const viewCommand = withCategory(language.t("command.category.view"))
   const serverCommand = withCategory(language.t("command.category.server"))
 
-  // Mirrors the TUI's `/connect`, which the Console's setup steps tell people to run.
+  // Mirrors the TUI's `/connect`, redirecting to OpenTrope `/hub` when the story plugin is active.
   const connectProvider = async () => {
+    if (triggerOpenTropeHub(command)) return
+
     const { DialogConnectProvider } = await import("@/providers/connect/dialog")
     // Like the TUI, the model chosen after connecting applies to this composer.
     void dialog.show(() => <DialogConnectProvider directory={workspace().directory} selection={model} />)
@@ -112,7 +115,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
 
   const chooseModel = () => {
     if (presetMenu()) return toggleModelPresetMenu()
-    void dialog.show(() => <DialogSelectModel model={model} />)
+    void dialog.show(() => <DialogSelectModel model={model} promptSlotScope />)
   }
 
   const viewUsage = async () => {

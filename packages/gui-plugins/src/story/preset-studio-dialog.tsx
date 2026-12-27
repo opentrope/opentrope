@@ -1,11 +1,7 @@
-import type {
-  ConfigWriteScope,
-  OverlayProfileMode,
-  ScopedPresetBindingEntryDto,
-} from "@opencode/client/opentrope"
+import type { OverlayProfileMode } from "@opencode/client/opentrope"
 import { usePlugin, type DialogHandle } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Match, onMount, Show, Switch } from "solid-js"
-import { createStore } from "solid-js/store"
+import { StoryPresetBindingsPanel } from "./preset-bindings-panel"
 import { useStoryRuntime, type StudioTab } from "./runtime"
 import { StudioCardEditor } from "./studio-card-editor"
 import { StudioLorebookEditor } from "./studio-lorebook-editor"
@@ -31,24 +27,6 @@ export default function StoryPresetStudioDialog(props: {
 
       if (activeMode) setOverlayMode(activeMode)
     })
-  })
-
-  const [bindingForm, setBindingForm] = createStore<{
-    scope: ConfigWriteScope
-    editIndex: number | undefined
-    providerId: string
-    modelGlob: string
-    preset: string
-    priority: string
-    enabled: boolean
-  }>({
-    scope: "project",
-    editIndex: undefined,
-    providerId: "*",
-    modelGlob: "*",
-    preset: "",
-    priority: "100",
-    enabled: true,
   })
 
   const activeOverlay = createMemo(() => {
@@ -119,75 +97,6 @@ export default function StoryPresetStudioDialog(props: {
         } else if (patch.resetToDefaults) {
           ctx.toast.show({ variant: "success", title: runtime.t("studio.overlays.resetDone") })
         }
-      })
-      .catch((cause) => {
-        ctx.toast.show({
-          variant: "error",
-          title: runtime.t("common.requestFailed"),
-          description: cause instanceof Error ? cause.message : String(cause),
-        })
-      })
-      .finally(() => setBusy(false))
-  }
-
-  const saveBinding = async () => {
-    const api = runtime.client()
-
-    if (!api || !bindingForm.preset.trim()) return
-    const parsedPriority = Number.parseInt(bindingForm.priority, 10)
-    setBusy(true)
-
-    await api
-      .upsertConfigPresetBinding({
-        dir: runtime.activeDirectory(),
-        scope: bindingForm.scope,
-        index: bindingForm.editIndex,
-        binding: {
-          provider_id: bindingForm.providerId.trim() || "*",
-          model_glob: bindingForm.modelGlob.trim() || "*",
-          preset: bindingForm.preset.trim(),
-          priority: Number.isFinite(parsedPriority) ? parsedPriority : 100,
-          enabled: bindingForm.enabled,
-        },
-      })
-      .then(async () => {
-        setBindingForm({ editIndex: undefined })
-        await runtime.refreshConfig()
-        ctx.toast.show({ variant: "success", title: runtime.t("studio.bindings.saved") })
-      })
-      .catch((cause) => {
-        ctx.toast.show({
-          variant: "error",
-          title: runtime.t("common.requestFailed"),
-          description: cause instanceof Error ? cause.message : String(cause),
-        })
-      })
-      .finally(() => setBusy(false))
-  }
-
-  const editBinding = (entry: ScopedPresetBindingEntryDto) => {
-    setBindingForm({
-      scope: entry.scope,
-      editIndex: entry.index,
-      providerId: entry.binding.provider_id,
-      modelGlob: entry.binding.model_glob,
-      preset: entry.binding.preset,
-      priority: String(entry.binding.priority ?? 100),
-      enabled: entry.binding.enabled !== false,
-    })
-  }
-
-  const deleteBinding = async (entry: ScopedPresetBindingEntryDto) => {
-    const api = runtime.client()
-
-    if (!api) return
-    setBusy(true)
-
-    await api
-      .deleteConfigPresetBinding({ dir: runtime.activeDirectory(), scope: entry.scope, index: entry.index })
-      .then(async () => {
-        await runtime.refreshConfig()
-        ctx.toast.show({ variant: "success", title: runtime.t("studio.bindings.deleted") })
       })
       .catch((cause) => {
         ctx.toast.show({
@@ -393,126 +302,7 @@ export default function StoryPresetStudioDialog(props: {
           </Match>
 
           <Match when={tab() === "bindings"}>
-            <div class="flex flex-col gap-3">
-              <div data-slot="story-card">
-                <div class="font-medium">{runtime.t("studio.bindings.heading")}</div>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  <div data-slot="story-field">
-                    <span data-slot="story-field-label">{runtime.t("common.scope")}</span>
-                    <ui.Select<ConfigWriteScope>
-                      label={runtime.t("common.scope")}
-                      options={[
-                        { value: "project", label: runtime.t("common.scopeProject") },
-                        { value: "global", label: runtime.t("common.scopeGlobal") },
-                      ]}
-                      value={bindingForm.scope}
-                      onChange={(scope) => setBindingForm("scope", scope)}
-                    />
-                  </div>
-                  <div data-slot="story-field">
-                    <span data-slot="story-field-label">{runtime.t("studio.bindings.priority")}</span>
-                    <ui.TextInput
-                      label={runtime.t("studio.bindings.priority")}
-                      value={bindingForm.priority}
-                      onInput={(value) => setBindingForm("priority", value)}
-                    />
-                  </div>
-                </div>
-
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-                  <div data-slot="story-field">
-                    <span data-slot="story-field-label">{runtime.t("studio.bindings.provider")}</span>
-                    <ui.TextInput
-                      label={runtime.t("studio.bindings.provider")}
-                      placeholder="*"
-                      value={bindingForm.providerId}
-                      onInput={(value) => setBindingForm("providerId", value)}
-                    />
-                  </div>
-                  <div data-slot="story-field">
-                    <span data-slot="story-field-label">{runtime.t("studio.bindings.model")}</span>
-                    <ui.TextInput
-                      label={runtime.t("studio.bindings.model")}
-                      placeholder="*gemini*"
-                      value={bindingForm.modelGlob}
-                      onInput={(value) => setBindingForm("modelGlob", value)}
-                    />
-                  </div>
-                  <div data-slot="story-field">
-                    <span data-slot="story-field-label">{runtime.t("studio.bindings.preset")}</span>
-                    <ui.TextInput
-                      label={runtime.t("studio.bindings.preset")}
-                      placeholder="设定/预设/my.preset.json"
-                      value={bindingForm.preset}
-                      onInput={(value) => setBindingForm("preset", value)}
-                    />
-                  </div>
-                </div>
-
-                <Show when={(runtime.data.presetBindings?.availablePresets.length ?? 0) > 0}>
-                  <div class="flex flex-wrap gap-1.5">
-                    <For each={runtime.data.presetBindings?.availablePresets ?? []}>
-                      {(entry) => (
-                        <ui.Button
-                          size="small"
-                          variant="ghost"
-                          onClick={() => setBindingForm("preset", entry.path)}
-                        >
-                          {entry.name} ({entry.scope})
-                        </ui.Button>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-
-                <div data-slot="story-row">
-                  <ui.Switch
-                    label={runtime.t("common.enabled")}
-                    checked={bindingForm.enabled}
-                    onChange={(enabled) => setBindingForm("enabled", enabled)}
-                  />
-                  <ui.Button variant="contrast" busy={busy()} onClick={() => void saveBinding()}>
-                    {bindingForm.editIndex !== undefined ? runtime.t("common.save") : runtime.t("studio.bindings.add")}
-                  </ui.Button>
-                </div>
-              </div>
-
-              <div data-slot="story-card">
-                <Show
-                  when={(runtime.data.presetBindings?.bindings.length ?? 0) > 0}
-                  fallback={
-                    <div class="text-12-regular text-v2-text-text-muted">{runtime.t("studio.bindings.none")}</div>
-                  }
-                >
-                  <For each={runtime.data.presetBindings?.bindings ?? []}>
-                    {(entry) => (
-                      <div data-slot="story-row">
-                        <div class="min-w-0 flex flex-col">
-                          <span data-slot="story-mono" class="truncate">
-                            ({entry.binding.provider_id}, {entry.binding.model_glob}) → {entry.binding.preset}
-                          </span>
-                          <span class="text-12-regular text-v2-text-text-muted">
-                            {entry.scope} · #{entry.binding.priority ?? 100} ·{" "}
-                            {entry.binding.enabled === false ? runtime.t("common.disabled") : runtime.t("common.enabled")}
-                          </span>
-                        </div>
-                        <div class="flex items-center gap-1">
-                          <ui.Button size="small" variant="ghost" onClick={() => editBinding(entry)}>
-                            {runtime.t("common.edit")}
-                          </ui.Button>
-                          <ui.IconButton
-                            icon="trash"
-                            size="small"
-                            label={runtime.t("common.delete")}
-                            onClick={() => void deleteBinding(entry)}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </For>
-                </Show>
-              </div>
-            </div>
+            <StoryPresetBindingsPanel />
           </Match>
 
           <Match when={tab() === "style"}>

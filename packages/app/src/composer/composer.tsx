@@ -195,7 +195,10 @@ function ComposerModelControl(props: {
     if (!props.paid) return props.onUnpaidClick()
     // A pointer open keeps focus in the composer, so the dialog returns it to the caret. A keyboard open
     // (a click with no pointer presses) returns focus to this trigger instead of moving it to the editor.
-    void dialog.show(() => <DialogSelectModel model={props.model} />, detail === 0 ? undefined : props.onClose)
+    void dialog.show(
+      () => <DialogSelectModel model={props.model} promptSlotScope />,
+      detail === 0 ? undefined : props.onClose,
+    )
   }
 
   // A previewed chip is visible before the catalog loads, so a click on it opens the dialog once loading finishes,
@@ -326,6 +329,7 @@ function ComposerModelControl(props: {
         >
           <ModelSelectorDrawer
             model={props.model}
+            promptSlotScope
             trigger={(triggerProps) => (
               <Button
                 {...triggerProps}

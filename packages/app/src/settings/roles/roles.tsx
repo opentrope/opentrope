@@ -6,8 +6,10 @@ import { type Component, createMemo, For, type JSX, Show } from "solid-js"
 
 import { useModels } from "@/providers/models/models"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { hasOpenTropeHubCommand, openTropeLocaleText, triggerOpenTropeHub } from "@/providers/opentrope-hub"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
+import { useCommand } from "@/shell/commands/command"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
 import { SettingsServerDataScope } from "@/settings/server-scope"
@@ -155,6 +157,7 @@ export const SettingsRoles: Component<{
   headerAction?: JSX.Element
 }> = (props) => {
   const language = useLanguage()
+  const command = useCommand()
   const agentModels = createAgentModelsController()
 
   const subagentTitle = (entry: SubagentEntry) =>
@@ -181,6 +184,36 @@ export const SettingsRoles: Component<{
       </div>
 
       <div class="settings-tab-body settings-tab-body--sectioned settings-roles">
+        <div class="flex flex-col gap-2 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <span class="text-13-medium text-v2-text-text-base">
+              {openTropeLocaleText(
+                language.locale(),
+                "Precedence with OpenTrope Model Slots (main / planner / logistics)",
+                "与 OpenTrope 三层模型槽（main / planner / logistics）的优先级说明",
+              )}
+            </span>
+            <span class="text-12-regular text-v2-text-text-muted">
+              {openTropeLocaleText(
+                language.locale(),
+                "Explicit per-role models configured below override OpenTrope's 3-tier slots. Leave roles unset to automatically follow main, planner, and logistics defaults from OpenTrope Hub.",
+                "在此设置的单角色显式模型优先级高于 OpenTrope 三层模型槽；留空时将自动跟随渠道与模型中心中的 main / planner / logistics 默认槽位。",
+              )}
+            </span>
+          </div>
+          <Show when={hasOpenTropeHubCommand(command)}>
+            <Button
+              size="normal"
+              variant="neutral"
+              icon="providers"
+              class="shrink-0"
+              onClick={() => triggerOpenTropeHub(command)}
+            >
+              {openTropeLocaleText(language.locale(), "Open OpenTrope Hub (/hub)", "打开渠道与模型中心 (/hub)")}
+            </Button>
+          </Show>
+        </div>
+
         <Show when={agentModels.subagentIds().length > 0}>
           <section class="settings-section">
             <h3 class="settings-section-title">{language.t("settings.roles.section.subagents")}</h3>

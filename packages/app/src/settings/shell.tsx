@@ -1,8 +1,11 @@
+import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, For, on, onCleanup, onMount, Show, Switch, Match, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
+import { hasOpenTropeHubCommand, openTropeLocaleText, triggerOpenTropeHub } from "@/providers/opentrope-hub"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useCommand } from "@/shell/commands/command"
 import { useTabs } from "@/shell/tabs/tabs"
 import { useGlobal, useServerCtx } from "@/runtime/server/runtime"
 import { ServerConnection } from "@/runtime/server/registry"
@@ -176,6 +179,7 @@ export function SettingsScreen() {
 function RootSettings() {
   const language = useLanguage()
   const platform = usePlatform()
+  const command = useCommand()
   const dialog = useDialog()
   const settings = useSettings()
   const surface = useSettingsSurface()
@@ -204,6 +208,12 @@ function RootSettings() {
 
     if (view.type !== "root") return
 
+    if (view.tab === "providers" && triggerOpenTropeHub(command)) {
+      surface.select(surface.plugins.tabs().has("opentrope") ? "opentrope" : "models")
+
+      return
+    }
+
     if (view.tab === "experimental" && !experimentalSettingsAvailable) surface.open("general")
 
     if (view.tab === "roles" && !settings.general.modelRoles()) surface.open("models")
@@ -226,7 +236,9 @@ function RootSettings() {
   const visibleServerTabs = createMemo(() =>
     serverTabs.filter(
       (item) =>
-        (item.value !== "roles" || settings.general.modelRoles()) && (item.value !== "secrets" || envSecrets()),
+        item.value !== "providers" &&
+        (item.value !== "roles" || settings.general.modelRoles()) &&
+        (item.value !== "secrets" || envSecrets()),
     ),
   )
 
@@ -263,6 +275,8 @@ function RootSettings() {
   )
 
   const change = (value: string) => {
+    if (value === "providers" && triggerOpenTropeHub(command)) return
+
     if (value === "workspaces") setState("worktreeFilterReset", (current) => current + 1)
     surface.select(value)
   }
@@ -322,14 +336,43 @@ function RootSettings() {
         {(server) => (
           <SettingsServerDataScope server={server}>
             <SettingsPanel value="providers">
-              <SettingsProviders
-                directory={undefined}
-                headerAction={<SettingsServerSwitcher />}
-                onSelectProvider={(providerID) => {
-                  setState("modelProvider", providerID)
-                  surface.select("models")
-                }}
-              />
+              <Show
+                when={!hasOpenTropeHubCommand(command)}
+                fallback={
+                  <div class="settings-tab-body settings-tab-body--sectioned">
+                    <div class="flex flex-col gap-3 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01 p-4">
+                      <div class="text-14-medium text-v2-text-text-base">
+                        {openTropeLocaleText(
+                          language.locale(),
+                          "Providers & Gateways have moved to OpenTrope Hub (/hub)",
+                          "服务商与网关配置已统一整合至渠道与模型中心 (/hub)",
+                        )}
+                      </div>
+                      <p class="text-12-regular text-v2-text-text-muted">
+                        {openTropeLocaleText(
+                          language.locale(),
+                          "Manage official sign-ins, proxy overrides, custom gateways, model slots, and preset bindings in one place.",
+                          "请在渠道与模型中心统一管理官方登录、透明代理覆盖、自定义网关、三层模型槽位与预设绑定。",
+                        )}
+                      </p>
+                      <div>
+                        <Button variant="contrast" icon="providers" onClick={() => triggerOpenTropeHub(command)}>
+                          {openTropeLocaleText(language.locale(), "Open OpenTrope Hub (/hub)", "打开渠道与模型中心 (/hub)")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                }
+              >
+                <SettingsProviders
+                  directory={undefined}
+                  headerAction={<SettingsServerSwitcher />}
+                  onSelectProvider={(providerID) => {
+                    setState("modelProvider", providerID)
+                    surface.select("models")
+                  }}
+                />
+              </Show>
             </SettingsPanel>
             <SettingsPanel value="models">
               <SettingsModels

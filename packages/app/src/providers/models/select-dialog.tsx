@@ -58,7 +58,13 @@ import {
   type FlyoutRect,
   type ModelDrawerEvent,
 } from "./select-dialog-machine"
-import { formatKeybindParts, matchKeybind, parseKeybind } from "@/shell/commands/command"
+import { formatKeybindParts, matchKeybind, parseKeybind, useCommand } from "@/shell/commands/command"
+import {
+  hasOpenTropeHubCommand,
+  resolveOpenTropeModelSlotForAgent,
+  triggerOpenTropeHub,
+} from "@/providers/opentrope-hub"
+import { DialogOpenTropeModelScope } from "./opentrope-model-scope"
 import { createEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { matchesModelSearch } from "./search"
@@ -107,7 +113,9 @@ const ModelList: Component<{
   mobile?: boolean
   open?: boolean
   provider?: string
+  promptSlotScope?: boolean
   onSelect: () => void
+  onDismissForPrompt?: () => void
   model?: ModelState
 }> = (props) => {
   const language = useLanguage()
@@ -116,7 +124,9 @@ const ModelList: Component<{
   const controller = createModelSelectorController({
     model: props.model,
     provider: () => props.provider,
+    promptSlotScope: props.promptSlotScope,
     onSelect: props.onSelect,
+    onDismissForPrompt: props.onDismissForPrompt,
   })
 
   const [store, setStore] = createStore<{
@@ -306,15 +316,18 @@ type ModelSelectorTrigger = (props: ModelSelectorTriggerProps) => JSX.Element
 export function ModelSelectorDrawer(props: {
   provider?: string
   model?: ModelState
+  promptSlotScope?: boolean
   trigger: ModelSelectorTrigger
   onClose?: () => void
 }) {
   const dialog = useDialog()
+  const command = useCommand()
   const location = useWorkspaceLocation()
 
   const controller = createModelSelectorController({
     model: props.model,
     provider: () => props.provider,
+    promptSlotScope: props.promptSlotScope,
     onSelect: () => props.onClose?.(),
   })
 
@@ -326,6 +339,8 @@ export function ModelSelectorDrawer(props: {
   }
 
   const connect = async () => {
+    if (triggerOpenTropeHub(command)) return
+
     const { DialogConnectProvider } = await import("@/providers/connect/dialog")
     void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
   }
@@ -336,6 +351,7 @@ export function ModelSelectorDrawer(props: {
       onManage={manage}
       model={props.model}
       provider={props.provider}
+      promptSlotScope={props.promptSlotScope}
       onConnect={connect}
       chatgptPlan={chatgptPlan()}
       onClose={() => props.onClose?.()}
@@ -347,6 +363,7 @@ function ModelDrawer(props: {
   trigger: ModelSelectorTrigger
   model?: ModelState
   provider?: string
+  promptSlotScope?: boolean
   chatgptPlan?: boolean
   onClose: () => void
   onManage: () => void
@@ -423,7 +440,9 @@ function ModelDrawer(props: {
                   open={selectDrawerOpen(drawer())}
                   model={props.model}
                   provider={props.provider}
+                  promptSlotScope={props.promptSlotScope}
                   onSelect={() => dispatch({ type: "action.selected", action: "select" })}
+                  onDismissForPrompt={() => dispatch({ type: "dismissed" })}
                 />
               </div>
               <div data-slot="model-selector-actions" class="flex flex-col gap-2">
@@ -470,9 +489,14 @@ function ModelDrawer(props: {
 function createModelSelectorController(input: {
   provider: () => string | undefined
   model?: ModelState
+  promptSlotScope?: boolean
   onSelect: () => void
+  onDismissForPrompt?: () => void
 }) {
-  const model = input.model ?? useLocal().model
+  const dialog = useDialog()
+  const command = useCommand()
+  const local = input.promptSlotScope || !input.model ? useLocal() : undefined
+  const model = input.model ?? local!.model
   const visible = (item: ModelItem) => model.visible({ modelID: item.id, providerID: item.provider.id })
   const inProvider = (item: ModelItem) => !input.provider() || item.provider.id === input.provider()
 
@@ -502,6 +526,28 @@ function createModelSelectorController(input: {
       return value ? modelKey(value) : undefined
     },
     select: (item: ModelItem, variant?: string | null) => {
+      const slotTarget =
+        input.promptSlotScope && local && hasOpenTropeHubCommand(command)
+          ? resolveOpenTropeModelSlotForAgent(local.agent.current()?.name, local.agent.list())
+          : undefined
+
+      if (slotTarget) {
+        input.onDismissForPrompt?.()
+        void dialog.show(() => (
+          <DialogOpenTropeModelScope
+            mode={slotTarget.mode}
+            slot={slotTarget.slot}
+            providerID={item.provider.id}
+            modelID={item.id}
+            modelName={item.name}
+            variant={variant}
+            model={model}
+          />
+        ))
+
+        return
+      }
+
       // Close the picker before updating recent/visibility so the closing list does not reconcile and re-measure.
       input.onSelect()
       batch(() => {
@@ -570,8 +616,13 @@ function ChatgptPlanFooter() {
   )
 }
 
-export function DialogSelectModel(props: { provider?: string; model?: ModelState }) {
+export function DialogSelectModel(props: {
+  provider?: string
+  model?: ModelState
+  promptSlotScope?: boolean
+}) {
   const dialog = useDialog()
+  const command = useCommand()
   const language = useLanguage()
   const data = useData()
   const location = useWorkspaceLocation()
@@ -581,6 +632,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const controller = createModelSelectorController({
     model: props.model,
     provider: () => props.provider,
+    promptSlotScope: props.promptSlotScope,
     onSelect: () => {
       pendingPlace = undefined
       dispatch({ type: "dismissed" })
@@ -690,6 +742,8 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   }
 
   const connect = async () => {
+    if (triggerOpenTropeHub(command)) return
+
     const { DialogConnectProvider } = await import("@/providers/connect/dialog")
     // The model chosen after connecting applies to this composer.
     void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)

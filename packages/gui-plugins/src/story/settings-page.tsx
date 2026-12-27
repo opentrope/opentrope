@@ -27,7 +27,7 @@ export default function StorySettingsPage() {
         scope: "global",
         ...patch,
       })
-      .then(() => runtime.refreshConfig())
+      .then(() => runtime.syncHostConfig())
       .catch((cause) => {
         ctx.toast.show({
           variant: "error",
@@ -114,6 +114,26 @@ export default function StorySettingsPage() {
             ]}
             value={runtime.data.settings?.effective.settlement ?? "auto"}
             onChange={(settlement) => void updateGlobalSetting({ settlement })}
+          />
+        </ui.SettingsRow>
+      </ui.SettingsSection>
+
+      <ui.SettingsSection
+        title={runtime.t("settings.section.experimental")}
+        footer={
+          <p class="text-12-regular text-v2-text-text-muted">{runtime.t("settings.subscriptionLogins.tosNotice")}</p>
+        }
+      >
+        <ui.SettingsRow
+          id="opentrope-subscription-logins"
+          title={runtime.t("settings.subscriptionLogins.title")}
+          description={runtime.t("settings.subscriptionLogins.description")}
+        >
+          <ui.Switch
+            label={runtime.t("settings.subscriptionLogins.title")}
+            hideLabel
+            checked={runtime.data.settings?.effective.experimental.subscription_logins === true}
+            onChange={(checked) => void runtime.setSubscriptionLoginsEnabled(checked)}
           />
         </ui.SettingsRow>
       </ui.SettingsSection>
