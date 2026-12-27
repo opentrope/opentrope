@@ -6,7 +6,7 @@
     "repo": "https://github.com/zenstory-ai/oh-story",
     "license": "MIT",
     "version": "0.14.0",
-    "commit": "d1ee40d1a3eb52dc4afad89ec1a308d085031348"
+    "commit": "34e183fb84c5e50409e170d4ca156feabf6b3c05"
   },
   "skillDirs": [
     "story",
@@ -326,8 +326,8 @@
       "bytes": 13269
     },
     "story-long-write/references/genre-styles/古代种田经商.md": {
-      "sha256": "409ea79c8846f293714acfba5410399a4a91a72667c937ad842a8c5b8d94744c",
-      "bytes": 14410
+      "sha256": "525fba46fada3a21ab8f8379f5795c5a3ae41dad03c356fb2305d1b150c7f356",
+      "bytes": 12981
     },
     "story-long-write/references/genre-styles/古言宅斗重生.md": {
       "sha256": "d9b09225eac91215852e1e948ba51d1f82be9e93b86ff4e17aa555ab1b564b3f",
@@ -338,40 +338,40 @@
       "bytes": 14768
     },
     "story-long-write/references/genre-styles/女频年代军婚.md": {
-      "sha256": "965b9e9facf1cd264d7f32df881c2c73621a8acbd048ff43c2f1efd244032d07",
-      "bytes": 14691
+      "sha256": "67d94eefd98cd9c430dde9d65b987fb0ccde089275bca360e3a1cbd438d91948",
+      "bytes": 13072
     },
     "story-long-write/references/genre-styles/女频末世天灾囤货.md": {
-      "sha256": "ef2e1956952ea06d40b3b96b0987ee727e3363b75b34b1eb00bd47805f01e7c4",
-      "bytes": 14141
+      "sha256": "8e90ff0f2025fb9e40f56df90a1ccfeb796add47eeb748d11c5be017ea68fc7f",
+      "bytes": 13254
     },
     "story-long-write/references/genre-styles/女频马甲星光.md": {
-      "sha256": "73df8d1e13fe37598f7beadc36f60cbf11730c406fd31acc6c68365d3c27960a",
-      "bytes": 14606
+      "sha256": "5c36ea0fbe94f96a1a58ec7af4508cdcc27148191cf902fddc6a5d24f82e7a97",
+      "bytes": 13527
     },
     "story-long-write/references/genre-styles/官场商战职场.md": {
-      "sha256": "504c94e1f048d382dbd4c449bbf65c99cf2a5ce7f5bee102b8ff51d180099978",
-      "bytes": 14533
+      "sha256": "570770b204e3d1bf4cffc54f883b0cd5e36d780cc0a4af9e90deccfe1580cda6",
+      "bytes": 13753
     },
     "story-long-write/references/genre-styles/家族宗门修仙.md": {
       "sha256": "354e76680936eae865fd82fa9d769445552f7cbbd4aa3fd40b1834c9dc3f5766",
       "bytes": 14690
     },
     "story-long-write/references/genre-styles/幻想言情仙侠.md": {
-      "sha256": "e9e1ea5e172e0b5a6af9b3e0602afea1db78852e8675ed2cdf1c60e68d085f08",
-      "bytes": 13256
+      "sha256": "dcbc8926be8ec344016f8c4da9ea3dd2d5278d71eedc4b16298f4a8816a277ad",
+      "bytes": 12495
     },
     "story-long-write/references/genre-styles/御兽全民转职.md": {
       "sha256": "813b2007a7fc461dde3ecf41ae2d9c72c415eacfe2497a85051067dd28d8d878",
       "bytes": 14446
     },
     "story-long-write/references/genre-styles/快穿无限流.md": {
-      "sha256": "4da5aad9a0dec823f05f163665de190b4b5a3500feb846b3361dc505a0e7f610",
-      "bytes": 14531
+      "sha256": "938aff294a5cd638be6a3b9928e3df1a537f5d132821e53a8c571e46bd07c3b5",
+      "bytes": 13277
     },
     "story-long-write/references/genre-styles/悬疑灵异.md": {
-      "sha256": "eabc22c6ec423d11cd78471d0397aef36be5f20034fcc86b1862c809893f7344",
-      "bytes": 15263
+      "sha256": "e9403fde53bd9baf8b8ea53b1301fb68ab46a0af099327461dd0fd5060265a62",
+      "bytes": 13761
     },
     "story-long-write/references/genre-styles/抗战谍战军事.md": {
       "sha256": "be7bbb924c0b8cf3be1dca0215c5c2ff08ff83d2efe2b5c32c39131347dd1d5b",
@@ -426,8 +426,8 @@
       "bytes": 14585
     },
     "story-long-write/references/genre-styles/豪门虐恋追妻.md": {
-      "sha256": "2001370312477ca8eac6a13256d311e834e4118876511e2f271055f7cbd8ce4b",
-      "bytes": 14901
+      "sha256": "f24c7d1c837cf6b5cb3bf22fc99c1a93f4530fb4834ad52d8beadff230d4e6f3",
+      "bytes": 13830
     },
     "story-long-write/references/genre-styles/通用长篇.md": {
       "sha256": "74d6bcc3d8e9aff6c3f4239d619953e944a96b6f2011fd21d4ceec7563f63462",
@@ -442,8 +442,8 @@
       "bytes": 14313
     },
     "story-long-write/references/genre-styles/都市高手修真.md": {
-      "sha256": "847f6f84d592329cfec0fc8a98a127526e08eceada3322c775cc5fc4278b39e4",
-      "bytes": 14386
+      "sha256": "7c3e2eda54d57b34561f7011f509e58c39202c5c5a738b45089316f22fbfdd46",
+      "bytes": 13093
     },
     "story-long-write/references/genre-styles/都市高武异能.md": {
       "sha256": "c9c91f57ace107e15d2704ee25636558a152e0d8f28430df973500e38fb1433e",
@@ -714,8 +714,8 @@
       "bytes": 13269
     },
     "story-setup/references/agent-references/genre-styles/古代种田经商.md": {
-      "sha256": "409ea79c8846f293714acfba5410399a4a91a72667c937ad842a8c5b8d94744c",
-      "bytes": 14410
+      "sha256": "525fba46fada3a21ab8f8379f5795c5a3ae41dad03c356fb2305d1b150c7f356",
+      "bytes": 12981
     },
     "story-setup/references/agent-references/genre-styles/古言宅斗重生.md": {
       "sha256": "d9b09225eac91215852e1e948ba51d1f82be9e93b86ff4e17aa555ab1b564b3f",
@@ -726,40 +726,40 @@
       "bytes": 14768
     },
     "story-setup/references/agent-references/genre-styles/女频年代军婚.md": {
-      "sha256": "965b9e9facf1cd264d7f32df881c2c73621a8acbd048ff43c2f1efd244032d07",
-      "bytes": 14691
+      "sha256": "67d94eefd98cd9c430dde9d65b987fb0ccde089275bca360e3a1cbd438d91948",
+      "bytes": 13072
     },
     "story-setup/references/agent-references/genre-styles/女频末世天灾囤货.md": {
-      "sha256": "ef2e1956952ea06d40b3b96b0987ee727e3363b75b34b1eb00bd47805f01e7c4",
-      "bytes": 14141
+      "sha256": "8e90ff0f2025fb9e40f56df90a1ccfeb796add47eeb748d11c5be017ea68fc7f",
+      "bytes": 13254
     },
     "story-setup/references/agent-references/genre-styles/女频马甲星光.md": {
-      "sha256": "73df8d1e13fe37598f7beadc36f60cbf11730c406fd31acc6c68365d3c27960a",
-      "bytes": 14606
+      "sha256": "5c36ea0fbe94f96a1a58ec7af4508cdcc27148191cf902fddc6a5d24f82e7a97",
+      "bytes": 13527
     },
     "story-setup/references/agent-references/genre-styles/官场商战职场.md": {
-      "sha256": "504c94e1f048d382dbd4c449bbf65c99cf2a5ce7f5bee102b8ff51d180099978",
-      "bytes": 14533
+      "sha256": "570770b204e3d1bf4cffc54f883b0cd5e36d780cc0a4af9e90deccfe1580cda6",
+      "bytes": 13753
     },
     "story-setup/references/agent-references/genre-styles/家族宗门修仙.md": {
       "sha256": "354e76680936eae865fd82fa9d769445552f7cbbd4aa3fd40b1834c9dc3f5766",
       "bytes": 14690
     },
     "story-setup/references/agent-references/genre-styles/幻想言情仙侠.md": {
-      "sha256": "e9e1ea5e172e0b5a6af9b3e0602afea1db78852e8675ed2cdf1c60e68d085f08",
-      "bytes": 13256
+      "sha256": "dcbc8926be8ec344016f8c4da9ea3dd2d5278d71eedc4b16298f4a8816a277ad",
+      "bytes": 12495
     },
     "story-setup/references/agent-references/genre-styles/御兽全民转职.md": {
       "sha256": "813b2007a7fc461dde3ecf41ae2d9c72c415eacfe2497a85051067dd28d8d878",
       "bytes": 14446
     },
     "story-setup/references/agent-references/genre-styles/快穿无限流.md": {
-      "sha256": "4da5aad9a0dec823f05f163665de190b4b5a3500feb846b3361dc505a0e7f610",
-      "bytes": 14531
+      "sha256": "938aff294a5cd638be6a3b9928e3df1a537f5d132821e53a8c571e46bd07c3b5",
+      "bytes": 13277
     },
     "story-setup/references/agent-references/genre-styles/悬疑灵异.md": {
-      "sha256": "eabc22c6ec423d11cd78471d0397aef36be5f20034fcc86b1862c809893f7344",
-      "bytes": 15263
+      "sha256": "e9403fde53bd9baf8b8ea53b1301fb68ab46a0af099327461dd0fd5060265a62",
+      "bytes": 13761
     },
     "story-setup/references/agent-references/genre-styles/抗战谍战军事.md": {
       "sha256": "be7bbb924c0b8cf3be1dca0215c5c2ff08ff83d2efe2b5c32c39131347dd1d5b",
@@ -814,8 +814,8 @@
       "bytes": 14585
     },
     "story-setup/references/agent-references/genre-styles/豪门虐恋追妻.md": {
-      "sha256": "2001370312477ca8eac6a13256d311e834e4118876511e2f271055f7cbd8ce4b",
-      "bytes": 14901
+      "sha256": "f24c7d1c837cf6b5cb3bf22fc99c1a93f4530fb4834ad52d8beadff230d4e6f3",
+      "bytes": 13830
     },
     "story-setup/references/agent-references/genre-styles/通用长篇.md": {
       "sha256": "74d6bcc3d8e9aff6c3f4239d619953e944a96b6f2011fd21d4ceec7563f63462",
@@ -830,8 +830,8 @@
       "bytes": 14313
     },
     "story-setup/references/agent-references/genre-styles/都市高手修真.md": {
-      "sha256": "847f6f84d592329cfec0fc8a98a127526e08eceada3322c775cc5fc4278b39e4",
-      "bytes": 14386
+      "sha256": "7c3e2eda54d57b34561f7011f509e58c39202c5c5a738b45089316f22fbfdd46",
+      "bytes": 13093
     },
     "story-setup/references/agent-references/genre-styles/都市高武异能.md": {
       "sha256": "c9c91f57ace107e15d2704ee25636558a152e0d8f28430df973500e38fb1433e",

@@ -63,7 +63,7 @@ describe("oh-story Upstream + Overlay Complete Port & TemplateLoader", () => {
     expect(manifest!.upstream.repo).toBe("https://github.com/zenstory-ai/oh-story")
     expect(manifest!.upstream.license).toBe("MIT")
     expect(manifest!.upstream.version).toBe("0.14.0")
-    expect(manifest!.upstream.commit).toBe("d1ee40d1a3eb52dc4afad89ec1a308d085031348")
+    expect(manifest!.upstream.commit).toBe("34e183fb84c5e50409e170d4ca156feabf6b3c05")
     expect(manifest!.skillDirs.length).toBe(13)
     expect(manifest!.fileCount).toBe(Object.keys(manifest!.files).length)
     expect(manifest!.fileCount).toBeGreaterThanOrEqual(340)
