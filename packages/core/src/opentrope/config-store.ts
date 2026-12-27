@@ -41,19 +41,26 @@ import type {
   UpsertPresetBindingRequest,
 } from "./contract.js"
 import {
+  buildProbeEndpoint,
+  inferBuiltinProviderProtocol,
+  isEnvSubstitution,
+  isSecretGatewayHeaderName,
+  normalizeBaseURL,
+  normalizeOfficialProviderBaseURL,
+} from "@opencode/schema/opentrope-provider-url"
+import {
   gatewayHeadersIntegrationID,
   getBuiltinProviderEnvVars,
   getProviderTemplate,
-  inferBuiltinProviderProtocol,
   inferProtocolFromPackage,
   listProviderTemplates,
-  normalizeBaseURL,
-  normalizeOfficialProviderBaseURL,
   PROTOCOL_PACKAGES,
   providerIdFromGatewayHeadersIntegrationID,
 } from "./gateway.js"
 import { openTropeEventHub } from "./service.js"
 import { AGENT_SLOT_DEFAULTS, resolveSlotForAgent, slotForAgent, type ModelSelectionRef } from "./slots.js"
+
+export { buildProbeEndpoint, isEnvSubstitution }
 
 const JSONC_FORMAT = {
   insertSpaces: true,
@@ -61,10 +68,7 @@ const JSONC_FORMAT = {
   eol: "\n",
 } as const
 
-const ENV_SUBSTITUTION_RE = /^\{env:[A-Za-z0-9_]+\}$/
 const EMBEDDED_ENV_RE = /\{env:([A-Za-z0-9_]+)\}/g
-const SAFE_HEADER_ENV_REMAINDER_RE = /^(?:bearer|basic|token|apikey|api-key)?[:\s-]*$/i
-const SECRET_HEADER_RE = /^(authorization|x-api-key|api-key|cf-aig-authorization|x-goog-api-key|x-gateway-token)$/i
 
 const decodeSecretHeadersJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
@@ -223,7 +227,7 @@ function maskApiKey(value: string | undefined): string | undefined {
   if (!value) return undefined
   const trimmed = value.trim()
   if (!trimmed) return undefined
-  if (ENV_SUBSTITUTION_RE.test(trimmed)) return trimmed
+  if (isEnvSubstitution(trimmed)) return trimmed
   if (trimmed.length <= 8) return "****"
   return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`
 }
@@ -256,18 +260,6 @@ function redactSecret(text: string, secrets: ReadonlyArray<string | undefined>):
   return out
 }
 
-export function isEnvSubstitution(value: string, options?: { readonly allowEmbedded?: boolean }): boolean {
-  const trimmed = value.trim()
-  if (!trimmed) return false
-  if (ENV_SUBSTITUTION_RE.test(trimmed)) return true
-  if (!options?.allowEmbedded) return false
-  EMBEDDED_ENV_RE.lastIndex = 0
-  const matches = trimmed.match(EMBEDDED_ENV_RE)
-  if (!matches || matches.length === 0) return false
-  const withoutEnv = trimmed.replace(EMBEDDED_ENV_RE, "").trim()
-  return withoutEnv === "" || SAFE_HEADER_ENV_REMAINDER_RE.test(withoutEnv)
-}
-
 function isPlaintextSecretValue(value: unknown, options?: { readonly allowEmbedded?: boolean }): value is string {
   if (typeof value !== "string") return false
   const trimmed = value.trim()
@@ -283,7 +275,7 @@ function validateNoPlaintextSecrets(input: UpsertConfigProviderRequest): void {
   }
   if (!input.headers) return
   for (const [k, v] of Object.entries(input.headers)) {
-    if (!SECRET_HEADER_RE.test(k.trim())) continue
+    if (!isSecretGatewayHeaderName(k)) continue
     if (isPlaintextSecretValue(v, { allowEmbedded: true })) {
       throw new Error(
         `Cannot write plaintext secret (headers.${k}) to opentrope.json; store secret headers via secretHeaders (credential store) or use {env:VAR_NAME}.`,
@@ -494,6 +486,7 @@ export async function upsertConfiguredProvider(
       request.template === undefined &&
       request.protocol === undefined &&
       request.models === undefined &&
+      request.replaceModels !== true &&
       existingProvider?.protocol === undefined &&
       existingProvider?.package === undefined &&
       existingProvider?.template === undefined)
@@ -590,19 +583,24 @@ export async function upsertConfiguredProvider(
       : undefined
 
   const existingModels = asRecord(existingProvider?.models)
-  const modelsRecord: Record<string, unknown> = existingModels ? { ...existingModels } : {}
+  const modelsRecord: Record<string, unknown> =
+    request.replaceModels === true ? {} : existingModels ? { ...existingModels } : {}
   if (request.models) {
     for (const model of request.models) {
       const mId = model.id.trim()
       if (!mId) continue
-      modelsRecord[mId] = {
-        ...(model.name?.trim() ? { name: model.name.trim() } : {}),
-        ...(model.modelID?.trim() ? { modelID: model.modelID.trim() } : {}),
-      }
+      const priorEntry = asRecord(existingModels?.[mId])
+      const nextEntry: Record<string, unknown> = priorEntry ? { ...priorEntry } : {}
+      delete nextEntry.name
+      delete nextEntry.modelID
+      if (model.name?.trim()) nextEntry.name = model.name.trim()
+      if (model.modelID?.trim()) nextEntry.modelID = model.modelID.trim()
+      modelsRecord[mId] = nextEntry
     }
   }
 
   const cleanedHeaders = request.headers !== undefined ? cleanHeaderRecord(request.headers) : undefined
+  const cleanedModelMap = request.modelMap !== undefined ? cleanHeaderRecord(request.modelMap) : undefined
   const nextProvider: Record<string, unknown> = {
     ...(existingProvider ?? {}),
     ...(request.name !== undefined ? { name: request.name.trim() || id } : {}),
@@ -625,8 +623,14 @@ export async function upsertConfiguredProvider(
       : cleanedHeaders !== undefined
         ? { headers: Object.keys(cleanedHeaders).length > 0 ? cleanedHeaders : undefined }
         : {}),
-    ...(request.modelMap !== undefined ? { modelMap: { ...request.modelMap } } : {}),
-    ...(Object.keys(modelsRecord).length > 0 ? { models: modelsRecord } : {}),
+    ...(cleanedModelMap !== undefined
+      ? { modelMap: Object.keys(cleanedModelMap).length > 0 ? cleanedModelMap : undefined }
+      : {}),
+    ...(request.replaceModels === true
+      ? { models: Object.keys(modelsRecord).length > 0 ? modelsRecord : undefined }
+      : Object.keys(modelsRecord).length > 0
+        ? { models: modelsRecord }
+        : {}),
   }
 
   for (const [k, v] of Object.entries(nextProvider)) {
@@ -773,30 +777,6 @@ export async function deleteConfiguredProvider(
   return listConfiguredProviders({ dir, credentials: options?.credentials })
 }
 
-function appendPathSegment(baseURL: string, segment: string): string {
-  const parsed = new URL(baseURL)
-  const pathname = parsed.pathname.replace(/\/+$/, "")
-  return `${parsed.origin}${pathname}${segment}${parsed.search}`
-}
-
-export function buildProbeEndpoint(baseURL: string, protocol: GatewayProtocolDto, providerId?: string): string {
-  const normalized = normalizeOfficialProviderBaseURL(providerId ?? "", baseURL, protocol)
-  if (protocol === "google" || protocol === "anthropic") {
-    return appendPathSegment(normalized, "/models")
-  }
-  const parsed = new URL(normalized)
-  const pathname = parsed.pathname.replace(/\/+$/, "")
-  const stripped =
-    protocol === "openai-responses" && pathname.endsWith("/responses")
-      ? pathname.slice(0, -"/responses".length)
-      : pathname
-  const isOfficialBuiltin = inferBuiltinProviderProtocol(providerId) !== undefined
-  if (!stripped && !isOfficialBuiltin) {
-    return `${parsed.origin}/v1/models${parsed.search}`
-  }
-  return `${parsed.origin}${stripped}/models${parsed.search}`
-}
-
 function parseProbedModels(body: unknown, protocol: GatewayProtocolDto): ConfiguredProviderModelDto[] {
   const obj = asRecord(body)
   if (!obj) return []
@@ -852,7 +832,7 @@ export async function probeProviderEndpoint(
         const resolved = resolveEnvValue(v)
         if (resolved !== undefined) {
           configuredHeaders[k] = resolved
-          if (SECRET_HEADER_RE.test(k.trim())) redactedSecrets.push(resolved)
+          if (isSecretGatewayHeaderName(k)) redactedSecrets.push(resolved)
         }
       }
     }
@@ -906,7 +886,7 @@ export async function probeProviderEndpoint(
       const resolved = resolveEnvValue(v)
       if (resolved !== undefined) {
         headers[k] = resolved
-        if (SECRET_HEADER_RE.test(k.trim())) redactedSecrets.push(resolved)
+        if (isSecretGatewayHeaderName(k)) redactedSecrets.push(resolved)
       }
     }
   }

@@ -105,7 +105,7 @@ serviceTest(
         process.platform !== "win32" && Bun.which("lsof") ? `PID ${process.pid} (` : "another process"
       }`,
     )
-    expect(conflict).toContain("opencode service set port <port>")
+    expect(conflict).toContain("opentrope service set port <port>")
     expect(await servers(home)).toEqual([])
     expect(await Bun.file(home.registration).exists()).toBe(false)
 
@@ -150,13 +150,13 @@ async function serviceHome(options: { readonly failBoot?: boolean } = {}) {
   const overrides = {
     OPENCODE_SERVICE_BIND_TIMEOUT_MS: "2000",
     OPENCODE_SERVICE_REGISTRATION_INTERVAL_MS: "100",
-    ...(options.failBoot ? { OPENCODE_DB: path.join(root, "database") } : {}),
+    ...(options.failBoot ? { OPENCODE_DB: path.join(root, "database"), OPENTROPE_DB: path.join(root, "database") } : {}),
   }
   const home = {
     root,
     port,
     entry: homeEntry,
-    registration: path.join(root, "state", "opencode", "service-local.json"),
+    registration: path.join(root, "state", "opentrope", "service-local.json"),
     env: Object.fromEntries(
       Object.entries(isolatedEnv(root, overrides)).filter((entry): entry is [string, string] => entry[1] !== undefined),
     ),

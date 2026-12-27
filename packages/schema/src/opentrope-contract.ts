@@ -2,6 +2,31 @@ export * as OpenTropeContract from "./opentrope-contract.js"
 
 import type { PrimaryMode } from "./config/opentrope.js"
 
+export {
+  BUILTIN_PROVIDER_PROTOCOLS,
+  OFFICIAL_BUILTIN_PROVIDERS,
+  PROTOCOL_SAMPLE_PATHS,
+  SECRET_GATEWAY_HEADER_RE,
+  STRIPPED_VENDOR_PROVIDERS,
+  VENDOR_LOCKED_HOST_PATTERNS,
+  VendorLockedEndpointError,
+  buildProbeEndpoint,
+  canSaveGatewayHeader,
+  getOfficialProviderSpec,
+  inferBuiltinProviderProtocol,
+  isEnvSubstitution,
+  isSafeProjectHeaderValue,
+  isSecretGatewayHeaderName,
+  isVendorLockedEndpoint,
+  normalizeBaseURL,
+  normalizeOfficialProviderBaseURL,
+  previewNormalizedProviderBaseURL,
+  resolveProviderProtocol,
+  type NormalizedProviderUrlPreview,
+  type OfficialBuiltinProviderSpec,
+  type ProviderUrlWriteScope,
+} from "./opentrope-provider-url.js"
+
 // ---------------------------------------------------------------------------
 // Endpoint Constants
 // ---------------------------------------------------------------------------
@@ -198,6 +223,39 @@ export interface StoryWorkspaceSummaryDto {
   readonly totalChapterChars: number
 }
 
+export interface VariableDiffEntryDto {
+  readonly path: string
+  readonly op: "add" | "replace" | "remove"
+  readonly before?: unknown
+  readonly after?: unknown
+}
+
+export type BranchDagNodeKindDto = "init" | "chapter" | "floor" | "merge" | "checkpoint"
+
+export interface BranchDagNodeDto {
+  readonly nodeId: string
+  readonly snapshotId: string
+  readonly parentNodeId: string | null
+  readonly parentSnapshotId: string | null
+  readonly branchId: string
+  readonly kind: BranchDagNodeKindDto
+  readonly floorIndex: number
+  readonly role?: "user" | "assistant" | "system" | "narrator"
+  readonly speaker?: string
+  readonly title?: string
+  readonly chapterNumber?: number
+  readonly charCount?: number
+  readonly swipes?: readonly string[]
+  readonly activeSwipeIndex?: number
+  readonly timestamp?: number
+  readonly variableCount?: number
+  readonly variablePatchCount: number
+  readonly variableDiffs: readonly VariableDiffEntryDto[]
+  readonly variableDiffsTruncated?: boolean
+  readonly totalVariableDiffCount?: number
+  readonly summaryNote?: string
+}
+
 export interface FloorMessageDto {
   readonly nodeId: string
   readonly floorIndex: number
@@ -208,6 +266,12 @@ export interface FloorMessageDto {
   readonly timestamp?: number
   readonly variablePatchCount?: number
   readonly summaryNote?: string
+  readonly snapshotId?: string
+  readonly parentNodeId?: string | null
+  readonly branchId?: string
+  readonly variableDiffs?: readonly VariableDiffEntryDto[]
+  readonly variableDiffsTruncated?: boolean
+  readonly totalVariableDiffCount?: number
 }
 
 export interface StoryBranchDto {
@@ -233,6 +297,10 @@ export interface ChapterSnapshotDto {
   readonly charCount?: number
   readonly timestamp?: number
   readonly variableCount?: number
+  readonly parentSnapshotId?: string | null
+  readonly variableDiffs?: readonly VariableDiffEntryDto[]
+  readonly variableDiffsTruncated?: boolean
+  readonly totalVariableDiffCount?: number
 }
 
 export interface StorySummaryItemDto {
@@ -702,6 +770,7 @@ export interface BranchesStateResponse {
   readonly branches: readonly StoryBranchDto[]
   readonly floors: readonly FloorMessageDto[]
   readonly chapterSnapshots: readonly ChapterSnapshotDto[]
+  readonly dagNodes?: readonly BranchDagNodeDto[]
   readonly updatedAt: string
 }
 
@@ -992,6 +1061,8 @@ export interface UpsertConfigProviderRequest {
   readonly clearSecretHeaders?: boolean
   readonly modelMap?: Readonly<Record<string, string>>
   readonly models?: readonly ConfiguredProviderModelDto[]
+  /** When true, replaces the provider's configured `models` map with `models ?? []` instead of merging into existing models. */
+  readonly replaceModels?: boolean
 }
 
 export interface DeleteConfigProviderRequest {

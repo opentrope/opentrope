@@ -281,4 +281,105 @@ describe("OpenTropeConfigStore — JSONC preservation, secret boundaries, probe,
     expect(methods.length).toBe(7)
     expect(methods.every((m) => m.hasForm)).toBe(true)
   })
+
+  test("supports replaceModels: true for per-model deletion, modelID mapping updates, and modelMap round-trips", async () => {
+    const { globalDir, projectDir } = setupIsolatedDirs()
+    const globalJsonc = path.join(globalDir, "opentrope.jsonc")
+    fs.writeFileSync(
+      globalJsonc,
+      JSON.stringify(
+        {
+          providers: {
+            "custom-gw": {
+              protocol: "openai-compatible",
+              baseURL: "https://relay.example.com/v1",
+              models: {
+                "writer-main": {
+                  name: "Writer Main",
+                  modelID: "upstream-old-v1",
+                  limit: { context: 128000, output: 8192 },
+                },
+                "planner-aux": {
+                  name: "Planner Aux",
+                  modelID: "upstream-planner",
+                },
+              },
+              modelMap: {
+                "legacy-alias": "upstream-legacy",
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf-8",
+    )
+
+    // GET round-trips both model.modelID and modelMap
+    const initial = await listConfiguredProviders({ dir: projectDir })
+    const initialGw = initial.providers.find((p) => p.id === "custom-gw" && p.scope === "global")
+    expect(initialGw?.models).toEqual([
+      { id: "writer-main", name: "Writer Main", modelID: "upstream-old-v1" },
+      { id: "planner-aux", name: "Planner Aux", modelID: "upstream-planner" },
+    ])
+    expect(initialGw?.modelMap).toEqual({ "legacy-alias": "upstream-legacy" })
+
+    // replaceModels: true deletes "planner-aux", updates "writer-main" modelID, preserves limit, and updates modelMap
+    const replaced = await upsertConfiguredProvider({
+      dir: projectDir,
+      scope: "global",
+      id: "custom-gw",
+      protocol: "openai-compatible",
+      baseURL: "https://relay.example.com/v1",
+      replaceModels: true,
+      models: [{ id: "writer-main", name: "Writer Main", modelID: "upstream-new-v2" }],
+      modelMap: { "fast-alias": "upstream-fast-v2" },
+    })
+    const afterReplace = replaced.providers.find((p) => p.id === "custom-gw" && p.scope === "global")
+    expect(afterReplace?.models).toEqual([{ id: "writer-main", name: "Writer Main", modelID: "upstream-new-v2" }])
+    expect(afterReplace?.modelMap).toEqual({ "fast-alias": "upstream-fast-v2" })
+
+    const diskAfterReplace = JSON.parse(fs.readFileSync(globalJsonc, "utf-8")) as {
+      providers: Record<string, { models?: Record<string, Record<string, unknown>>; modelMap?: Record<string, string> }>
+    }
+    expect(diskAfterReplace.providers["custom-gw"]?.models?.["planner-aux"]).toBeUndefined()
+    expect(diskAfterReplace.providers["custom-gw"]?.models?.["writer-main"]?.modelID).toBe("upstream-new-v2")
+    expect(diskAfterReplace.providers["custom-gw"]?.models?.["writer-main"]?.limit).toEqual({
+      context: 128000,
+      output: 8192,
+    })
+
+    // Clearing modelID on an existing model removes modelID cleanly
+    const clearedMapping = await upsertConfiguredProvider({
+      dir: projectDir,
+      scope: "global",
+      id: "custom-gw",
+      protocol: "openai-compatible",
+      baseURL: "https://relay.example.com/v1",
+      replaceModels: true,
+      models: [{ id: "writer-main", name: "Writer Main" }],
+      modelMap: {},
+    })
+    const afterClearMap = clearedMapping.providers.find((p) => p.id === "custom-gw" && p.scope === "global")
+    expect(afterClearMap?.models).toEqual([{ id: "writer-main", name: "Writer Main" }])
+    expect(afterClearMap?.modelMap).toBeUndefined()
+
+    // replaceModels: true with empty models removes the models section completely
+    const emptied = await upsertConfiguredProvider({
+      dir: projectDir,
+      scope: "global",
+      id: "custom-gw",
+      protocol: "openai-compatible",
+      baseURL: "https://relay.example.com/v1",
+      replaceModels: true,
+      models: [],
+    })
+    const afterEmpty = emptied.providers.find((p) => p.id === "custom-gw" && p.scope === "global")
+    expect(afterEmpty?.models).toEqual([])
+    const diskAfterEmpty = JSON.parse(fs.readFileSync(globalJsonc, "utf-8")) as {
+      providers: Record<string, { models?: Record<string, unknown> }>
+    }
+    expect(diskAfterEmpty.providers["custom-gw"]?.models).toBeUndefined()
+  })
 })

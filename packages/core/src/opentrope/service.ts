@@ -38,6 +38,7 @@ import {
   createDefaultNovelSchema,
   diffVariableTrees,
   extractInitVarFromEntries,
+  getVariableByPath,
   jsonPatchOperationSchema,
   settleTurn,
   type BranchRecord,
@@ -68,6 +69,7 @@ import {
   type LorebookSwitchGroup,
 } from "@opentrope/tavern-compat"
 import type {
+  BranchDagNodeDto,
   BranchesStateResponse,
   ChapterSnapshotDto,
   DistillFloorsRequest,
@@ -131,6 +133,7 @@ import type {
   UnpackWorkspaceRequest,
   UnpackWorkspaceResponse,
   UpdateSwitchOverlayRequest,
+  VariableDiffEntryDto,
   WorldbookSwitchGroupDto,
 } from "./contract.js"
 import { getProviderTemplate, inferProtocolFromPackage } from "./gateway.js"
@@ -1127,8 +1130,56 @@ function loadWorkspaceCards(dir: string): {
   return { characterCard: null, protagonistCard }
 }
 
-function mapNodeToFloorDto(node: TimelineNode): FloorMessageDto {
-  const metaSpeaker =
+const MAX_VARIABLE_DIFFS_PER_NODE = 50
+
+interface NodeVariableDiffSummary {
+  readonly variableDiffs: readonly VariableDiffEntryDto[]
+  readonly totalVariableDiffCount: number
+  readonly variableDiffsTruncated?: true
+}
+
+function computeNodeVariableDiffs(parent: TimelineNode | null, node: TimelineNode): NodeVariableDiffSummary {
+  if (!parent || parent.variablesHash === node.variablesHash) {
+    return { variableDiffs: [], totalVariableDiffCount: 0 }
+  }
+  const ops = diffVariableTrees(parent.variables, node.variables)
+  const variableDiffs = ops.slice(0, MAX_VARIABLE_DIFFS_PER_NODE).flatMap<VariableDiffEntryDto>((op) => {
+    if (op.op === "add") {
+      return [{ path: op.path, op: "add" as const, after: op.value }]
+    }
+    if (op.op === "remove") {
+      return [
+        {
+          path: op.path,
+          op: "remove" as const,
+          before: getVariableByPath(parent.variables, op.path, { strict: true }),
+        },
+      ]
+    }
+    if (op.op === "replace") {
+      return [
+        {
+          path: op.path,
+          op: "replace" as const,
+          before: getVariableByPath(parent.variables, op.path, { strict: true }),
+          after: op.value,
+        },
+      ]
+    }
+    return []
+  })
+  return {
+    variableDiffs,
+    totalVariableDiffCount: ops.length,
+    ...(ops.length > MAX_VARIABLE_DIFFS_PER_NODE ? { variableDiffsTruncated: true as const } : {}),
+  }
+}
+
+function resolveNodeRoleAndSpeaker(node: TimelineNode): {
+  readonly role: FloorMessageDto["role"]
+  readonly speaker: string
+} {
+  const speaker =
     typeof node.metadata?.speaker === "string" && node.metadata.speaker.trim()
       ? node.metadata.speaker
       : node.title ?? (node.role === "user" ? "主角" : node.role === "system" ? "系统" : "旁白")
@@ -1138,15 +1189,93 @@ function mapNodeToFloorDto(node: TimelineNode): FloorMessageDto {
       : node.kind === "chapter"
         ? "narrator"
         : "assistant"
+  return { role, speaker }
+}
+
+function mapNodeToFloorDto(
+  node: TimelineNode,
+  diffSummary?: NodeVariableDiffSummary,
+): FloorMessageDto {
+  const resolved = resolveNodeRoleAndSpeaker(node)
   return {
     nodeId: node.id,
+    snapshotId: node.id,
+    parentNodeId: node.parentId,
+    branchId: node.branchId,
     floorIndex: node.sequence,
-    role,
-    speaker: metaSpeaker,
+    role: resolved.role,
+    speaker: resolved.speaker,
     swipes: node.swipes.map((s) => s.content),
     activeSwipeIndex: node.activeSwipeIndex,
     timestamp: Date.parse(node.createdAt) || undefined,
     variablePatchCount: node.patchFromParent.length,
+    ...(typeof node.metadata?.summaryNote === "string" ? { summaryNote: node.metadata.summaryNote } : {}),
+    ...(diffSummary
+      ? {
+          variableDiffs: diffSummary.variableDiffs,
+          totalVariableDiffCount: diffSummary.totalVariableDiffCount,
+          ...(diffSummary.variableDiffsTruncated ? { variableDiffsTruncated: true } : {}),
+        }
+      : {}),
+  }
+}
+
+function mapNodeToChapterSnapshotDto(
+  node: TimelineNode,
+  diffSummary: NodeVariableDiffSummary,
+): ChapterSnapshotDto {
+  const activeSwipe = node.swipes[node.activeSwipeIndex] ?? node.swipes[0]
+  return {
+    snapshotId: node.id,
+    chapterNumber: node.chapterNumber ?? node.sequence,
+    title: node.title ?? `第${node.chapterNumber ?? node.sequence}章`,
+    branchId: node.branchId,
+    charCount: activeSwipe ? countProseChars(activeSwipe.content) : 0,
+    timestamp: Date.parse(node.createdAt) || undefined,
+    variableCount: Object.keys(node.variables).length,
+    parentSnapshotId: node.parentId,
+    variableDiffs: diffSummary.variableDiffs,
+    totalVariableDiffCount: diffSummary.totalVariableDiffCount,
+    ...(diffSummary.variableDiffsTruncated ? { variableDiffsTruncated: true } : {}),
+  }
+}
+
+function mapNodeToDagNodeDto(
+  node: TimelineNode,
+  diffSummary: NodeVariableDiffSummary,
+): BranchDagNodeDto {
+  const resolved = resolveNodeRoleAndSpeaker(node)
+  const activeSwipe = node.swipes[node.activeSwipeIndex] ?? node.swipes[0]
+  const chapterNumber =
+    typeof node.chapterNumber === "number"
+      ? node.chapterNumber
+      : node.kind === "chapter"
+        ? node.sequence
+        : undefined
+  return {
+    nodeId: node.id,
+    snapshotId: node.id,
+    parentNodeId: node.parentId,
+    parentSnapshotId: node.parentId,
+    branchId: node.branchId,
+    kind: node.kind,
+    floorIndex: node.sequence,
+    ...(node.kind !== "init" ? { role: resolved.role, speaker: resolved.speaker } : {}),
+    ...(node.title ? { title: node.title } : chapterNumber !== undefined ? { title: `第${chapterNumber}章` } : {}),
+    ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    ...(node.kind === "chapter" ? { charCount: activeSwipe ? countProseChars(activeSwipe.content) : 0 } : {}),
+    ...(node.swipes.length > 0
+      ? {
+          swipes: node.swipes.map((s) => s.content),
+          activeSwipeIndex: node.activeSwipeIndex,
+        }
+      : {}),
+    ...(Date.parse(node.createdAt) ? { timestamp: Date.parse(node.createdAt) } : {}),
+    variableCount: Object.keys(node.variables).length,
+    variablePatchCount: node.patchFromParent.length,
+    variableDiffs: diffSummary.variableDiffs,
+    totalVariableDiffCount: diffSummary.totalVariableDiffCount,
+    ...(diffSummary.variableDiffsTruncated ? { variableDiffsTruncated: true } : {}),
     ...(typeof node.metadata?.summaryNote === "string" ? { summaryNote: node.metadata.summaryNote } : {}),
   }
 }
@@ -2731,6 +2860,7 @@ export async function getStoryBranches(options?: {
       ],
       floors: [],
       chapterSnapshots: [],
+      dagNodes: [],
       updatedAt: new Date().toISOString(),
     }
   }
@@ -2739,27 +2869,45 @@ export async function getStoryBranches(options?: {
     const requested = options?.branch || sidecar.activeBranchId
     const active =
       store.getBranch(requested) ?? store.getBranchByName(requested) ?? store.resolveBranch(MAIN_BRANCH_ID)
-    const branches = store.listBranches().map((b) => mapBranchToDto(store, b))
+    const rawBranches = store.listBranches()
+    const orderedBranches = [
+      ...rawBranches.filter((b) => b.id === MAIN_BRANCH_ID),
+      ...rawBranches.filter((b) => b.id !== MAIN_BRANCH_ID),
+    ]
+    const branches = rawBranches.map((b) => mapBranchToDto(store, b))
+
+    // Build a topologically ordered cross-branch DAG node table (parents always precede children).
+    const nodesById = new Map<string, TimelineNode>()
+    const dagTimeline: TimelineNode[] = []
+    for (const branch of orderedBranches) {
+      const chain = store.getBranchTimeline(branch.id, { includeInheritedAncestors: true })
+      for (const node of chain) {
+        if (nodesById.has(node.id)) continue
+        nodesById.set(node.id, node)
+        dagTimeline.push(node)
+      }
+    }
+
+    const diffCache = new Map<string, NodeVariableDiffSummary>()
+    const getDiffSummary = (node: TimelineNode): NodeVariableDiffSummary => {
+      const cached = diffCache.get(node.id)
+      if (cached) return cached
+      const parent = node.parentId ? (nodesById.get(node.parentId) ?? store.getSnapshot(node.parentId)) : null
+      const computed = computeNodeVariableDiffs(parent, node)
+      diffCache.set(node.id, computed)
+      return computed
+    }
+
     const timeline = store
       .getBranchTimeline(active.id, { includeInheritedAncestors: false })
       .filter((n) => n.kind !== "init" && n.kind !== "checkpoint")
-    const floors = timeline.map(mapNodeToFloorDto)
+    const floors = timeline.map((n) => mapNodeToFloorDto(n, getDiffSummary(n)))
 
-    const mainTimeline = store.getBranchTimeline(MAIN_BRANCH_ID, { includeInheritedAncestors: false })
-    const chapterSnapshots: ChapterSnapshotDto[] = mainTimeline
+    const chapterSnapshots: ChapterSnapshotDto[] = dagTimeline
       .filter((n) => n.kind === "chapter")
-      .map((n) => {
-        const activeSwipe = n.swipes[n.activeSwipeIndex] ?? n.swipes[0]
-        return {
-          snapshotId: n.id,
-          chapterNumber: n.chapterNumber ?? n.sequence,
-          title: n.title ?? `第${n.chapterNumber ?? n.sequence}章`,
-          branchId: n.branchId,
-          charCount: activeSwipe ? countProseChars(activeSwipe.content) : 0,
-          timestamp: Date.parse(n.createdAt) || undefined,
-          variableCount: Object.keys(n.variables).length,
-        }
-      })
+      .map((n) => mapNodeToChapterSnapshotDto(n, getDiffSummary(n)))
+
+    const dagNodes: BranchDagNodeDto[] = dagTimeline.map((n) => mapNodeToDagNodeDto(n, getDiffSummary(n)))
 
     return {
       dir,
@@ -2767,6 +2915,7 @@ export async function getStoryBranches(options?: {
       branches,
       floors,
       chapterSnapshots,
+      dagNodes,
       updatedAt: new Date().toISOString(),
     }
   })
@@ -2829,7 +2978,9 @@ export async function switchStoryBranch(request: SwitchBranchRequest): Promise<S
       branch: mapBranchToDto(store, branch),
       branchId: branch.id,
       headSnapshotId: branch.headSnapshotId,
-      floors: timeline.map(mapNodeToFloorDto),
+      floors: timeline.map((n) =>
+        mapNodeToFloorDto(n, computeNodeVariableDiffs(n.parentId ? store.getSnapshot(n.parentId) : null, n)),
+      ),
     }
   })
 
@@ -2877,9 +3028,10 @@ export async function swipeStoryFloor(request: SwipeFloorRequest): Promise<Swipe
 
     const updated =
       targetIndex === node.activeSwipeIndex ? node : store.switchSwipe(node.id, targetIndex)
+    const parent = updated.parentId ? store.getSnapshot(updated.parentId) : null
     return {
       branchId: updated.branchId,
-      floor: mapNodeToFloorDto(updated),
+      floor: mapNodeToFloorDto(updated, computeNodeVariableDiffs(parent, updated)),
       variables: updated.variables as Record<string, unknown>,
       snapshotId: updated.id,
     }
@@ -2938,7 +3090,7 @@ export async function rollbackStoryBranch(request: RollbackBranchRequest): Promi
     const remaining = store
       .getBranchTimeline(branch.id, { includeInheritedAncestors: false })
       .filter((n) => n.kind !== "init" && n.kind !== "checkpoint")
-      .map(mapNodeToFloorDto)
+      .map((n) => mapNodeToFloorDto(n, computeNodeVariableDiffs(n.parentId ? store.getSnapshot(n.parentId) : null, n)))
 
     return {
       branchId: branch.id,

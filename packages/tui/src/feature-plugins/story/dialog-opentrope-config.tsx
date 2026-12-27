@@ -3,6 +3,8 @@ import { TextareaRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import {
   createOpenTropeClient,
+  inferBuiltinProviderProtocol,
+  normalizeOfficialProviderBaseURL,
   type ConfigPresetBindingsResponse,
   type ConfigProvidersResponse,
   type ConfigSlotsResponse,
@@ -12,10 +14,6 @@ import {
   type GatewayProtocolDto,
   type OpenTropeClient,
 } from "@opencode/core/opentrope/contract"
-import {
-  inferBuiltinProviderProtocol,
-  normalizeOfficialProviderBaseURL,
-} from "@opencode/core/opentrope/gateway"
 import { matchPresetBinding, slotForAgent } from "@opencode/core/opentrope/slots"
 import { localizedProviderName, tr, type StoryLocale } from "@opentrope/tui-story"
 import { createEffect, createMemo, createSignal, onMount, Show, useContext } from "solid-js"
@@ -67,15 +65,15 @@ function protocolSuffixRuleHint(providerId: string, locale: StoryLocale): string
   if (proto === "google") {
     return tr(
       locale,
-      "Auto-appends /v1beta unless your URL already ends with /v1beta or /v1alpha.",
-      "将自动补齐 /v1beta 后缀（若已以 /v1beta 或 /v1alpha 结尾则保持不变）。",
+      "Auto-appends /v1beta unless your URL already ends with /v1, /v1beta, or /v1alpha.",
+      "将自动补齐 /v1beta 后缀（若已以 /v1、/v1beta 或 /v1alpha 结尾则保持不变）。",
     )
   }
   if (proto === "anthropic") {
     return tr(
       locale,
-      "Auto-appends /v1 unless your URL already ends with /v1.",
-      "将自动补齐 /v1 后缀（若已以 /v1 结尾则保持不变）。",
+      "Strips trailing /messages and auto-appends /v1 unless your URL already ends with /v1.",
+      "将自动移除末尾 /messages 并补齐 /v1 后缀（若已以 /v1 结尾则保持不变）。",
     )
   }
   return tr(
@@ -1385,10 +1383,289 @@ export function DialogOpenTropeConfig(props: {
     ))
   }
 
+  const openCustomGatewayModelsMenu = (entry: ConfiguredProviderEntryDto) => {
+    if (!client) return
+    const loc = locale()
+
+    const saveModels = (nextModels: readonly ConfiguredProviderModelDto[], successMessage: string) => {
+      void client
+        .upsertConfigProvider({
+          dir: effectiveDir,
+          scope: entry.scope,
+          id: entry.id,
+          protocol: entry.protocol,
+          ...(entry.baseURL ? { baseURL: entry.baseURL } : {}),
+          models: nextModels,
+          replaceModels: true,
+        })
+        .then((res) => {
+          setProvidersState(res)
+          syncHostConfig()
+          toast.show({ variant: "success", message: successMessage })
+          const refreshed = res.providers.find((p) => p.id === entry.id && p.scope === entry.scope)
+          if (refreshed) {
+            openCustomGatewayModelsMenu(refreshed)
+            return
+          }
+          reopen("providers")
+        })
+        .catch((cause) => {
+          toast.show({ variant: "error", message: cause instanceof Error ? cause.message : String(cause) })
+          openCustomGatewayModelsMenu(entry)
+        })
+    }
+
+    const askAddModel = () => {
+      dialog.replace(() => (
+        <DialogPrompt
+          title={tr(
+            loc,
+            `Add Model ID to "${entry.id}"`,
+            `为「${entry.id}」添加本地模型 ID`,
+          )}
+          placeholder="e.g. claude-writer or deepseek-chat"
+          onCancel={() => openCustomGatewayModelsMenu(entry)}
+          onConfirm={(rawId) => {
+            const localId = rawId.trim()
+            if (!localId) {
+              openCustomGatewayModelsMenu(entry)
+              return
+            }
+            const existing = entry.models.find((m) => m.id === localId)
+            dialog.replace(() => (
+              <DialogPrompt
+                title={tr(
+                  loc,
+                  `Upstream modelID Mapping for "${localId}" (optional)`,
+                  `为「${localId}」设置上游 modelID 映射（可选）`,
+                )}
+                placeholder="Leave empty to send local ID directly"
+                value={existing?.modelID ?? ""}
+                onCancel={() => openCustomGatewayModelsMenu(entry)}
+                onConfirm={(rawRemote) => {
+                  const remoteId = rawRemote.trim()
+                  const nextModel: ConfiguredProviderModelDto = {
+                    id: localId,
+                    ...(existing?.name ? { name: existing.name } : {}),
+                    ...(remoteId ? { modelID: remoteId } : {}),
+                  }
+                  const nextModels = existing
+                    ? entry.models.map((m) => (m.id === localId ? nextModel : m))
+                    : [...entry.models, nextModel]
+                  saveModels(
+                    nextModels,
+                    remoteId
+                      ? tr(
+                          loc,
+                          `Saved model "${localId}" -> "${remoteId}" on "${entry.id}"`,
+                          `已保存模型「${localId}」→「${remoteId}」（${entry.id}）`,
+                        )
+                      : tr(
+                          loc,
+                          `Saved model "${localId}" on "${entry.id}"`,
+                          `已保存模型「${localId}」（${entry.id}）`,
+                        ),
+                  )
+                }}
+              />
+            ))
+          }}
+        />
+      ))
+    }
+
+    const openModelItemActions = (model: ConfiguredProviderModelDto) => {
+      dialog.replace(() => (
+        <DialogSelect
+          title={tr(
+            loc,
+            `Model: ${model.id} (${entry.id})`,
+            `模型：${model.id}（${entry.id}）`,
+          )}
+          description={
+            model.modelID
+              ? tr(loc, `Upstream modelID: ${model.modelID}`, `当前上游映射 modelID：${model.modelID}`)
+              : tr(loc, "Upstream modelID: (same as local ID)", "当前上游映射 modelID：（与本地 ID 相同）")
+          }
+          renderFilter={false}
+          options={[
+            {
+              value: "edit_mapping",
+              title: tr(loc, "Edit upstream modelID mapping", "编辑上游 modelID 映射"),
+              description: tr(
+                loc,
+                "Route this local alias to a different upstream model ID (leave empty to clear mapping)",
+                "将该本地模型别名路由至指定的上游模型 ID（留空则清除映射）",
+              ),
+              onSelect: () => {
+                dialog.replace(() => (
+                  <DialogPrompt
+                    title={tr(
+                      loc,
+                      `Upstream modelID for "${model.id}" (empty clears mapping)`,
+                      `设置「${model.id}」的上游 modelID（留空清除映射）`,
+                    )}
+                    placeholder="e.g. claude-sonnet-4-5-20250929"
+                    value={model.modelID ?? ""}
+                    onCancel={() => openModelItemActions(model)}
+                    onConfirm={(rawRemote) => {
+                      const remoteId = rawRemote.trim()
+                      const nextModels = entry.models.map((item) =>
+                        item.id === model.id
+                          ? {
+                              id: item.id,
+                              ...(item.name ? { name: item.name } : {}),
+                              ...(remoteId ? { modelID: remoteId } : {}),
+                            }
+                          : item,
+                      )
+                      saveModels(
+                        nextModels,
+                        remoteId
+                          ? tr(
+                              loc,
+                              `Mapped "${model.id}" -> "${remoteId}"`,
+                              `已将「${model.id}」映射至「${remoteId}」`,
+                            )
+                          : tr(
+                              loc,
+                              `Cleared upstream modelID mapping for "${model.id}"`,
+                              `已清除「${model.id}」的上游 modelID 映射`,
+                            ),
+                      )
+                    }}
+                  />
+                ))
+              },
+            },
+            {
+              value: "edit_name",
+              title: tr(loc, "Edit display name", "编辑显示名称"),
+              description: model.name
+                ? tr(loc, `Current name: ${model.name}`, `当前显示名称：${model.name}`)
+                : tr(loc, "Optional friendly label shown in model pickers", "可选友好名称，用于模型选择器展示"),
+              onSelect: () => {
+                dialog.replace(() => (
+                  <DialogPrompt
+                    title={tr(
+                      loc,
+                      `Display Name for "${model.id}" (empty clears)`,
+                      `设置「${model.id}」的显示名称（留空清除）`,
+                    )}
+                    placeholder={model.id}
+                    value={model.name ?? ""}
+                    onCancel={() => openModelItemActions(model)}
+                    onConfirm={(rawName) => {
+                      const nextName = rawName.trim()
+                      const nextModels = entry.models.map((item) =>
+                        item.id === model.id
+                          ? {
+                              id: item.id,
+                              ...(nextName ? { name: nextName } : {}),
+                              ...(item.modelID ? { modelID: item.modelID } : {}),
+                            }
+                          : item,
+                      )
+                      saveModels(
+                        nextModels,
+                        tr(loc, `Updated display name for "${model.id}"`, `已更新「${model.id}」的显示名称`),
+                      )
+                    }}
+                  />
+                ))
+              },
+            },
+            {
+              value: "delete_model",
+              title: tr(loc, `Delete model "${model.id}"`, `删除模型「${model.id}」`),
+              description: tr(
+                loc,
+                `Remove "${model.id}" from "${entry.id}" (${scopeLabel(entry.scope, loc)})`,
+                `从「${entry.id}」（${scopeLabel(entry.scope, loc)}）中移除此模型`,
+              ),
+              onSelect: () => {
+                const nextModels = entry.models.filter((item) => item.id !== model.id)
+                saveModels(
+                  nextModels,
+                  tr(
+                    loc,
+                    `Deleted model "${model.id}" from "${entry.id}"`,
+                    `已从「${entry.id}」删除模型「${model.id}」`,
+                  ),
+                )
+              },
+            },
+          ]}
+          onCancel={() => openCustomGatewayModelsMenu(entry)}
+        />
+      ))
+    }
+
+    const modelOptions: DialogSelectOption<string>[] = [
+      {
+        value: "__add_model__",
+        title: tr(loc, "+ Add model / upstream modelID mapping", "+ 添加模型 / 上游 modelID 映射"),
+        category: tr(loc, "Actions", "操作"),
+        description: tr(
+          loc,
+          "Add a model ID and optionally map it to a different upstream provider modelID",
+          "添加本地模型 ID，并可选配置不同的上游 modelID 映射",
+        ),
+        onSelect: askAddModel,
+      },
+      ...entry.models.map((model) => ({
+        value: `model:${model.id}`,
+        title: model.modelID ? `${model.id} -> ${model.modelID}` : model.id,
+        category: tr(loc, "Configured Models", "已配置模型"),
+        description:
+          model.name && model.name !== model.id
+            ? model.modelID
+              ? `${model.name} · ${tr(loc, "upstream", "上游")}: ${model.modelID}`
+              : model.name
+            : model.modelID
+              ? tr(loc, `Mapped to upstream modelID "${model.modelID}"`, `映射至上游 modelID「${model.modelID}」`)
+              : tr(loc, "Direct model ID (select to edit mapping or delete)", "直连模型 ID（选中可编辑映射或删除）"),
+        footer: model.modelID ? tr(loc, "mapped", "已映射") : tr(loc, "edit / del", "编辑 / 删除"),
+        onSelect: () => openModelItemActions(model),
+      })),
+    ]
+
+    dialog.replace(() => (
+      <DialogSelect
+        title={tr(
+          loc,
+          `Models · ${entry.id} (${scopeLabel(entry.scope, loc)})`,
+          `模型管理 · ${entry.id}（${scopeLabel(entry.scope, loc)}）`,
+        )}
+        description={tr(
+          loc,
+          `${entry.models.length} model(s) configured · select a model to edit upstream modelID mapping or delete`,
+          `共 ${entry.models.length} 个已配置模型 · 选中模型可编辑上游 modelID 映射或单独删除`,
+        )}
+        options={modelOptions}
+        onCancel={() => openProviderActions(entry)}
+      />
+    ))
+  }
+
   const openProviderActions = (entry: ConfiguredProviderEntryDto) => {
     if (!client) return
 
     const actions: DialogSelectOption<string>[] = [
+      {
+        title: tr(locale(), "Manage Models (Add / Edit modelID / Delete)", "管理模型（添加 / 编辑 modelID 映射 / 删除）"),
+        value: "manage_models",
+        description:
+          entry.models.length > 0
+            ? tr(
+                locale(),
+                `Edit upstream modelID mappings or delete individual models (${entry.models.length} configured)`,
+                `管理当前 ${entry.models.length} 个模型：编辑上游 modelID 映射、改名或单独删除`,
+              )
+            : tr(locale(), "Add custom models and upstream modelID mappings", "添加自定义模型与上游 modelID 映射"),
+        footer: tr(locale(), `${entry.models.length} model(s)`, `${entry.models.length} 个模型`),
+        onSelect: () => openCustomGatewayModelsMenu(entry),
+      },
       {
         title: tr(locale(), "Probe /models endpoint", "探测 /models 接口并自动填充模型"),
         value: "probe",

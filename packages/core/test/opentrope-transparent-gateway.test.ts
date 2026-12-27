@@ -87,6 +87,9 @@ describe("Universal protocol Base URL normalization (zero vendor hardcoding)", (
     expect(normalizeOfficialProviderBaseURL("google", "https://proxy.example.com/gemini/v1alpha")).toBe(
       "https://proxy.example.com/gemini/v1alpha",
     )
+    expect(normalizeOfficialProviderBaseURL("google", "https://proxy.example.com/gemini/v1")).toBe(
+      "https://proxy.example.com/gemini/v1",
+    )
     expect(normalizeOfficialProviderBaseURL("google", "https://proxy.example.com/v1/tenant/gw/studio")).toBe(
       "https://proxy.example.com/v1/tenant/gw/studio/v1beta",
     )

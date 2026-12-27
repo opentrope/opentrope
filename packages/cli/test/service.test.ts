@@ -22,20 +22,33 @@ import { testEffect } from "../../core/test/lib/effect"
 const it = testEffect(NodeFileSystem.layer)
 
 test("managed service ports are stable per installation channel", () => {
-  expect(ServiceConfig.defaultPort("latest", "linux")).toBe(0xc0de)
-  expect(ServiceConfig.defaultPort("dev", "linux")).toBe(0xc0de)
-  expect(ServiceConfig.defaultPort("beta", "linux")).toBe(0xc0de)
-  expect(ServiceConfig.defaultPort("next", "linux")).toBe(0xc0de)
-  expect(ServiceConfig.defaultPort("local", "linux")).toBe(0xc0df)
-  expect(ServiceConfig.defaultPort("latest", "darwin")).toBe(0xc0de)
+  expect(ServiceConfig.defaultPort("latest", "linux")).toBe(0xc0e0)
+  expect(ServiceConfig.defaultPort("latest", "linux")).toBe(49376)
+  expect(ServiceConfig.defaultPort("dev", "linux")).toBe(0xc0e0)
+  expect(ServiceConfig.defaultPort("beta", "linux")).toBe(0xc0e0)
+  expect(ServiceConfig.defaultPort("next", "linux")).toBe(0xc0e0)
+  expect(ServiceConfig.defaultPort("local", "linux")).toBe(0xc0e1)
+  expect(ServiceConfig.defaultPort("local", "linux")).toBe(49377)
+  expect(ServiceConfig.defaultPort("latest", "darwin")).toBe(0xc0e0)
+  expect(ServiceConfig.defaultPort("local", "darwin")).toBe(0xc0e1)
+  // Isolated from upstream OpenCode default ports (0xc0de / 49374 and 0xc0df / 49375)
+  expect(ServiceConfig.defaultPort("latest", "linux")).not.toBe(0xc0de)
+  expect(ServiceConfig.defaultPort("local", "linux")).not.toBe(0xc0df)
   expect(ServiceConfig.defaultPort("preview-a", "linux")).toBe(ServiceConfig.defaultPort("preview-a", "linux"))
   expect(ServiceConfig.defaultPort("preview-a", "linux")).not.toBe(ServiceConfig.defaultPort("preview-b", "linux"))
 })
 
 test("managed service ports on Windows stay below the ranges Windows and WSL reserve", () => {
-  expect(ServiceConfig.defaultPort("latest", "win32")).toBe(0x70de)
-  expect(ServiceConfig.defaultPort("dev", "win32")).toBe(0x70de)
-  expect(ServiceConfig.defaultPort("local", "win32")).toBe(0x70df)
+  expect(ServiceConfig.defaultPort("latest", "win32")).toBe(0x70e0)
+  expect(ServiceConfig.defaultPort("latest", "win32")).toBe(28896)
+  expect(ServiceConfig.defaultPort("dev", "win32")).toBe(0x70e0)
+  expect(ServiceConfig.defaultPort("beta", "win32")).toBe(0x70e0)
+  expect(ServiceConfig.defaultPort("next", "win32")).toBe(0x70e0)
+  expect(ServiceConfig.defaultPort("local", "win32")).toBe(0x70e1)
+  expect(ServiceConfig.defaultPort("local", "win32")).toBe(28897)
+  // Isolated from upstream OpenCode Windows default ports (0x70de / 28894 and 0x70df / 28895)
+  expect(ServiceConfig.defaultPort("latest", "win32")).not.toBe(0x70de)
+  expect(ServiceConfig.defaultPort("local", "win32")).not.toBe(0x70df)
   const ports = Array.from({ length: 200 }, (_, index) => ({
     windows: ServiceConfig.defaultPort(`preview-${index}`, "win32"),
     linux: ServiceConfig.defaultPort(`preview-${index}`, "linux"),
@@ -85,7 +98,7 @@ test.concurrent.each([
     stderr: "ignore",
   })
   await child.exited
-  const directory = path.join(root.path, "data", "opencode", "log")
+  const directory = path.join(root.path, "data", "opentrope", "log")
   const log = (
     await Promise.all((await fs.readdir(directory)).map((file) => Bun.file(path.join(directory, file)).text()))
   ).join("")
@@ -413,10 +426,10 @@ test.concurrent("concurrent service processes elect one server", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-election-"))
   const env = serviceEnv(root)
   const command = [process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"]
-  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
   const port = await availablePort()
-  const config = path.join(root, "config", "opencode", "service-local.json")
-  await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
+  const config = path.join(root, "config", "opentrope", "service-local.json")
+  await fs.mkdir(path.join(root, "config", "opentrope"), { recursive: true })
   await fs.writeFile(config, JSON.stringify({ port }))
   const processes = Array.from({ length: 4 }, () => Bun.spawn(command, { env, stderr: "pipe", stdout: "pipe" }))
 
@@ -448,7 +461,7 @@ test.concurrent("concurrent service processes elect one server", async () => {
       hostname: os.hostname(),
       urls: [info.url],
       // The server reports the canonical tmp directory; Windows os.tmpdir() can be an 8.3 short name.
-      paths: { tmp: await fs.realpath(path.join(os.tmpdir(), "opencode")) },
+      paths: { tmp: await fs.realpath(path.join(os.tmpdir(), "opentrope")) },
       capabilities: { persistentPty: true },
     })
     const contender = Bun.spawn(command, { env, stderr: "pipe", stdout: "ignore" })
@@ -493,7 +506,7 @@ test.concurrent("a policy that turns off remote access refuses it before the CLI
       expect(stdout + stderr).toContain("Blocked by configuration policy: remote access is turned off")
     }
     const config = JSON.parse(
-      await fs.readFile(path.join(service.root, "config", "opencode", "service-local.json"), "utf8"),
+      await fs.readFile(path.join(service.root, "config", "opentrope", "service-local.json"), "utf8"),
     )
     expect(config.remote).toBeUndefined()
     expect(config.remoteAccepted).toBeUndefined()
@@ -506,9 +519,9 @@ test.concurrent("configured managed service port overrides the channel default",
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-port-"))
   const port = await availablePort()
   const env = serviceEnv(root)
-  const registration = path.join(root, "state", "opencode", "service-local.json")
-  const config = path.join(root, "config", "opencode", "service-local.json")
-  await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
+  const config = path.join(root, "config", "opentrope", "service-local.json")
+  await fs.mkdir(path.join(root, "config", "opentrope"), { recursive: true })
   await fs.writeFile(config, JSON.stringify({ port, password: "" }))
   const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
     env,
@@ -540,7 +553,7 @@ test.concurrent.each([
   async ({ args, origins }) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-cors-"))
     const config = path.join(root, "config", ServiceConfig.filename())
-    const registration = path.join(root, "state", "opencode", ServiceConfig.filename())
+    const registration = path.join(root, "state", "opentrope", ServiceConfig.filename())
     const cors = ["http://192.0.2.10:3001", "https://configured.example.com"]
     await fs.mkdir(path.dirname(config), { recursive: true })
     await fs.writeFile(config, JSON.stringify({ cors }))
@@ -588,7 +601,7 @@ test("the original managed service contender binds when the occupied port is rel
   })
   const port = listener.port
   if (port === undefined) throw new Error("Server did not bind a port")
-  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
   await fs.mkdir(path.join(root, "config"), { recursive: true })
   await fs.mkdir(path.dirname(registration), { recursive: true })
   await fs.writeFile(path.join(root, "config", "service-local.json"), JSON.stringify({ port }))
@@ -662,8 +675,8 @@ test("port contender recognizes an incumbent registered during the bind race", a
       )
     },
   })
-  const registration = path.join(root, "state", "opencode", "service-local.json")
-  const config = path.join(root, "config", "opencode", "service-local.json")
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
+  const config = path.join(root, "config", "opentrope", "service-local.json")
   await fs.mkdir(path.dirname(config), { recursive: true })
   await fs.writeFile(config, JSON.stringify({ port: listener.port }))
   await fs.mkdir(path.dirname(registration), { recursive: true })
@@ -707,7 +720,7 @@ test("port contender recognizes an incumbent registered during the bind race", a
 
 test.concurrent("service registration replaces a stale owner with the bound address", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-stale-"))
-  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
   await fs.mkdir(path.dirname(registration), { recursive: true })
   await fs.writeFile(
     registration,
@@ -742,11 +755,11 @@ test.concurrent("a failed service stays registered and owns the selected port un
   const port = await availablePort()
   const database = path.join(root, "database")
   await fs.mkdir(database)
-  await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
-  await fs.writeFile(path.join(root, "config", "opencode", "service-local.json"), JSON.stringify({ port }))
-  const env = { ...serviceEnv(root), OPENCODE_DB: database }
+  await fs.mkdir(path.join(root, "config", "opentrope"), { recursive: true })
+  await fs.writeFile(path.join(root, "config", "opentrope", "service-local.json"), JSON.stringify({ port }))
+  const env = { ...serviceEnv(root), OPENCODE_DB: database, OPENTROPE_DB: database }
   const command = [process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"]
-  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
   const owner = Bun.spawn(command, { env, stderr: "pipe", stdout: "ignore" })
 
   try {
@@ -855,12 +868,16 @@ function serviceEnv(root: string, content = "{}") {
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache,
     HOME: root,
     OPENCODE_CONFIG_CONTENT: content,
+    OPENTROPE_CONFIG_CONTENT: content,
     OPENCODE_CONFIG_DIR: undefined,
+    OPENTROPE_CONFIG_DIR: undefined,
     OPENCODE_DB: path.join(root, "opencode.db"),
+    OPENTROPE_DB: path.join(root, "opentrope.db"),
     OPENCODE_DISABLE_FILEWATCHER: "true",
     OPENCODE_DISABLE_MODELS_FETCH: "true",
     OPENCODE_SERVICE_REGISTRATION_INTERVAL_MS: "100",
     OPENCODE_TEST_HOME: root,
+    OPENTROPE_TEST_HOME: root,
     XDG_CACHE_HOME: path.join(root, "cache"),
     XDG_CONFIG_HOME: path.join(root, "config"),
     XDG_DATA_HOME: path.join(root, "data"),
@@ -871,12 +888,14 @@ function serviceEnv(root: string, content = "{}") {
 async function startManagedService(prefix: string, failBoot = false, content = "{}") {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
   const port = await availablePort()
-  const registration = path.join(root, "state", "opencode", "service-local.json")
-  await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
+  const registration = path.join(root, "state", "opentrope", "service-local.json")
+  await fs.mkdir(path.join(root, "config", "opentrope"), { recursive: true })
   if (failBoot) await fs.mkdir(path.join(root, "database"))
-  await fs.writeFile(path.join(root, "config", "opencode", "service-local.json"), JSON.stringify({ port }))
+  await fs.writeFile(path.join(root, "config", "opentrope", "service-local.json"), JSON.stringify({ port }))
   const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-    env: failBoot ? { ...serviceEnv(root), OPENCODE_DB: path.join(root, "database") } : serviceEnv(root, content),
+    env: failBoot
+      ? { ...serviceEnv(root), OPENCODE_DB: path.join(root, "database"), OPENTROPE_DB: path.join(root, "database") }
+      : serviceEnv(root, content),
     stderr: "pipe",
     stdout: "ignore",
   })

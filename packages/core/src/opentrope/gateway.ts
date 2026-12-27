@@ -1,38 +1,55 @@
 export * as OpenTropeGateway from "./gateway.js"
 
 import type { GatewayProtocol } from "@opencode/schema/config/opentrope"
+import {
+  BUILTIN_PROVIDER_PROTOCOLS,
+  OFFICIAL_BUILTIN_PROVIDERS,
+  PROTOCOL_SAMPLE_PATHS,
+  SECRET_GATEWAY_HEADER_RE,
+  STRIPPED_VENDOR_PROVIDERS,
+  VENDOR_LOCKED_HOST_PATTERNS,
+  VendorLockedEndpointError,
+  buildProbeEndpoint,
+  canSaveGatewayHeader,
+  getOfficialProviderSpec,
+  inferBuiltinProviderProtocol,
+  isEnvSubstitution,
+  isSafeProjectHeaderValue,
+  isSecretGatewayHeaderName,
+  isVendorLockedEndpoint,
+  normalizeBaseURL,
+  normalizeOfficialProviderBaseURL,
+  previewNormalizedProviderBaseURL,
+  resolveProviderProtocol,
+  type NormalizedProviderUrlPreview,
+  type OfficialBuiltinProviderSpec,
+} from "@opencode/schema/opentrope-provider-url"
 import { Model } from "../model.js"
 import { Provider } from "../provider.js"
 import { mergeHeaders, mergeOverlay } from "../aisdk-native.js"
 
-/**
- * Upstream OpenCode vendor-locked provider IDs stripped from OpenTrope.
- * Users bring their own API keys, self-hosted relays, or Coding Plans.
- */
-export const STRIPPED_VENDOR_PROVIDERS: ReadonlySet<string> = new Set([
-  "opencode",
-  "opencode-zen",
-])
-
-const VENDOR_LOCKED_HOST_PATTERNS: readonly RegExp[] = [
-  /^https?:\/\/console\.opencode\.ai(?:\/|$)/i,
-  /^https?:\/\/opencode\.ai\/(?:console|zen)(?:\/|$)/i,
-  /^https?:\/\/opencode\.ai\/inference(?:\/(?!go(?:\/|$))|$)/i,
-]
-
-export function isVendorLockedEndpoint(url: string | undefined): boolean {
-  if (!url) return false
-  const trimmed = url.trim()
-  return VENDOR_LOCKED_HOST_PATTERNS.some((pattern) => pattern.test(trimmed))
-}
-
-export class VendorLockedEndpointError extends Error {
-  readonly url: string
-  constructor(url: string) {
-    super(`Blocked vendor-locked OpenCode endpoint in OpenTrope: ${url}. Configure an open provider or custom baseURL instead.`)
-    this.name = "VendorLockedEndpointError"
-    this.url = url
-  }
+export {
+  BUILTIN_PROVIDER_PROTOCOLS,
+  OFFICIAL_BUILTIN_PROVIDERS,
+  PROTOCOL_SAMPLE_PATHS,
+  SECRET_GATEWAY_HEADER_RE,
+  STRIPPED_VENDOR_PROVIDERS,
+  VENDOR_LOCKED_HOST_PATTERNS,
+  VendorLockedEndpointError,
+  buildProbeEndpoint,
+  canSaveGatewayHeader,
+  getOfficialProviderSpec,
+  inferBuiltinProviderProtocol,
+  isEnvSubstitution,
+  isSafeProjectHeaderValue,
+  isSecretGatewayHeaderName,
+  isVendorLockedEndpoint,
+  normalizeBaseURL,
+  normalizeOfficialProviderBaseURL,
+  previewNormalizedProviderBaseURL,
+  resolveProviderProtocol,
+  type NormalizedProviderUrlPreview,
+  type OfficialBuiltinProviderSpec,
 }
 
 export const PROTOCOL_PACKAGES: Readonly<Record<GatewayProtocol, string>> = {
@@ -40,30 +57,6 @@ export const PROTOCOL_PACKAGES: Readonly<Record<GatewayProtocol, string>> = {
   "openai-responses": "@opencode/ai/providers/openai-compatible/responses",
   anthropic: "@opencode/ai/providers/anthropic-compatible",
   google: "@opencode/ai/providers/google",
-}
-
-const BUILTIN_PROVIDER_PROTOCOLS: Readonly<Record<string, GatewayProtocol>> = {
-  google: "google",
-  anthropic: "anthropic",
-  openai: "openai-compatible",
-  deepseek: "openai-compatible",
-  xai: "openai-compatible",
-  openrouter: "openai-compatible",
-  groq: "openai-compatible",
-  mistral: "openai-compatible",
-  togetherai: "openai-compatible",
-  fireworks: "openai-compatible",
-  cerebras: "openai-compatible",
-  deepinfra: "openai-compatible",
-  cohere: "openai-compatible",
-  moonshot: "openai-compatible",
-  minimax: "openai-compatible",
-  alibaba: "openai-compatible",
-  volcengine: "openai-compatible",
-  zai: "openai-compatible",
-  "zai-coding-plan": "openai-compatible",
-  venice: "openai-compatible",
-  siliconflow: "openai-compatible",
 }
 
 const BUILTIN_PROVIDER_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
@@ -97,11 +90,6 @@ export function providerIdFromGatewayHeadersIntegrationID(integrationID: string)
   if (!integrationID.startsWith(GATEWAY_HEADERS_CREDENTIAL_PREFIX)) return undefined
   const rest = integrationID.slice(GATEWAY_HEADERS_CREDENTIAL_PREFIX.length).trim()
   return rest || undefined
-}
-
-export function inferBuiltinProviderProtocol(providerId: string | undefined): GatewayProtocol | undefined {
-  if (!providerId) return undefined
-  return BUILTIN_PROVIDER_PROTOCOLS[providerId.trim().toLowerCase()]
 }
 
 export function getBuiltinProviderEnvVars(providerId: string | undefined): readonly string[] {
@@ -243,55 +231,6 @@ export function getProviderTemplate(id: string | undefined): ProviderGatewayTemp
 
 export function listProviderTemplates(): readonly ProviderGatewayTemplate[] {
   return Object.values(PROVIDER_TEMPLATES)
-}
-
-export function normalizeBaseURL(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) throw new Error("baseURL must be a non-empty URL string")
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch (cause) {
-    throw new Error(`Invalid baseURL "${raw}": ${cause instanceof Error ? cause.message : String(cause)}`)
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Invalid baseURL protocol "${parsed.protocol}" in "${raw}": expected http: or https:`)
-  }
-  if (isVendorLockedEndpoint(trimmed)) {
-    throw new VendorLockedEndpointError(trimmed)
-  }
-  const normalizedPath = parsed.pathname.replace(/\/+$/, "")
-  return `${parsed.origin}${normalizedPath}${parsed.search}`
-}
-
-/**
- * Universal protocol-level Base URL normalization for official providers & transparent gateways:
- * - `google`: appends `/v1beta` unless the pathname already ends with `/v1beta` or `/v1alpha`
- * - `anthropic`: strips trailing `/messages` if present, then appends `/v1` unless pathname already ends with `/v1`
- * - OpenAI-protocol providers (`openai`, `deepseek`, `xai`, `openrouter`, etc.): preserves user path cleanly (trims trailing slashes only)
- */
-export function normalizeOfficialProviderBaseURL(
-  providerId: string,
-  rawBaseURL: string,
-  protocol?: GatewayProtocol,
-): string {
-  const normalized = normalizeBaseURL(rawBaseURL)
-  const parsed = new URL(normalized)
-  const pathname = parsed.pathname.replace(/\/+$/, "")
-  const effectiveProtocol = protocol ?? inferBuiltinProviderProtocol(providerId)
-
-  if (effectiveProtocol === "google") {
-    if (/\/v1(?:alpha|beta)$/i.test(pathname)) return normalized
-    return `${parsed.origin}${pathname}/v1beta${parsed.search}`
-  }
-
-  if (effectiveProtocol === "anthropic") {
-    const stripped = pathname.endsWith("/messages") ? pathname.slice(0, -"/messages".length) : pathname
-    if (/\/v1$/i.test(stripped)) return `${parsed.origin}${stripped}${parsed.search}`
-    return `${parsed.origin}${stripped}/v1${parsed.search}`
-  }
-
-  return normalized
 }
 
 export function resolveMappedModelID(
